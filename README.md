@@ -4,6 +4,24 @@
 
 A file converter for Windows 11 that works offline. It is one 7 MB program written in Rust, plus FFmpeg for video and audio.
 
+## Install
+
+Download the ZIP from the [latest release](https://github.com/ferdidisanti/morphite/releases/latest), unpack it and open `morphite.exe`. Images, PDF pages, tables and archives work right away.
+
+For video and audio, install FFmpeg:
+
+```powershell
+winget install Gyan.FFmpeg
+```
+
+For Word, Excel and PowerPoint files, install LibreOffice, or use Microsoft Office if you have it:
+
+```powershell
+winget install TheDocumentFoundation.LibreOffice
+```
+
+Windows may show a SmartScreen warning, because the program is not signed.
+
 ## Use
 
 1. Drop files on the window, or click the first box and pick a format.
