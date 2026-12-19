@@ -4,7 +4,7 @@ $version = '9.1'
 $hash = '835B9A733445BA7A56A37A26CF7BDE84E2F3CE7DA2A8EC984276BB2ABB1B922C'
 $name = "ffmpeg-$version-essentials_build"
 $dist = Join-Path $PSScriptRoot '..\dist'
-$temp = Join-Path $env:TEMP "local-convert-ffmpeg-$PID"
+$temp = Join-Path $env:TEMP "morphite-ffmpeg-$PID"
 New-Item -ItemType Directory -Force $dist, $temp | Out-Null
 try {
     $file = Join-Path $temp "$name.7z"

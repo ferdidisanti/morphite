@@ -1,6 +1,7 @@
-//! Word, Excel and PowerPoint through COM automation, with LibreOffice as the fallback.
+//! LibreOffice as a separate program, or Word, Excel and PowerPoint through COM automation.
 
 use super::{Job, Res, err, process};
+use crate::formats::Family;
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -129,10 +130,12 @@ impl Drop for App {
 thread_local! {
     /// Programs stay open until the batch ends, because starting one takes seconds.
     static APPS: RefCell<Vec<App>> = const { RefCell::new(vec![]) };
+    static LIBRE: RefCell<Option<Profile>> = const { RefCell::new(None) };
 }
 
 pub fn shutdown() {
     APPS.with(|a| a.borrow_mut().clear());
+    LIBRE.with(|p| p.borrow_mut().take());
 }
 
 fn app(name: &'static str) -> Res<Obj> {
@@ -168,7 +171,7 @@ fn app(name: &'static str) -> Res<Obj> {
 fn process_of(name: &str, obj: &Obj) -> u32 {
     let window = if name == "Word.Application" {
         // Word does not report its window, so find it by a title that no other window has.
-        let title = format!("Local Convert {}", std::process::id());
+        let title = format!("Morphite {}", std::process::id());
         let _ = obj.set("Caption", text(&title));
         unsafe { FindWindowW(w!("OpusApp"), &HSTRING::from(title)).unwrap_or_default() }
     } else {
@@ -292,11 +295,11 @@ fn word_convert(job: &Job, word: &Obj, src: &Path, out: &Path) -> Res<Option<Str
         // PDF, print quality, whole document, with document properties and headings as bookmarks.
         let args = [
             path_arg(out), num(17), flag(false), num(0), num(0), num(1), num(1), num(0),
-            flag(!job.settings.strip_metadata), flag(true), num(1),
+            flag(!job.settings.on(crate::settings::Flag::Strip)), flag(true), num(1),
         ];
         doc.call("ExportAsFixedFormat", &args)
     } else {
-        if job.settings.strip_metadata {
+        if job.settings.on(crate::settings::Flag::Strip) {
             // 8 removes the document properties, such as the author.
             let _ = doc.call("RemoveDocumentInformation", &[num(8)]);
         }
@@ -403,9 +406,7 @@ pub fn excel_to_csv(job: &Job) -> Res<Vec<(String, PathBuf)>> {
         let _ = book.call("Close", &[flag(false)]);
         result
     })?;
-    if files.len() > 1 {
-        files.retain(|(_, p)| std::fs::read(p).is_ok_and(|b| b.iter().any(|c| !b"\xEF\xBB\xBF\r\n,".contains(c))));
-    }
+    drop_empty_sheets(&mut files);
     if files.is_empty() { Err("The workbook is empty".into()) } else { Ok(files) }
 }
 
@@ -451,24 +452,175 @@ fn powerpoint_convert(job: &Job, ppt: &Obj, out: &Path) -> Res<Option<String>> {
     Ok(None)
 }
 
-pub fn libreoffice(job: &Job, src: &Path, out: &Path) -> Res<Option<String>> {
-    let soffice = process::libreoffice().ok_or("This conversion needs Microsoft Office or LibreOffice")?;
+/// The settings folder for LibreOffice, apart from the user's own one. Creating it takes LibreOffice
+/// about 10 seconds, so it stays on disk. The file with the settings and the list of opened files is
+/// written again for each batch and deleted at the end.
+struct Profile {
+    dir: PathBuf,
+    /// Held open, so that a second copy of this app does not use the same folder.
+    lock: Option<std::fs::File>,
+}
+
+impl Profile {
+    fn open() -> Res<Profile> {
+        use std::os::windows::fs::OpenOptionsExt;
+        let bad = err::<std::io::Error>("Cannot prepare LibreOffice");
+        let base = std::env::var_os("LOCALAPPDATA").map_or_else(std::env::temp_dir, PathBuf::from).join("Morphite");
+        let dir = base.join("libreoffice");
+        std::fs::create_dir_all(dir.join("user")).map_err(&bad)?;
+        let lock = std::fs::OpenOptions::new().write(true).create(true).truncate(true).share_mode(0).open(dir.join("in-use"));
+        if let Ok(lock) = lock {
+            return Ok(Profile { dir, lock: Some(lock) });
+        }
+        let dir = std::env::temp_dir().join(format!("morphite-office-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("user")).map_err(&bad)?;
+        Ok(Profile { dir, lock: None })
+    }
+
+    fn settings(&self) -> PathBuf {
+        self.dir.join("user").join("registrymodifications.xcu")
+    }
+}
+
+impl Drop for Profile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(self.settings());
+        if self.lock.is_some() {
+            return;
+        }
+        for _ in 0..20 {
+            if std::fs::remove_dir_all(&self.dir).is_ok() || !self.dir.exists() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+/// Blocks macros and sends all network traffic to a closed port.
+const PROFILE: [(&str, &str, &str); 8] = [
+    ("Common/Security/Scripting", "DisableMacrosExecution", "true"),
+    ("Common/Security/Scripting", "MacroSecurityLevel", "3"),
+    ("Common/Security/Scripting", "BlockUntrustedRefererLinks", "true"),
+    ("Inet/Settings", "ooInetProxyType", "2"),
+    ("Inet/Settings", "ooInetHTTPProxyName", "127.0.0.1"),
+    ("Inet/Settings", "ooInetHTTPProxyPort", "9"),
+    ("Inet/Settings", "ooInetHTTPSProxyName", "127.0.0.1"),
+    ("Inet/Settings", "ooInetHTTPSProxyPort", "9"),
+];
+
+fn profile(strip: bool) -> Res<PathBuf> {
+    if let Some(dir) = LIBRE.with(|p| p.borrow().as_ref().map(|p| p.dir.clone())) {
+        return Ok(dir);
+    }
+    let profile = Profile::open()?;
+    let mut xml = String::from(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<oor:items xmlns:oor=\"http://openoffice.org/2001/registry\">\n",
+    );
+    let privacy = ("Common/Security/Scripting", "RemovePersonalInfoOnSaving", if strip { "true" } else { "false" });
+    for (path, name, value) in PROFILE.into_iter().chain([privacy, ("Inet/Settings", "ooInetNoProxy", "")]) {
+        let root = if path.starts_with("Inet") { "/org.openoffice." } else { "/org.openoffice.Office." };
+        xml += &format!(
+            "<item oor:path=\"{root}{path}\"><prop oor:name=\"{name}\" oor:op=\"fuse\"><value>{value}</value></prop></item>\n"
+        );
+    }
+    xml += "</oor:items>\n";
+    std::fs::write(profile.settings(), xml).map_err(err("Cannot prepare LibreOffice"))?;
+    let dir = profile.dir.clone();
+    LIBRE.with(|p| *p.borrow_mut() = Some(profile));
+    Ok(dir)
+}
+
+/// Runs LibreOffice. Returns the files that it made, sorted by name.
+fn run_libreoffice(job: &Job, src: &Path, filter: &str, input: Option<&str>) -> Res<Vec<PathBuf>> {
+    let soffice = process::libreoffice().ok_or("This conversion needs LibreOffice or Microsoft Office")?;
     let dir = job.temp("office");
-    let extension = out.extension().unwrap_or_default().to_string_lossy().into_owned();
-    let profile = job.temp("profile").to_string_lossy().replace('\\', "/").replace(' ', "%20");
+    let profile = profile(job.settings.on(crate::settings::Flag::Strip))?;
     let mut cmd = process::command(soffice);
-    cmd.args(["--headless", "--norestore"])
-        .arg(format!("-env:UserInstallation=file:///{profile}"))
-        .args(["--convert-to", &extension, "--outdir"])
-        .arg(&dir)
-        .arg(src);
-    process::run(job, &mut cmd, |_| {})?;
-    let made = std::fs::read_dir(&dir)
-        .ok()
-        .and_then(|d| d.flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|x| x == &*extension)))
-        .ok_or("LibreOffice could not convert the file")?;
-    std::fs::rename(made, out).map_err(err("Cannot save the result"))?;
+    cmd.args(["--headless", "--norestore", "--nolockcheck"])
+        .arg(format!("-env:UserInstallation={}", super::web::file_url(&profile)));
+    if let Some(input) = input {
+        cmd.arg(format!("--infilter={input}"));
+    }
+    cmd.args(["--convert-to", filter, "--outdir"]).arg(&dir).arg(src);
+    (job.progress)(0.2);
+    let unreadable = "LibreOffice could not open the file. It may be damaged or have a password";
+    process::run(job, &mut cmd, |_| {})
+        .map_err(|e| if e.contains("could not be loaded") { unreadable.to_string() } else { e })?;
+    let mut made: Vec<PathBuf> = std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.path()).collect();
+    made.retain(|p| p.is_file());
+    made.sort();
+    if made.is_empty() {
+        return Err(unreadable.into());
+    }
+    Ok(made)
+}
+
+pub fn libreoffice(job: &Job, src: &Path, out: &Path) -> Res<Option<String>> {
+    let extension = out.extension().unwrap_or_default().to_string_lossy().into_owned();
+    // Pictures inside the PDF keep every pixel.
+    let pdf = |kind: &str| {
+        format!(
+            "pdf:{kind}_pdf_Export:{{\"UseLosslessCompression\":{{\"type\":\"boolean\",\"value\":\"true\"}},\
+             \"ReduceImageResolution\":{{\"type\":\"boolean\",\"value\":\"false\"}},\
+             \"ExportBookmarks\":{{\"type\":\"boolean\",\"value\":\"true\"}}}}"
+        )
+    };
+    let filter = match extension.as_str() {
+        "pdf" => pdf(match job.from.family {
+            Family::Sheet => "calc",
+            Family::Slides => "impress",
+            _ => "writer",
+        }),
+        "docx" => "docx:MS Word 2007 XML".into(),
+        "doc" => "doc:MS Word 97".into(),
+        "odt" => "odt:writer8".into(),
+        "rtf" => "rtf:Rich Text Format".into(),
+        "txt" => "txt:Text (encoded):UTF8".into(),
+        "html" => "html:HTML (StarWriter):EmbedImages".into(),
+        "xlsx" => "xlsx:Calc MS Excel 2007 XML".into(),
+        "xls" => "xls:MS Excel 97".into(),
+        "pptx" => "pptx:Impress MS PowerPoint 2007 XML".into(),
+        "ppt" => "ppt:MS PowerPoint 97".into(),
+        other => other.to_string(),
+    };
+    let input = match src.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
+        Some("html" | "htm") => Some("HTML (StarWriter)"),
+        Some("pdf") => Some("writer_pdf_import"),
+        Some("txt") => Some("Text (encoded):UTF8"),
+        _ => None,
+    };
+    let mut src = src.to_path_buf();
+    if job.from.id == "txt" {
+        // LibreOffice guesses the encoding, so it gets a UTF-8 copy.
+        let text = super::data::decode_text(&std::fs::read(&src).map_err(err("Cannot open the file"))?);
+        src = job.temp("source.txt");
+        std::fs::write(&src, text).map_err(err("Cannot prepare the file"))?;
+    }
+    let made = run_libreoffice(job, &src, &filter, input)?;
+    std::fs::rename(&made[0], out).map_err(err("Cannot save the result"))?;
     Ok(None)
+}
+
+/// Saves each sheet as CSV in the work folder. Returns the sheet names and paths.
+pub fn libreoffice_to_csv(job: &Job) -> Res<Vec<(String, PathBuf)>> {
+    // Comma, quotes, UTF-8, values as shown in the cells, all sheets.
+    let filter = "csv:Text - txt - csv (StarCalc):44,34,76,1,,0,false,true,false,false,false,-1";
+    let made = run_libreoffice(job, job.src, filter, None)?;
+    // The files are called "<file>-<sheet>.csv".
+    let start = job.src.file_stem().unwrap_or_default().to_string_lossy().chars().count() + 1;
+    let mut files: Vec<(String, PathBuf)> = made
+        .into_iter()
+        .map(|p| (p.file_stem().unwrap_or_default().to_string_lossy().chars().skip(start).collect(), p))
+        .collect();
+    drop_empty_sheets(&mut files);
+    if files.is_empty() { Err("The workbook is empty".into()) } else { Ok(files) }
+}
+
+fn drop_empty_sheets(files: &mut Vec<(String, PathBuf)>) {
+    if files.len() > 1 {
+        files.retain(|(_, p)| std::fs::read(p).is_ok_and(|b| b.iter().any(|c| !b"\xEF\xBB\xBF\r\n,".contains(c))));
+    }
 }
 
 #[cfg(test)]

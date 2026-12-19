@@ -16,12 +16,74 @@ use windows_numerics::Vector2;
 #[derive(Clone, Copy)]
 pub struct Color(pub f32, pub f32, pub f32, pub f32);
 
-pub const fn white(alpha: f32) -> Color {
-    Color(1.0, 0.98, 0.95, alpha)
+impl Color {
+    pub const fn rgb(v: u32) -> Color {
+        Color((v >> 16 & 255) as f32 / 255.0, (v >> 8 & 255) as f32 / 255.0, (v & 255) as f32 / 255.0, 1.0)
+    }
+
+    pub const fn alpha(self, a: f32) -> Color {
+        Color(self.0, self.1, self.2, a)
+    }
+
+    /// Moves this color towards `to` by `k`, from 0 to 1.
+    pub fn mix(self, to: Color, k: f32) -> Color {
+        let m = |a: f32, b: f32| a + (b - a) * k;
+        Color(m(self.0, to.0), m(self.1, to.1), m(self.2, to.2), self.3)
+    }
+
+    /// How bright the color looks, 0 to 1.
+    pub fn brightness(self) -> f32 {
+        0.299 * self.0 + 0.587 * self.1 + 0.114 * self.2
+    }
+
+    /// Black or white, whichever is easier to read on this color.
+    pub fn contrast(self) -> Color {
+        if self.brightness() > 0.55 { Color(0.07, 0.07, 0.09, 1.0) } else { Color(1.0, 0.985, 0.96, 1.0) }
+    }
 }
 
-pub const fn black(alpha: f32) -> Color {
-    Color(0.0, 0.0, 0.0, alpha)
+/// The colors and shapes that the user chose.
+#[derive(Clone, Copy)]
+pub struct Theme {
+    pub base: Color,
+    pub accent: Color,
+    pub ink: Color,
+    /// Opacity of panels.
+    pub panel: f32,
+    pub radius: f32,
+    pub borders: bool,
+}
+
+impl Theme {
+    pub fn ink(&self, alpha: f32) -> Color {
+        self.ink.alpha(alpha)
+    }
+
+    pub fn dark(&self) -> bool {
+        self.base.brightness() <= 0.55
+    }
+
+    /// A status color, made darker on a light background.
+    pub fn status(&self, c: Color) -> Color {
+        if self.dark() { c } else { c.mix(Color(0.0, 0.0, 0.0, 1.0), 0.4) }
+    }
+}
+
+/// The font settings.
+#[derive(Clone, PartialEq, Default)]
+pub struct Look {
+    /// Empty for the Windows font.
+    pub family: String,
+    pub size: f32,
+    /// 0 is light, 1 is normal, 2 is strong.
+    pub weight: i32,
+}
+
+/// The picture behind the window content, as 0xAARRGGBB.
+pub struct Backdrop {
+    pub w: u32,
+    pub h: u32,
+    pub pixels: Vec<u32>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -68,14 +130,18 @@ pub struct Gfx {
     d2d: ID2D1Factory,
     write: IDWriteFactory,
     fonts: HashMap<(Font, u32, Align, bool), IDWriteTextFormat>,
+    default_family: HSTRING,
     text_family: HSTRING,
     icon_family: HSTRING,
+    look: Look,
+    round: ID2D1StrokeStyle,
+    dashed: ID2D1StrokeStyle,
 }
 
 impl Gfx {
     pub fn new() -> Result<Self> {
         unsafe {
-            let d2d = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
+            let d2d: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
             let write: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
             let mut fonts = None;
             write.GetSystemFontCollection(&mut fonts, false)?;
@@ -89,8 +155,55 @@ impl Gfx {
             };
             let text_family = pick(["Segoe UI Variable Text", "Segoe UI"]);
             let icon_family = pick(["Segoe Fluent Icons", "Segoe MDL2 Assets"]);
-            Ok(Gfx { d2d, write, fonts: HashMap::new(), text_family, icon_family })
+            let style = |dash| D2D1_STROKE_STYLE_PROPERTIES {
+                startCap: D2D1_CAP_STYLE_ROUND,
+                endCap: D2D1_CAP_STYLE_ROUND,
+                dashCap: D2D1_CAP_STYLE_ROUND,
+                lineJoin: D2D1_LINE_JOIN_ROUND,
+                miterLimit: 1.0,
+                dashStyle: dash,
+                dashOffset: 0.0,
+            };
+            let round = d2d.CreateStrokeStyle(&style(D2D1_DASH_STYLE_SOLID), None)?;
+            let dashed = d2d.CreateStrokeStyle(&style(D2D1_DASH_STYLE_CUSTOM), Some(&[4.0, 5.0]))?;
+            let look = Look { size: 1.0, weight: 1, ..Default::default() };
+            let default_family = text_family.clone();
+            Ok(Gfx { d2d, write, fonts: HashMap::new(), default_family, text_family, icon_family, look, round, dashed })
         }
+    }
+
+    pub fn set_look(&mut self, look: Look) {
+        if self.look != look {
+            self.fonts.clear();
+            self.text_family =
+                if look.family.is_empty() { self.default_family.clone() } else { HSTRING::from(&look.family) };
+            self.look = look;
+        }
+    }
+
+    /// The names of all installed fonts, sorted.
+    pub fn families(&self) -> Vec<String> {
+        let mut names = vec![];
+        unsafe {
+            let mut fonts = None;
+            let _ = self.write.GetSystemFontCollection(&mut fonts, false);
+            let Some(fonts) = fonts else { return names };
+            for i in 0..fonts.GetFontFamilyCount() {
+                let name = || -> Result<String> {
+                    let list = fonts.GetFontFamily(i)?.GetFamilyNames()?;
+                    let (mut at, mut exists) = (0, Default::default());
+                    list.FindLocaleName(w!("en-us"), &mut at, &mut exists)?;
+                    let at = if exists.as_bool() { at } else { 0 };
+                    let mut text = vec![0; list.GetStringLength(at)? as usize + 1];
+                    list.GetString(at, &mut text)?;
+                    text.pop();
+                    Ok(String::from_utf16_lossy(&text))
+                };
+                names.extend(name());
+            }
+        }
+        names.sort_by_key(|n| n.to_lowercase());
+        names
     }
 
     fn format(&mut self, font: Font, size: f32, align: Align, wrap: bool) -> Result<IDWriteTextFormat> {
@@ -100,14 +213,18 @@ impl Gfx {
         }
         unsafe {
             let family = if font == Font::Icon { &self.icon_family } else { &self.text_family };
-            let weight = if font == Font::Medium { DWRITE_FONT_WEIGHT_MEDIUM } else { DWRITE_FONT_WEIGHT_NORMAL };
+            let weight = match (font, self.look.weight) {
+                (Font::Icon, _) => 400,
+                (Font::Regular, w) => 300 + 100 * w,
+                (Font::Medium, w) => 450 + 75 * w,
+            };
             let f = self.write.CreateTextFormat(
                 family,
                 None,
-                weight,
+                DWRITE_FONT_WEIGHT(weight),
                 DWRITE_FONT_STYLE_NORMAL,
                 DWRITE_FONT_STRETCH_NORMAL,
-                size,
+                if font == Font::Icon { size } else { size * self.look.size },
                 w!("en-us"),
             )?;
             f.SetTextAlignment(match align {
@@ -143,19 +260,19 @@ impl Gfx {
     }
 
     /// Draws the window content off screen, then copies it to the window with its transparency.
-    pub fn paint(&mut self, hwnd: HWND, scale: f32, draw: impl FnOnce(&mut Canvas)) -> Result<()> {
+    pub fn paint(&mut self, hwnd: HWND, scale: f32, theme: Theme, draw: impl FnOnce(&mut Canvas)) -> Result<()> {
         unsafe {
             let mut ps = PAINTSTRUCT::default();
             let screen = BeginPaint(hwnd, &mut ps);
             let mut client = RECT::default();
             let _ = windows::Win32::UI::WindowsAndMessaging::GetClientRect(hwnd, &mut client);
-            let result = self.paint_to(screen, client, scale, draw);
+            let result = self.paint_to(screen, client, scale, theme, draw);
             let _ = EndPaint(hwnd, &ps);
             result
         }
     }
 
-    unsafe fn paint_to(&mut self, screen: HDC, r: RECT, scale: f32, draw: impl FnOnce(&mut Canvas)) -> Result<()> {
+    unsafe fn paint_to(&mut self, screen: HDC, r: RECT, scale: f32, theme: Theme, draw: impl FnOnce(&mut Canvas)) -> Result<()> {
         if r.right == 0 || r.bottom == 0 {
             return Ok(());
         }
@@ -173,7 +290,7 @@ impl Gfx {
             let bitmap = CreateDIBSection(Some(screen), &info, DIB_RGB_COLORS, &mut bits, None, 0)?;
             let memory = CreateCompatibleDC(Some(screen));
             let old = SelectObject(memory, bitmap.into());
-            let result = self.draw_on(memory, r, scale, draw);
+            let result = self.draw_on(memory, r, scale, theme, draw);
             let _ = BitBlt(screen, 0, 0, r.right, r.bottom, Some(memory), 0, 0, SRCCOPY);
             SelectObject(memory, old);
             let _ = DeleteDC(memory);
@@ -182,7 +299,7 @@ impl Gfx {
         }
     }
 
-    unsafe fn draw_on(&mut self, dc: HDC, r: RECT, scale: f32, draw: impl FnOnce(&mut Canvas)) -> Result<()> {
+    unsafe fn draw_on(&mut self, dc: HDC, r: RECT, scale: f32, theme: Theme, draw: impl FnOnce(&mut Canvas)) -> Result<()> {
         unsafe {
             let target = self.d2d.CreateDCRenderTarget(&D2D1_RENDER_TARGET_PROPERTIES {
                 r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
@@ -201,7 +318,7 @@ impl Gfx {
             target.Clear(Some(&D2D1_COLOR_F::default()));
             let brush = target.CreateSolidColorBrush(&D2D1_COLOR_F::default(), None)?;
             let (w, h) = (r.right as f32 / scale, r.bottom as f32 / scale);
-            let mut canvas = Canvas { gfx: self, target, brush, w, h, scale };
+            let mut canvas = Canvas { gfx: self, target, brush, w, h, scale, t: theme };
             draw(&mut canvas);
             canvas.target.EndDraw(None, None)
         }
@@ -216,6 +333,7 @@ pub struct Canvas<'a> {
     pub w: f32,
     pub h: f32,
     scale: f32,
+    pub t: Theme,
 }
 
 impl Canvas<'_> {
@@ -232,6 +350,63 @@ impl Canvas<'_> {
     pub fn stroke(&self, r: Rect, radius: f32, c: Color) {
         let shape = D2D1_ROUNDED_RECT { rect: r.inset(0.5, 0.5).d2d(), radiusX: radius, radiusY: radius };
         unsafe { self.target.DrawRoundedRectangle(&shape, self.paint(c), 1.0, None) };
+    }
+
+    /// A dashed outline.
+    pub fn dashes(&self, r: Rect, radius: f32, c: Color) {
+        let shape = D2D1_ROUNDED_RECT { rect: r.inset(0.5, 0.5).d2d(), radiusX: radius, radiusY: radius };
+        unsafe { self.target.DrawRoundedRectangle(&shape, self.paint(c), 1.0, &self.gfx.dashed) };
+    }
+
+    /// Connected lines with round ends.
+    pub fn lines(&self, points: &[(f32, f32)], width: f32, c: Color) {
+        let point = |p: (f32, f32)| Vector2 { X: p.0, Y: p.1 };
+        for p in points.windows(2) {
+            unsafe { self.target.DrawLine(point(p[0]), point(p[1]), self.paint(c), width, &self.gfx.round) };
+        }
+    }
+
+    pub fn circle(&self, x: f32, y: f32, radius: f32, c: Color) {
+        self.fill(rect(x - radius, y - radius, radius * 2.0, radius * 2.0), radius, c);
+    }
+
+    /// Makes the area see-through again.
+    pub fn erase(&self, r: Rect) {
+        self.clip(r);
+        unsafe { self.target.Clear(Some(&D2D1_COLOR_F::default())) };
+        self.unclip();
+    }
+
+    /// Draws the picture. `fit` is 0 to fill the area, 1 to show the whole picture, 2 to stretch it.
+    pub fn picture(&self, b: &Backdrop, area: Rect, fit: i32) {
+        let size = D2D_SIZE_U { width: b.w, height: b.h };
+        let format = D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED };
+        let properties = D2D1_BITMAP_PROPERTIES { pixelFormat: format, dpiX: 96.0, dpiY: 96.0 };
+        let (w, h) = (b.w as f32, b.h as f32);
+        let k = match fit {
+            0 => (area.w / w).max(area.h / h),
+            _ => (area.w / w).min(area.h / h),
+        };
+        let place = if fit == 2 {
+            area
+        } else {
+            rect(area.x + (area.w - w * k) / 2.0, area.y + (area.h - h * k) / 2.0, w * k, h * k)
+        };
+        unsafe {
+            let data = Some(b.pixels.as_ptr().cast());
+            let Ok(bitmap) = self.target.CreateBitmap(size, data, b.w * 4, &properties) else { return };
+            let smooth = D2D1_BITMAP_INTERPOLATION_MODE_LINEAR;
+            self.target.DrawBitmap(&bitmap, Some(&place.d2d()), 1.0, smooth, None);
+        }
+    }
+
+    /// Draws one line in another font, for the font list.
+    pub fn sample(&mut self, text: &str, family: &str, r: Rect, size: f32, c: Color) {
+        let usual = std::mem::replace(&mut self.gfx.text_family, HSTRING::from(family));
+        let fonts = std::mem::take(&mut self.gfx.fonts);
+        self.text(text, r, Font::Regular, size, Align::Left, c);
+        self.gfx.fonts = fonts;
+        self.gfx.text_family = usual;
     }
 
     pub fn text(&mut self, text: &str, r: Rect, font: Font, size: f32, align: Align, c: Color) {
@@ -275,36 +450,20 @@ impl Canvas<'_> {
         unsafe { self.target.PopAxisAlignedClip() };
     }
 
-    /// Fills the area with a vertical gradient.
-    pub fn shade(&self, r: Rect, stops: &[(f32, Color)]) {
-        let stops: Vec<_> = stops
-            .iter()
-            .map(|(at, c)| D2D1_GRADIENT_STOP { position: *at, color: D2D1_COLOR_F { r: c.0, g: c.1, b: c.2, a: c.3 } })
-            .collect();
-        let line = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-            startPoint: Vector2 { X: r.x, Y: r.y },
-            endPoint: Vector2 { X: r.x, Y: r.y + r.h },
-        };
-        unsafe {
-            let Ok(list) = self.target.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) else {
-                return;
-            };
-            if let Ok(brush) = self.target.CreateLinearGradientBrush(&line, None, &list) {
-                self.target.FillRectangle(&r.d2d(), &brush);
-            }
-        }
-    }
-
-    /// Draws a fine grid of dark lines that fades out towards the bottom.
-    pub fn grid(&self, r: Rect, strength: f32) {
-        const SIDE: usize = 4;
-        let mut tile = [0u32; SIDE * SIDE];
+    /// Repeats a small tile over the area: lines for `dots == false`, dots otherwise.
+    pub fn pattern(&self, r: Rect, dots: bool, c: Color) {
+        let side = if dots { (9.0 * self.scale) as usize } else { (4.0 * self.scale) as usize }.max(3);
+        let dot = (1.3 * self.scale).round().max(1.0) as usize;
+        let byte = |v: f32| (v * c.3 * 255.0) as u32;
+        let color = ((c.3 * 255.0) as u32) << 24 | byte(c.0) << 16 | byte(c.1) << 8 | byte(c.2);
+        let mut tile = vec![0u32; side * side];
         for (i, pixel) in tile.iter_mut().enumerate() {
-            if i % SIDE == 0 || i / SIDE == 0 {
-                *pixel = 0xFF00_0000;
+            let (x, y) = (i % side, i / side);
+            if if dots { x < dot && y < dot } else { x == 0 || y == 0 } {
+                *pixel = color;
             }
         }
-        let size = D2D_SIZE_U { width: SIDE as u32, height: SIDE as u32 };
+        let size = D2D_SIZE_U { width: side as u32, height: side as u32 };
         let dpi = 96.0 * self.scale;
         let format = D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED };
         let properties = D2D1_BITMAP_PROPERTIES { pixelFormat: format, dpiX: dpi, dpiY: dpi };
@@ -315,15 +474,9 @@ impl Canvas<'_> {
         };
         unsafe {
             let data = Some(tile.as_ptr().cast());
-            let Ok(bitmap) = self.target.CreateBitmap(size, data, SIDE as u32 * 4, &properties) else { return };
+            let Ok(bitmap) = self.target.CreateBitmap(size, data, side as u32 * 4, &properties) else { return };
             let Ok(brush) = self.target.CreateBitmapBrush(&bitmap, Some(&repeat), None) else { return };
-            // Bands that match the tile height keep the lines aligned.
-            let band = SIDE as f32 * 2.0 / self.scale;
-            let count = (r.h / band) as usize;
-            for i in 0..count {
-                brush.SetOpacity(strength * (1.0 - i as f32 / count as f32));
-                self.target.FillRectangle(&rect(r.x, r.y + i as f32 * band, r.w, band).d2d(), &brush);
-            }
+            self.target.FillRectangle(&r.d2d(), &brush);
         }
     }
 }
@@ -350,28 +503,51 @@ pub fn transparency_on() -> bool {
 
 /// Asks Windows to blur what is behind the window, with dark colors and round corners.
 /// `menu` is for a window that never gets the focus.
-pub fn blur_behind(hwnd: HWND, menu: bool) {
+/// `effect` is 0 for no blur, 1 for acrylic and 2 for Mica. `tint` is the color of the menu blur.
+pub fn blur_behind(hwnd: HWND, menu: bool, effect: i32, dark: bool, tint: Color) {
     unsafe {
         let set = |what: DWMWINDOWATTRIBUTE, value: i32| {
             let _ = DwmSetWindowAttribute(hwnd, what, (&raw const value).cast(), 4);
         };
-        set(DWMWA_USE_IMMERSIVE_DARK_MODE, 1);
+        set(DWMWA_USE_IMMERSIVE_DARK_MODE, dark as i32);
         set(DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND.0);
         if menu {
-            blur_inactive(hwnd);
+            blur_inactive(hwnd, effect != 0, tint);
         } else {
-            set(DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_TRANSIENTWINDOW.0);
+            let kind = match effect {
+                0 => DWMSBT_NONE,
+                1 => DWMSBT_TRANSIENTWINDOW,
+                _ => DWMSBT_MAINWINDOW,
+            };
+            set(DWMWA_SYSTEMBACKDROP_TYPE, kind.0);
+            keep_others_drawing(hwnd, effect != 0);
         }
-        let border = COLORREF(0x0040_3C3A);
+        let border = COLORREF(if dark { 0x0040_3C3A } else { 0x00C8_C4C0 });
         let _ = DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, (&raw const border).cast(), 4);
         let all = MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 };
         let _ = DwmExtendFrameIntoClientArea(hwnd, &all);
     }
 }
 
+/// Browsers stop drawing videos when another window covers them, even if that window is see-through.
+/// They do not count a window that is marked as not fully opaque, so this marks it as 254 of 255.
+unsafe fn keep_others_drawing(hwnd: HWND, see_through: bool) {
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    unsafe {
+        let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let layered = WS_EX_LAYERED.0 as isize;
+        if see_through {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | layered);
+            let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 254, LWA_ALPHA);
+        } else if style & layered != 0 {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style & !layered);
+        }
+    }
+}
+
 /// Windows turns the normal blur off for windows without the focus. This older call keeps it on.
 /// It is not documented, so it is looked up at run time. Without it the menu has a solid color.
-unsafe fn blur_inactive(hwnd: HWND) {
+unsafe fn blur_inactive(hwnd: HWND, on: bool, tint: Color) {
     use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
     #[repr(C)]
     struct Policy {
@@ -393,7 +569,9 @@ unsafe fn blur_inactive(hwnd: HWND) {
         let Ok(user32) = GetModuleHandleW(w!("user32.dll")) else { return };
         let Some(found) = GetProcAddress(user32, windows::core::s!("SetWindowCompositionAttribute")) else { return };
         let call: unsafe extern "system" fn(HWND, *const Attribute) -> i32 = std::mem::transmute(found);
-        let policy = Policy { state: ACRYLIC_BLUR, flags: 0, tint: 0x8A1C_1E20, animation: 0 };
+        let byte = |v: f32| (v * 255.0) as u32;
+        let tint = 0x8A00_0000 | byte(tint.2) << 16 | byte(tint.1) << 8 | byte(tint.0);
+        let policy = Policy { state: if on { ACRYLIC_BLUR } else { 0 }, flags: 0, tint, animation: 0 };
         call(hwnd, &Attribute { id: ACCENT_POLICY, data: &policy, size: size_of::<Policy>() });
     }
 }

@@ -10,7 +10,7 @@ use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
 
-const USAGE: &str = "Usage: local-convert --to FORMAT [--out FOLDER] [--strip] [--quiet] FILE...";
+const USAGE: &str = "Usage: morphite --to FORMAT [--out FOLDER] [--strip] [--quiet] [--office] FILE...";
 
 fn main() -> ExitCode {
     let raw: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
@@ -39,8 +39,9 @@ fn command_line(args: Vec<String>) -> ExitCode {
         match a.as_str() {
             "--to" => to = args.next().and_then(|f| formats::by_name(&f)),
             "--out" => settings.out_dir = args.next().and_then(|d| std::path::absolute(d).ok()),
-            "--strip" => settings.strip_metadata = true,
-            "--quiet" => settings.quiet = true,
+            "--strip" => settings.set_flag(settings::Flag::Strip, true),
+            "--office" => settings.set_num(settings::Num::Office, 1),
+            "--quiet" => settings.set_flag(settings::Flag::Quiet, true),
             _ if a.starts_with("--") => {
                 eprintln!("{USAGE}");
                 return ExitCode::from(2);

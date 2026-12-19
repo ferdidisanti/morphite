@@ -47,11 +47,24 @@ pub fn edge() -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
+/// A `LibreOffice` folder next to this program, or else the installed one.
 pub fn libreoffice() -> Option<PathBuf> {
-    ["ProgramFiles", "ProgramFiles(x86)"]
-        .iter()
-        .map(|v| env_dir(v).join(r"LibreOffice\program\soffice.exe"))
-        .find(|p| p.is_file())
+    let beside = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.join(r"LibreOffice\program")));
+    let usual = ["ProgramFiles", "ProgramFiles(x86)"].iter().map(|v| env_dir(v).join(r"LibreOffice\program"));
+    beside.into_iter().chain(registered_libreoffice()).chain(usual).map(|d| d.join("soffice.exe")).find(|p| p.is_file())
+}
+
+/// The folder that the LibreOffice installer wrote to the registry.
+fn registered_libreoffice() -> Option<PathBuf> {
+    use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
+    let mut text = [0u16; 512];
+    let mut size = size_of_val(&text) as u32;
+    let key = windows::core::w!(r"SOFTWARE\LibreOffice\UNO\InstallPath");
+    unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, key, None, RRF_RT_REG_SZ, None, Some(text.as_mut_ptr().cast()), Some(&mut size)) }
+        .ok()
+        .ok()?;
+    let length = text.iter().position(|c| *c == 0)?;
+    Some(PathBuf::from(String::from_utf16_lossy(&text[..length])))
 }
 
 pub fn command(program: impl AsRef<OsStr>) -> Command {

@@ -6,9 +6,9 @@ mod view;
 
 use crate::engine::{self, Event};
 use crate::formats::{FORMATS, Fmt, detect};
-use crate::settings::Settings;
-use gfx::{Gfx, Rect};
-use state::{Hit, MenuKind, State, Status};
+use crate::settings::{AUTO, Flag, Num, Paint, Settings, ZOOMS, save_recent};
+use gfx::{Backdrop, Color, Gfx, Look, Rect, Theme};
+use state::{Hit, Last, Mark, MenuKind, State, Status};
 use std::cell::RefCell;
 use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
@@ -27,14 +27,22 @@ use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, Result, w};
 
-const SIZE: (f32, f32) = (720.0, 440.0);
-const MIN_SIZE: (f32, f32) = (520.0, 320.0);
+const SIZE: (f32, f32) = (1120.0, 680.0);
+const MIN_SIZE: (f32, f32) = (600.0, 430.0);
 const CARET_TIMER: usize = 1;
 /// Sent by the worker thread. `lparam` owns a boxed `Event`.
 const WM_FILE_DONE: u32 = WM_APP + 1;
 /// Sent by the worker thread. `wparam` is the progress in 1/1000.
 const WM_PROGRESS: u32 = WM_APP + 2;
 const WM_BATCH_DONE: u32 = WM_APP + 3;
+/// Sent by the image thread. `wparam` is the number of the request. `lparam` owns a boxed `Option<Backdrop>`.
+const WM_BACKDROP: u32 = WM_APP + 4;
+
+/// The zoom level in percent. It is here because the window messages need it while the state is in use.
+static ZOOM: AtomicU32 = AtomicU32::new(100);
+
+/// What the blur of the windows depends on: effect, menu blur, dark colors, background color.
+type Glass = (i32, bool, bool, u32);
 
 struct Ui {
     main: HWND,
@@ -44,12 +52,24 @@ struct Ui {
     /// Clickable areas of the main window and the menu, from the last paint.
     areas: [Vec<(Rect, Hit)>; 2],
     hover: [Hit; 2],
+    /// The slider that the mouse holds, and its area.
+    drag: Option<(Num, Rect)>,
+    glass: Option<Glass>,
+    /// The picture file and the blur that were loaded last.
+    picture: Option<(PathBuf, i32)>,
+    picture_request: usize,
+    started: std::time::Instant,
+    /// The size of the files in the running batch.
+    before: u64,
 }
 
 /// Work that opens a dialog or sends messages. It runs after the state is free again.
 enum Later {
     PickFiles(Option<Fmt>),
     PickFolder,
+    PickImage,
+    PickPaint(Paint),
+    OpenFolder(PathBuf),
     Reveal(PathBuf),
     Close,
 }
@@ -71,7 +91,7 @@ pub fn run(files: Vec<PathBuf>) -> Result<()> {
         let arrow = LoadCursorW(None, IDC_ARROW)?;
         // Resource 1 is the app icon.
         let icon = LoadIconW(Some(instance), PCWSTR(1 as _)).unwrap_or_default();
-        for (name, proc) in [(w!("LocalConvert"), main_proc as _), (w!("LocalConvertMenu"), popup_proc as _)] {
+        for (name, proc) in [(w!("Morphite"), main_proc as _), (w!("MorphiteMenu"), popup_proc as _)] {
             let class = WNDCLASSW {
                 lpfnWndProc: Some(proc),
                 hInstance: instance,
@@ -84,10 +104,10 @@ pub fn run(files: Vec<PathBuf>) -> Result<()> {
         }
         let main = CreateWindowExW(
             WS_EX_APPWINDOW,
-            w!("LocalConvert"),
-            w!("Local Convert"),
+            w!("Morphite"),
+            w!("Morphite"),
             // Without WS_SYSMENU, Windows draws no buttons of its own behind the glass.
-            WS_OVERLAPPED | WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX,
+            WS_OVERLAPPED | WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
             100,
@@ -99,7 +119,7 @@ pub fn run(files: Vec<PathBuf>) -> Result<()> {
         )?;
         let popup = CreateWindowExW(
             WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-            w!("LocalConvertMenu"),
+            w!("MorphiteMenu"),
             w!(""),
             WS_POPUP,
             0,
@@ -111,8 +131,6 @@ pub fn run(files: Vec<PathBuf>) -> Result<()> {
             Some(instance),
             None,
         )?;
-        gfx::blur_behind(main, false);
-        gfx::blur_behind(popup, true);
         DragAcceptFiles(main, true);
         // Lets files drop from Explorer also when this app runs as administrator.
         for m in [WM_DROPFILES, WM_COPYDATA, 0x0049] {
@@ -120,9 +138,24 @@ pub fn run(files: Vec<PathBuf>) -> Result<()> {
         }
 
         let mut state = State::new(Settings::load());
-        state.blurred = gfx::transparency_on();
+        state.see_through = gfx::transparency_on();
         let open_menu = !files.is_empty() && state.set_files(files);
-        let ui = Ui { main, popup, gfx: Gfx::new()?, state, areas: Default::default(), hover: Default::default() };
+        let mut ui = Ui {
+            main,
+            popup,
+            gfx: Gfx::new()?,
+            state,
+            areas: Default::default(),
+            hover: Default::default(),
+            drag: None,
+            glass: None,
+            picture: None,
+            picture_request: 0,
+            started: std::time::Instant::now(),
+            before: 0,
+        };
+        ui.apply();
+        ui.refresh_disk();
         UI.with(|u| *u.borrow_mut() = Some(ui));
         place_in_center(main);
         let _ = ShowWindow(main, SW_SHOW);
@@ -142,7 +175,8 @@ pub fn run(files: Vec<PathBuf>) -> Result<()> {
 }
 
 fn scale(hwnd: HWND) -> f32 {
-    unsafe { GetDpiForWindow(hwnd).max(96) as f32 / 96.0 }
+    let zoom = ZOOM.load(Ordering::Relaxed) as f32 / 100.0;
+    unsafe { GetDpiForWindow(hwnd).max(96) as f32 / 96.0 * zoom }
 }
 
 unsafe fn work_area(hwnd: HWND) -> RECT {
@@ -153,14 +187,22 @@ unsafe fn work_area(hwnd: HWND) -> RECT {
     info.rcWork
 }
 
+/// The area that a maximized window fills. A taskbar that hides itself needs a free line to come back.
+unsafe fn maximized_area(hwnd: HWND) -> RECT {
+    let mut area = unsafe { work_area(hwnd) };
+    let mut bar = APPBARDATA { cbSize: size_of::<APPBARDATA>() as u32, ..Default::default() };
+    if unsafe { SHAppBarMessage(ABM_GETSTATE, &mut bar) } as u32 & ABS_AUTOHIDE != 0 {
+        area.bottom -= 2;
+    }
+    area
+}
+
 unsafe fn place_in_center(hwnd: HWND) {
     unsafe {
         let (area, k) = (work_area(hwnd), scale(hwnd));
         let (w, h) = ((SIZE.0 * k) as i32, (SIZE.1 * k) as i32);
-        let x = (area.left + area.right - w) / 2;
-        // Sits a little higher on small screens, so that the menu fits under the select boxes.
-        let room = ((SIZE.1 / 2.0 + view::MENU_SIZE.1 + 36.0) * k) as i32;
-        let y = ((area.top + area.bottom - h) / 2).min(area.bottom - room).max(area.top);
+        let (w, h) = (w.min(area.right - area.left), h.min(area.bottom - area.top));
+        let (x, y) = ((area.left + area.right - w) / 2, (area.top + area.bottom - h) / 2);
         let _ = SetWindowPos(hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_FRAMECHANGED);
     }
 }
@@ -181,18 +223,114 @@ impl Ui {
         redraw(self.popup);
     }
 
+    fn theme(&self) -> Theme {
+        let set = &self.state.settings;
+        let base = Color::rgb(set.paint(Paint::Background));
+        let ink = set.paint(Paint::Text);
+        Theme {
+            base,
+            accent: Color::rgb(set.paint(Paint::Accent)),
+            ink: if ink == AUTO { base.contrast() } else { Color::rgb(ink) },
+            panel: set.part(Num::PanelOpacity),
+            radius: set.num(Num::Radius) as f32,
+            borders: set.on(Flag::Borders),
+        }
+    }
+
+    /// Puts changed settings into effect.
+    fn apply(&mut self) {
+        let theme = self.theme();
+        let set = &self.state.settings;
+        ZOOM.store(set.num(Num::Zoom) as u32, Ordering::Relaxed);
+        self.gfx.set_look(Look {
+            family: set.font.clone(),
+            size: set.part(Num::TextSize),
+            weight: set.num(Num::Weight),
+        });
+
+        let see_through = self.state.see_through;
+        let effect = if see_through && set.num(Num::Background) == 2 { 1 + set.num(Num::Backdrop) } else { 0 };
+        let menus = see_through && set.on(Flag::BlurMenus);
+        let glass = (effect, menus, theme.dark(), set.paint(Paint::Background));
+        if self.glass != Some(glass) {
+            self.glass = Some(glass);
+            gfx::blur_behind(self.main, false, effect, theme.dark(), theme.base);
+            gfx::blur_behind(self.popup, true, menus as i32, theme.dark(), theme.base);
+        }
+
+        let picture = match &set.image {
+            Some(path) if set.num(Num::Background) == 1 => Some((path.clone(), set.num(Num::ImageBlur))),
+            _ => None,
+        };
+        // Loading waits until the mouse lets the slider go.
+        if self.picture != picture && self.drag.is_none() {
+            self.load_picture(picture);
+        }
+        self.redraw();
+    }
+
+    /// Reads the background picture on another thread, so that the window never waits for it.
+    fn load_picture(&mut self, picture: Option<(PathBuf, i32)>) {
+        self.picture = picture.clone();
+        self.picture_request += 1;
+        let Some((path, blur)) = picture else {
+            self.state.backdrop = None;
+            return;
+        };
+        let (window, request) = (self.main.0 as usize, self.picture_request);
+        let area = unsafe { work_area(self.main) };
+        let limit = ((area.right - area.left).max(1) as u32, (area.bottom - area.top).max(1) as u32);
+        std::thread::spawn(move || unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let loaded = engine::backdrop(&path, limit, blur as f32).map(|(w, h, pixels)| Backdrop { w, h, pixels });
+            let raw = Box::into_raw(Box::new(loaded));
+            if PostMessageW(Some(HWND(window as _)), WM_BACKDROP, WPARAM(request), LPARAM(raw as isize)).is_err() {
+                drop(Box::from_raw(raw));
+            }
+            CoUninitialize();
+        });
+    }
+
+    fn picture_loaded(&mut self, request: usize, loaded: Option<Backdrop>) {
+        if request == self.picture_request {
+            if loaded.is_none() {
+                self.state.status = Status::Failed("Cannot read the background image".into());
+            }
+            self.state.backdrop = loaded;
+            redraw(self.main);
+        }
+    }
+
+    fn refresh_disk(&mut self) {
+        let home = std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_default();
+        let folder = HSTRING::from(self.state.out_folder().unwrap_or(&home));
+        let (mut free, mut total) = (0, 0);
+        unsafe {
+            let _ = windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(
+                &folder,
+                Some(&mut free),
+                Some(&mut total),
+                None,
+            );
+        }
+        self.state.disk = (free, total);
+    }
+
     fn paint_main(&mut self) {
+        let theme = self.theme();
         let mut hits = view::Hits::new(self.hover[0]);
+        let maximized = unsafe { IsZoomed(self.main).as_bool() };
         let state = &mut self.state;
-        let _ = self.gfx.paint(self.main, scale(self.main), |c| view::main_window(c, state, &mut hits));
+        let _ = self.gfx.paint(self.main, scale(self.main), theme, |c| view::main_window(c, state, maximized, &mut hits));
         self.areas[0] = hits.areas;
     }
 
     fn paint_popup(&mut self) {
+        let theme = self.theme();
         let mut hits = view::Hits::new(self.hover[1]);
         let state = &self.state;
-        let _ = self.gfx.paint(self.popup, scale(self.popup), |c| match &state.menu {
-            Some(m) if m.kind == MenuKind::Settings => view::settings_menu(c, state, &mut hits),
+        let _ = self.gfx.paint(self.popup, scale(self.popup), theme, |c| match &state.menu {
+            Some(m) if m.kind == MenuKind::Font => view::font_menu(c, state, m, &mut hits),
             Some(m) => view::format_menu(c, state, m, &mut hits),
             None => {}
         });
@@ -227,27 +365,29 @@ impl Ui {
     }
 
     fn show_menu(&mut self, kind: MenuKind) {
-        if self.state.running.is_some() && kind != MenuKind::Settings {
+        if kind == MenuKind::Font {
+            if self.state.fonts.is_empty() {
+                self.state.fonts = vec![String::new()];
+                self.state.fonts.extend(self.gfx.families());
+            }
+        } else if self.state.running.is_some() {
             return;
+        } else {
+            self.state.page = None;
         }
         self.state.open_menu(kind);
         self.hover[1] = Hit::None;
         // The select boxes move when their text changes, so find their current place first.
         redraw(self.main);
         self.paint_main();
-        let (w, h) = if kind == MenuKind::Settings { view::SETTINGS_SIZE } else { view::MENU_SIZE };
+        let (w, h) = if kind == MenuKind::Font { view::FONT_MENU_SIZE } else { view::MENU_SIZE };
         unsafe {
             let k = scale(self.main);
             let (w, h) = ((w * k) as i32, (h * k) as i32);
-            let mut client = RECT::default();
-            let _ = GetClientRect(self.main, &mut client);
             let anchor = match kind {
                 MenuKind::Source => self.state.anchors.0,
                 MenuKind::Target => self.state.anchors.1,
-                MenuKind::Settings => {
-                    let right = client.right as f32 / k;
-                    gfx::rect(right - view::SETTINGS_SIZE.0 - 8.0, 6.0, 0.0, 28.0)
-                }
+                MenuKind::Font => self.state.font_anchor,
             };
             let gap = (6.0 * k) as i32;
             let mut top = POINT { x: (anchor.x * k) as i32, y: (anchor.y * k) as i32 };
@@ -278,8 +418,10 @@ impl Ui {
             return;
         }
         self.hide_menu();
+        let any = self.state.add_files(files);
+        self.refresh_disk();
         // The obvious next step is to pick the target, so open that menu.
-        if self.state.set_files(files) && self.state.target.is_none() {
+        if any && self.state.target.is_none() {
             self.show_menu(MenuKind::Target);
         }
         self.redraw();
@@ -288,17 +430,80 @@ impl Ui {
     fn choose(&mut self, row: usize) -> Option<Later> {
         let menu = self.state.menu.as_ref()?;
         let kind = menu.kind;
+        if kind == MenuKind::Font {
+            self.state.settings.font = self.state.font_rows(menu).get(row)?.to_string();
+            self.hide_menu();
+            self.save_settings();
+            return None;
+        }
         let fmt = *self.state.rows(menu).get(row)?;
         self.hide_menu();
         if kind == MenuKind::Source {
             return Some(Later::PickFiles(Some(fmt)));
         }
+        self.set_target(fmt);
+        None
+    }
+
+    fn set_target(&mut self, fmt: Fmt) {
+        if self.state.running.is_some() {
+            return;
+        }
         self.state.target = Some(fmt);
-        if !matches!(self.state.status, Status::Working { .. }) {
-            self.state.status = Status::Idle;
+        self.state.status = Status::Idle;
+        if self.state.settings.on(Flag::AutoStart) {
+            self.start();
         }
         self.redraw();
-        None
+    }
+
+    fn open_page(&mut self, page: usize) {
+        self.hide_menu();
+        if self.state.page != Some(page) {
+            self.state.page = Some(page);
+            self.state.page_scroll = 0.0;
+        }
+        self.redraw();
+    }
+
+    fn zoom(&mut self, step: i32) {
+        let now = self.state.settings.num(Num::Zoom);
+        let next = match step {
+            1 => ZOOMS.into_iter().find(|z| *z > now),
+            -1 => ZOOMS.into_iter().rev().find(|z| *z < now),
+            _ => Some(100),
+        };
+        if let Some(next) = next {
+            self.hide_menu();
+            self.state.settings.set_num(Num::Zoom, next);
+            self.save_settings();
+        }
+    }
+
+    fn slide(&mut self, lparam: LPARAM) {
+        let Some((num, r)) = self.drag else { return };
+        // The area is 8 wider than the track on both sides.
+        let x = lparam.0 as i16 as f32 / scale(self.main);
+        let part = ((x - r.x - 8.0) / (r.w - 16.0)).clamp(0.0, 1.0);
+        let range = num.range();
+        let value = range.min + (part * (range.max - range.min) as f32).round() as i32;
+        if value != self.state.settings.num(num) {
+            self.state.settings.set_num(num, value);
+            self.apply();
+        }
+    }
+
+    fn end_slide(&mut self) {
+        if self.drag.take().is_some() {
+            self.save_settings();
+        }
+    }
+
+    /// Posted, because Windows sends more messages that need the state.
+    fn window_command(&self, command: u32) {
+        unsafe {
+            let _ = PostMessageW(Some(self.main), WM_SYSCOMMAND, WPARAM(command as usize), LPARAM(0));
+        }
     }
 
     fn click(&mut self, window: usize, hit: Hit) -> Option<Later> {
@@ -309,14 +514,42 @@ impl Ui {
         match hit {
             Hit::None => {}
             Hit::Close => return Some(Later::Close),
-            Hit::Minimize => unsafe {
-                let _ = PostMessageW(Some(self.main), WM_SYSCOMMAND, WPARAM(SC_MINIMIZE as usize), LPARAM(0));
-            },
+            Hit::Minimize => self.window_command(SC_MINIMIZE),
+            Hit::Maximize => {
+                let maximized = unsafe { IsZoomed(self.main).as_bool() };
+                self.window_command(if maximized { SC_RESTORE } else { SC_MAXIMIZE });
+            }
             // A click on an open menu's button closes it.
-            Hit::Settings if open != Some(MenuKind::Settings) => self.show_menu(MenuKind::Settings),
             Hit::Source if open != Some(MenuKind::Source) => self.show_menu(MenuKind::Source),
             Hit::Target if open != Some(MenuKind::Target) => self.show_menu(MenuKind::Target),
-            Hit::Settings | Hit::Source | Hit::Target => {}
+            Hit::Fonts if open != Some(MenuKind::Font) => self.show_menu(MenuKind::Font),
+            Hit::Source | Hit::Target | Hit::Fonts => {}
+            Hit::Settings(page) => self.open_page(page),
+            Hit::CloseSettings => self.state.page = None,
+            Hit::Modal | Hit::File(_) => {}
+            Hit::New => self.new_conversion(),
+            Hit::Quick(i) => {
+                if let Some(fmt) = self.state.favorites().get(i).copied().filter(|f| self.state.fits(f)) {
+                    self.set_target(fmt);
+                }
+            }
+            Hit::Recent(i) => {
+                let path = self.state.recent.get(i).map(|r| r.path.clone())?;
+                if path.exists() {
+                    return Some(Later::Reveal(path));
+                }
+                self.state.status = Status::Failed("That file was moved or deleted".into());
+            }
+            Hit::OpenFolder => {
+                let recent = || self.state.recent.first().and_then(|r| r.path.parent());
+                let folder = self.state.out_folder().or_else(recent).map(PathBuf::from);
+                let home = || std::env::var_os("USERPROFILE").map(PathBuf::from);
+                return folder.or_else(home).map(Later::OpenFolder);
+            }
+            Hit::RemoveFile(i) => {
+                self.state.remove_file(i);
+                self.refresh_disk();
+            }
             Hit::AddFiles if self.state.running.is_none() => return Some(Later::PickFiles(None)),
             Hit::AddFiles => {}
             Hit::ClearFiles => {
@@ -324,7 +557,6 @@ impl Ui {
             }
             Hit::Start => self.start(),
             Hit::Stop => self.stop(),
-            Hit::Folder => self.show_menu(MenuKind::Settings),
             Hit::Reveal => return self.state.results.last().cloned().map(Later::Reveal),
             Hit::Tab(i) => self.state.edit_menu(|m| {
                 m.tab = i;
@@ -341,21 +573,52 @@ impl Ui {
                 }
             }
             Hit::Lossless(on) => {
-                self.state.settings.lossless_only = on;
+                self.state.settings.set_flag(Flag::Lossless, on);
                 self.save_settings();
             }
+            Hit::Toggle(flag) => {
+                let on = !self.state.settings.on(flag);
+                self.state.settings.set_flag(flag, on);
+                if flag == Flag::Remember {
+                    save_recent(if on { &self.state.recent } else { &[] });
+                }
+                self.save_settings();
+            }
+            Hit::Set(num, value) => {
+                self.state.settings.set_num(num, value);
+                if num == Num::Office && self.state.target.is_some_and(|t| !self.state.fits(t)) {
+                    self.state.target = None;
+                }
+                self.save_settings();
+                if num == Num::Background && value == 1 && self.state.settings.image.is_none() {
+                    return Some(Later::PickImage);
+                }
+            }
+            // The mouse handler moves sliders.
+            Hit::Slide(_) => {}
+            Hit::Paint(paint, color) => {
+                self.state.settings.set_paint(paint, color);
+                self.save_settings();
+            }
+            Hit::PickPaint(paint) => return Some(Later::PickPaint(paint)),
+            Hit::PickImage => return Some(Later::PickImage),
             Hit::SaveBeside => {
                 self.state.settings.out_dir = None;
                 self.save_settings();
+                self.refresh_disk();
             }
             Hit::SaveFolder => return Some(Later::PickFolder),
-            Hit::Quiet(on) => {
-                self.state.settings.quiet = on;
-                self.save_settings();
+            Hit::ClearRecent => {
+                self.state.recent.clear();
+                save_recent(&[]);
             }
-            Hit::Strip(on) => {
-                self.state.settings.strip_metadata = on;
+            Hit::Restore => {
+                self.state.restore(self.state.page.unwrap_or(0));
+                if !self.state.settings.on(Flag::Remember) {
+                    save_recent(&[]);
+                }
                 self.save_settings();
+                self.refresh_disk();
             }
         }
         self.redraw();
@@ -365,26 +628,53 @@ impl Ui {
     fn save_settings(&mut self) {
         self.state.settings.save();
         self.state.edit_menu(|_| {});
+        self.apply();
+    }
+
+    fn new_conversion(&mut self) {
+        if self.state.running.is_none() {
+            self.state.set_files(vec![]);
+            self.state.target = None;
+            self.refresh_disk();
+        }
     }
 
     fn key(&mut self, key: VIRTUAL_KEY) -> Option<Later> {
         let ctrl = ctrl_down();
-        let format_menu = self.state.menu.as_ref().is_some_and(|m| m.kind != MenuKind::Settings);
+        let in_menu = self.state.menu.is_some();
         match key {
-            VK_ESCAPE if self.state.menu.is_some() => self.hide_menu(),
+            VK_ESCAPE if in_menu => self.hide_menu(),
+            VK_ESCAPE if self.state.page.is_some() => {
+                self.state.page = None;
+                self.redraw();
+            }
             VK_ESCAPE => self.stop(),
             VK_O if ctrl && self.state.running.is_none() => {
                 self.hide_menu();
                 return Some(Later::PickFiles(None));
             }
+            VK_N if ctrl => {
+                self.hide_menu();
+                self.new_conversion();
+                self.redraw();
+            }
+            VK_B if ctrl => return self.click(0, Hit::Toggle(Flag::Sidebar)),
+            VK_OEM_PLUS | VK_ADD if ctrl => self.zoom(1),
+            VK_OEM_MINUS | VK_SUBTRACT if ctrl => self.zoom(-1),
+            VK_0 | VK_NUMPAD0 if ctrl => self.zoom(0),
             VK_K if ctrl => self.show_menu(MenuKind::Target),
-            VK_OEM_COMMA if ctrl => self.show_menu(MenuKind::Settings),
-            VK_RETURN if format_menu => {
+            VK_OEM_COMMA if ctrl => self.open_page(0),
+            VK_RETURN if in_menu => {
                 let row = self.state.menu.as_ref().map_or(0, |m| m.selected);
                 return self.choose(row);
             }
-            VK_RETURN if self.state.menu.is_none() => self.start(),
-            _ if format_menu => return self.menu_key(key, ctrl),
+            _ if in_menu => return self.menu_key(key, ctrl),
+            VK_UP | VK_DOWN if self.state.page.is_some() => {
+                let count = view::PAGES.len();
+                let step = if key == VK_UP { count - 1 } else { 1 };
+                self.open_page((self.state.page.unwrap_or(0) + step) % count);
+            }
+            VK_RETURN if self.state.page.is_none() => self.start(),
             _ => {}
         }
         None
@@ -396,7 +686,7 @@ impl Ui {
             VK_UP => self.state.edit_menu(|m| m.selected = m.selected.saturating_sub(1)),
             VK_TAB => {
                 let back = unsafe { GetKeyState(VK_SHIFT.0 as i32) < 0 };
-                let menu = self.state.menu.as_ref()?;
+                let menu = self.state.menu.as_ref().filter(|m| m.kind != MenuKind::Font)?;
                 let count = 1 + crate::formats::Cat::ALL.len();
                 let step = if back { count - 1 } else { 1 };
                 let next = (1..=count)
@@ -413,7 +703,7 @@ impl Ui {
     }
 
     fn type_char(&mut self, c: char) {
-        if self.state.menu.as_ref().is_none_or(|m| m.kind == MenuKind::Settings) || (c.is_control() && c != '\u{8}') {
+        if self.state.menu.is_none() || (c.is_control() && c != '\u{8}') {
             return;
         }
         self.state.edit_menu(|m| {
@@ -432,7 +722,12 @@ impl Ui {
     fn start(&mut self) {
         let Some(to) = self.state.target.filter(|_| self.state.can_start()) else { return };
         // Files of a mixed selection that already have the target format need no work.
-        let files: Vec<PathBuf> = self.state.files.iter().filter(|f| detect(f) != Some(to)).cloned().collect();
+        let state = &mut self.state;
+        state.batch = (0..state.files.len()).filter(|i| detect(&state.files[*i]) != Some(to)).collect();
+        state.marks.fill(Mark::Waiting);
+        state.last = None;
+        let before = state.batch.iter().filter_map(|i| state.sizes.get(*i)).sum();
+        let files: Vec<PathBuf> = state.batch.iter().map(|i| state.files[*i].clone()).collect();
         let settings = self.state.settings.clone();
         let cancel = Arc::new(AtomicBool::new(false));
         self.state.running = Some(cancel.clone());
@@ -440,6 +735,8 @@ impl Ui {
         self.state.failures.clear();
         self.state.notes.clear();
         self.state.status = Status::Working { done: 0, total: files.len(), progress: 0.0 };
+        self.started = std::time::Instant::now();
+        self.before = before;
         let window = self.main.0 as usize;
         std::thread::spawn(move || {
             let post = |m: u32, w: usize, l: isize| unsafe {
@@ -472,9 +769,16 @@ impl Ui {
     }
 
     fn file_done(&mut self, event: Event) {
-        let Event::Done(_, result) = event else { return };
+        let Event::Done(i, result) = event else { return };
+        let i = self.state.batch.get(i).copied().unwrap_or(0);
+        if let Some(mark) = self.state.marks.get_mut(i) {
+            *mark = if result.is_ok() { Mark::Done } else { Mark::Failed };
+        }
         match result {
             Ok(o) => {
+                if let Some(source) = self.state.files.get(i).cloned() {
+                    self.state.remember(&source, &o.files);
+                }
                 self.state.results.extend(o.files);
                 self.state.notes.extend(o.note);
             }
@@ -486,18 +790,29 @@ impl Ui {
         redraw(self.main);
     }
 
-    fn batch_done(&mut self) {
+    fn batch_done(&mut self) -> Option<Later> {
         let cancelled = self.state.running.as_ref().is_some_and(|c| c.load(Ordering::Relaxed));
         self.state.finish();
         if cancelled && self.state.results.is_empty() {
             self.state.status = Status::Failed(engine::CANCELLED.into());
         }
+        if !self.state.results.is_empty() {
+            let after = self.state.results.iter().filter_map(|f| f.metadata().ok()).map(|m| m.len()).sum();
+            let seconds = self.started.elapsed().as_secs_f32();
+            self.state.last = Some(Last { before: self.before, after, seconds });
+        }
+        self.refresh_disk();
+        self.redraw();
         unsafe {
             if GetForegroundWindow() != self.main {
                 let _ = FlashWindow(self.main, true);
             }
+            if self.state.settings.on(Flag::Sound) && !cancelled {
+                let _ = windows::Win32::System::Diagnostics::Debug::MessageBeep(MB_OK);
+            }
         }
-        self.redraw();
+        let show = self.state.settings.on(Flag::OpenWhenDone) && !cancelled;
+        self.state.results.last().filter(|_| show).cloned().map(Later::Reveal)
     }
 }
 
@@ -506,18 +821,53 @@ fn finish(hwnd: HWND, later: Option<Option<Later>>) {
     match later.flatten() {
         None => {}
         Some(Later::PickFiles(fmt)) => {
-            if let Ok(files) = pick(hwnd, fmt, false) {
+            let pattern = match fmt {
+                Some(f) => (f.name, f.exts.to_vec()),
+                None => ("All formats", FORMATS.iter().flat_map(|f| f.exts).copied().collect()),
+            };
+            if let Ok(files) = pick(hwnd, Some(pattern), true) {
                 with(|ui| ui.set_files(files));
             }
         }
         Some(Later::PickFolder) => {
-            if let Ok(mut folder) = pick(hwnd, None, true) {
+            if let Ok(mut folder) = pick(hwnd, None, false) {
                 with(|ui| {
                     ui.state.settings.out_dir = folder.pop();
                     ui.save_settings();
-                    ui.redraw();
+                    ui.refresh_disk();
                 });
             }
+        }
+        Some(Later::PickImage) => {
+            let exts = FORMATS.iter().filter(|f| f.cat == crate::formats::Cat::Image && f.id != "svg");
+            let pattern = ("Images", exts.flat_map(|f| f.exts).copied().collect());
+            let picked = pick(hwnd, Some(pattern), false).ok().and_then(|mut f| f.pop());
+            with(|ui| {
+                if picked.is_some() {
+                    ui.state.settings.image = picked;
+                } else if ui.state.settings.image.is_none() {
+                    ui.state.settings.set_num(Num::Background, 0);
+                }
+                ui.save_settings();
+            });
+        }
+        Some(Later::PickPaint(paint)) => {
+            let now = with(|ui| {
+                let t = ui.theme();
+                match ui.state.settings.paint(paint) {
+                    AUTO => (t.ink.0 * 255.0) as u32 * 0x010101,
+                    c => c,
+                }
+            });
+            if let Some(color) = now.and_then(|c| pick_color(hwnd, c)) {
+                with(|ui| {
+                    ui.state.settings.set_paint(paint, color);
+                    ui.save_settings();
+                });
+            }
+        }
+        Some(Later::OpenFolder(path)) => {
+            let _ = std::process::Command::new("explorer.exe").arg(path).spawn();
         }
         Some(Later::Reveal(path)) => {
             let mut select = std::ffi::OsString::from("/select,\"");
@@ -533,20 +883,41 @@ fn finish(hwnd: HWND, later: Option<Option<Later>>) {
     }
 }
 
-/// The Windows dialog for choosing files or a folder.
-fn pick(hwnd: HWND, fmt: Option<Fmt>, folder: bool) -> Result<Vec<PathBuf>> {
+/// The Windows dialog for choosing a color.
+fn pick_color(hwnd: HWND, now: u32) -> Option<u32> {
+    use windows::Win32::UI::Controls::Dialogs::{CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW, ChooseColorW};
+    thread_local! {
+        static SAVED: std::cell::Cell<[COLORREF; 16]> = const { std::cell::Cell::new([COLORREF(0xFFFFFF); 16]) };
+    }
+    // Windows stores colors as blue, green, red.
+    let swap = |c: u32| (c & 0xFF) << 16 | (c & 0xFF00) | (c >> 16 & 0xFF);
+    let mut saved = SAVED.get();
+    let mut dialog = CHOOSECOLORW {
+        lStructSize: size_of::<CHOOSECOLORW>() as u32,
+        hwndOwner: hwnd,
+        rgbResult: COLORREF(swap(now)),
+        lpCustColors: saved.as_mut_ptr(),
+        Flags: CC_FULLOPEN | CC_RGBINIT,
+        ..Default::default()
+    };
+    let chosen = unsafe { ChooseColorW(&mut dialog) }.as_bool();
+    SAVED.set(saved);
+    chosen.then(|| swap(dialog.rgbResult.0))
+}
+
+/// The Windows dialog for choosing files. Without a filter (name and extensions), it chooses a folder.
+fn pick(hwnd: HWND, filter: Option<(&str, Vec<&str>)>, many: bool) -> Result<Vec<PathBuf>> {
     unsafe {
         let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
         let mut options = dialog.GetOptions()? | FOS_FORCEFILESYSTEM | FOS_DONTADDTORECENT;
-        options |= if folder { FOS_PICKFOLDERS } else { FOS_ALLOWMULTISELECT | FOS_FILEMUSTEXIST };
+        options |= if filter.is_none() { FOS_PICKFOLDERS } else { FOS_FILEMUSTEXIST };
+        if many {
+            options |= FOS_ALLOWMULTISELECT;
+        }
         dialog.SetOptions(options)?;
-        let pattern = |list: &[&str]| HSTRING::from(list.iter().map(|e| format!("*.{e}")).collect::<Vec<_>>().join(";"));
-        let all: Vec<&str> = FORMATS.iter().flat_map(|f| f.exts).copied().collect();
-        let (name, exts) = match fmt {
-            Some(f) => (HSTRING::from(f.name), pattern(f.exts)),
-            None => (HSTRING::from("All formats"), pattern(&all)),
-        };
-        if !folder {
+        if let Some((name, exts)) = filter {
+            let name = HSTRING::from(name);
+            let exts = HSTRING::from(exts.iter().map(|e| format!("*.{e}")).collect::<Vec<_>>().join(";"));
             let filter = COMDLG_FILTERSPEC { pszName: PCWSTR(name.as_ptr()), pszSpec: PCWSTR(exts.as_ptr()) };
             dialog.SetFileTypes(&[filter])?;
         }
@@ -592,7 +963,9 @@ unsafe fn frame_hit(hwnd: HWND, lparam: LPARAM) -> LRESULT {
         let edge = (6.0 * scale(hwnd)) as i32;
         let (left, right) = (x < r.left + edge, x >= r.right - edge);
         let (top, bottom) = (y < r.top + edge, y >= r.bottom - edge);
-        let code = match (left, right, top, bottom) {
+        // A maximized window cannot be resized by its edges.
+        let resizable = !IsZoomed(hwnd).as_bool();
+        let code = match (left && resizable, right && resizable, top && resizable, bottom && resizable) {
             (true, _, true, _) => HTTOPLEFT,
             (_, true, true, _) => HTTOPRIGHT,
             (true, _, _, true) => HTBOTTOMLEFT,
@@ -622,7 +995,14 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
         }
         match msg {
             // The client area covers the whole window, so Windows draws no title bar.
-            WM_NCCALCSIZE if wparam.0 != 0 => return LRESULT(0),
+            WM_NCCALCSIZE if wparam.0 != 0 => {
+                if IsZoomed(hwnd).as_bool() {
+                    // Windows makes a maximized window larger than the screen. Draw in the visible part only.
+                    let size = &mut *(lparam.0 as *mut NCCALCSIZE_PARAMS);
+                    size.rgrc[0] = maximized_area(hwnd);
+                }
+                return LRESULT(0);
+            }
             WM_NCHITTEST => return frame_hit(hwnd, lparam),
             WM_PAINT => {
                 if with(Ui::paint_main).is_some() {
@@ -648,15 +1028,21 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
             }
             WM_SETTINGCHANGE | WM_THEMECHANGED => {
                 with(|ui| {
-                    ui.state.blurred = gfx::transparency_on();
-                    ui.redraw();
+                    ui.state.see_through = gfx::transparency_on();
+                    ui.apply();
                 });
             }
             WM_ACTIVATE if wparam.0 & 0xFFFF == WA_INACTIVE as usize => {
                 with(Ui::hide_menu);
             }
             WM_MOUSEMOVE => {
-                with(|ui| ui.mouse_move(0, hwnd, ui.hit(0, lparam)));
+                with(|ui| {
+                    if ui.drag.is_some() {
+                        ui.slide(lparam);
+                    } else {
+                        ui.mouse_move(0, hwnd, ui.hit(0, lparam));
+                    }
+                });
                 return LRESULT(0);
             }
             WM_MOUSELEAVE => {
@@ -667,14 +1053,38 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                 with(Ui::hide_menu);
             }
             WM_LBUTTONDOWN => {
-                finish(hwnd, with(|ui| ui.click(0, ui.hit(0, lparam))));
+                let slider = with(|ui| {
+                    let Hit::Slide(num) = ui.hit(0, lparam) else { return false };
+                    ui.hide_menu();
+                    ui.drag = ui.areas[0].iter().rev().find(|a| a.1 == Hit::Slide(num)).map(|a| (num, a.0));
+                    ui.slide(lparam);
+                    true
+                });
+                if slider == Some(true) {
+                    SetCapture(hwnd);
+                } else {
+                    finish(hwnd, with(|ui| ui.click(0, ui.hit(0, lparam))));
+                }
                 return LRESULT(0);
+            }
+            WM_LBUTTONUP => {
+                let _ = ReleaseCapture();
+                return LRESULT(0);
+            }
+            WM_CAPTURECHANGED => {
+                with(Ui::end_slide);
             }
             WM_MOUSEWHEEL => {
                 let delta = (wparam.0 >> 16) as i16 as f32 / 120.0;
                 with(|ui| {
-                    ui.state.edit_menu(|m| m.scroll -= delta * view::ROW * 2.0);
-                    redraw(ui.popup);
+                    if ui.state.menu.is_some() {
+                        ui.state.edit_menu(|m| m.scroll -= delta * view::ROW * 2.0);
+                    } else if ui.state.page.is_some() {
+                        ui.state.page_scroll = (ui.state.page_scroll - delta * 90.0).clamp(0.0, ui.state.page_room);
+                    } else {
+                        ui.state.scroll_files(ui.state.files_scroll - delta * view::FILE_ROW * 2.0);
+                    }
+                    ui.redraw();
                 });
                 return LRESULT(0);
             }
@@ -716,7 +1126,12 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                 return LRESULT(0);
             }
             WM_BATCH_DONE => {
-                with(Ui::batch_done);
+                finish(hwnd, with(Ui::batch_done));
+                return LRESULT(0);
+            }
+            WM_BACKDROP => {
+                let loaded = *Box::from_raw(lparam.0 as *mut Option<Backdrop>);
+                with(|ui| ui.picture_loaded(wparam.0, loaded));
                 return LRESULT(0);
             }
             WM_CLOSE => {

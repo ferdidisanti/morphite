@@ -1,74 +1,282 @@
-//! User settings, stored as `key=value` lines in `%APPDATA%\LocalConvert\settings.txt`.
+//! User settings, stored as `key=value` lines in `%APPDATA%\Morphite\settings.txt`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-#[derive(Clone, Debug)]
+/// Settings that are on or off. The order matches `FLAGS`.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Flag {
+    /// Uses half of the CPU threads.
+    Quiet,
+    /// Drops EXIF, tags and similar metadata.
+    Strip,
+    /// Hides lossy targets in the menu.
+    Lossless,
+    Sidebar,
+    Panel,
+    OpenWhenDone,
+    Sound,
+    /// Converts as soon as the target is chosen.
+    AutoStart,
+    /// Keeps the list of recent files on disk.
+    Remember,
+    Borders,
+    BlurMenus,
+}
+
+const FLAGS: [(&str, bool); 11] = [
+    ("quiet", false),
+    ("strip_metadata", false),
+    ("lossless_only", false),
+    ("sidebar", true),
+    ("details_panel", true),
+    ("open_when_done", false),
+    ("sound_when_done", false),
+    ("auto_start", false),
+    ("remember_recent", false),
+    ("borders", true),
+    ("blur_menus", true),
+];
+
+/// Settings that hold a number. Choices store the index of the option. The order matches `NUMS`.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Num {
+    /// 0 is a solid color, 1 is an image, 2 shows what is behind the window.
+    Background,
+    ImageFit,
+    ImageBlur,
+    ImageDim,
+    Backdrop,
+    Tint,
+    Pattern,
+    PatternStrength,
+    PanelOpacity,
+    Radius,
+    TextSize,
+    Weight,
+    Zoom,
+    /// The program for Office files: 0 is LibreOffice, 1 is Microsoft Office.
+    Office,
+}
+
+pub struct Range {
+    key: &'static str,
+    pub min: i32,
+    pub max: i32,
+    default: i32,
+    pub unit: &'static str,
+}
+
+const fn range(key: &'static str, min: i32, max: i32, default: i32, unit: &'static str) -> Range {
+    Range { key, min, max, default, unit }
+}
+
+const NUMS: [Range; 14] = [
+    range("background", 0, 2, 0, ""),
+    range("image_fit", 0, 2, 0, ""),
+    range("image_blur", 0, 60, 0, " px"),
+    range("image_dim", 0, 95, 40, "%"),
+    range("backdrop", 0, 1, 0, ""),
+    range("tint", 0, 100, 45, "%"),
+    range("pattern", 0, 2, 1, ""),
+    range("pattern_strength", 5, 100, 35, "%"),
+    range("panel_opacity", 0, 100, 85, "%"),
+    range("radius", 0, 20, 12, " px"),
+    range("text_size", 85, 125, 100, "%"),
+    range("weight", 0, 2, 1, ""),
+    range("zoom", 80, 150, 100, "%"),
+    range("office", 0, 1, 0, ""),
+];
+
+/// The zoom levels that the buttons and the keyboard step through.
+pub const ZOOMS: [i32; 6] = [80, 90, 100, 110, 125, 150];
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Paint {
+    Background,
+    Accent,
+    Text,
+}
+
+const PAINTS: [(&str, u32); 3] = [("background_color", 0x0B0A10), ("accent_color", 0x7C5CFF), ("text_color", AUTO)];
+
+/// The text color that follows the background.
+pub const AUTO: u32 = 0xFF00_0000;
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
+    flags: [bool; FLAGS.len()],
+    nums: [i32; NUMS.len()],
+    /// Red, green and blue as 0xRRGGBB.
+    paints: [u32; PAINTS.len()],
     /// `None` saves next to the original file.
     pub out_dir: Option<PathBuf>,
-    /// Uses half of the CPU threads.
-    pub quiet: bool,
-    /// Drops EXIF, tags and similar metadata.
-    pub strip_metadata: bool,
-    /// Hides lossy targets in the menu.
-    pub lossless_only: bool,
+    pub image: Option<PathBuf>,
+    /// Empty for the Windows font.
+    pub font: String,
     pub favorites: Vec<String>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Settings {
+            flags: FLAGS.map(|f| f.1),
+            nums: std::array::from_fn(|i| NUMS[i].default),
+            paints: PAINTS.map(|p| p.1),
             out_dir: None,
-            quiet: false,
-            strip_metadata: false,
-            lossless_only: false,
+            image: None,
+            font: String::new(),
             favorites: ["png", "jpg", "pdf", "mp4", "mp3", "docx"].map(String::from).to_vec(),
         }
     }
 }
 
-fn file() -> Option<PathBuf> {
-    Some(PathBuf::from(std::env::var_os("APPDATA")?).join("LocalConvert").join("settings.txt"))
+fn file(name: &str) -> Option<PathBuf> {
+    Some(PathBuf::from(std::env::var_os("APPDATA")?).join("Morphite").join(name))
+}
+
+fn write(name: &str, text: &str) {
+    if let Some(path) = file(name) {
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(path, text);
+    }
+}
+
+fn path_text(path: &Option<PathBuf>) -> String {
+    path.as_ref().map(|p| p.display().to_string()).unwrap_or_default()
 }
 
 impl Settings {
+    pub fn on(&self, flag: Flag) -> bool {
+        self.flags[flag as usize]
+    }
+
+    pub fn set_flag(&mut self, flag: Flag, on: bool) {
+        self.flags[flag as usize] = on;
+    }
+
+    pub fn num(&self, num: Num) -> i32 {
+        self.nums[num as usize]
+    }
+
+    /// A number from 0 to 1, for settings in percent.
+    pub fn part(&self, num: Num) -> f32 {
+        self.num(num) as f32 / 100.0
+    }
+
+    pub fn set_num(&mut self, num: Num, value: i32) {
+        let r = num.range();
+        self.nums[num as usize] = value.clamp(r.min, r.max);
+    }
+
+    pub fn paint(&self, paint: Paint) -> u32 {
+        self.paints[paint as usize]
+    }
+
+    pub fn set_paint(&mut self, paint: Paint, color: u32) {
+        self.paints[paint as usize] = color;
+    }
+
     pub fn load() -> Self {
-        file().and_then(|p| std::fs::read_to_string(p).ok()).map(|t| Self::parse(&t)).unwrap_or_default()
+        // Morphite was called Local Convert before its first release.
+        if let Some(new) = file("").filter(|d| !d.exists()) {
+            let _ = std::fs::rename(new.with_file_name("LocalConvert"), new);
+        }
+        file("settings.txt").and_then(|p| std::fs::read_to_string(p).ok()).map(|t| Self::parse(&t)).unwrap_or_default()
     }
 
     fn parse(text: &str) -> Self {
         let mut s = Settings::default();
+        let path = |v: &str| (!v.is_empty()).then(|| PathBuf::from(v));
         for (key, value) in text.lines().filter_map(|l| l.split_once('=')) {
             match key {
-                "out_dir" => s.out_dir = (!value.is_empty()).then(|| PathBuf::from(value)),
-                "quiet" => s.quiet = value == "1",
-                "strip_metadata" => s.strip_metadata = value == "1",
-                "lossless_only" => s.lossless_only = value == "1",
+                "out_dir" => s.out_dir = path(value),
+                "image" => s.image = path(value),
+                "font" => s.font = value.into(),
                 "favorites" => s.favorites = value.split(',').filter(|v| !v.is_empty()).map(String::from).collect(),
                 _ => {}
+            }
+            if let Some(i) = FLAGS.iter().position(|f| f.0 == key) {
+                s.flags[i] = value == "1";
+            }
+            if let (Some(i), Ok(v)) = (NUMS.iter().position(|n| n.key == key), value.parse::<i32>()) {
+                s.nums[i] = v.clamp(NUMS[i].min, NUMS[i].max);
+            }
+            if let Some(i) = PAINTS.iter().position(|p| p.0 == key) {
+                s.paints[i] = match u32::from_str_radix(value, 16) {
+                    Ok(v) if v <= 0xFF_FFFF => v,
+                    _ => PAINTS[i].1,
+                };
             }
         }
         s
     }
 
     fn format(&self) -> String {
-        format!(
-            "out_dir={}\nquiet={}\nstrip_metadata={}\nlossless_only={}\nfavorites={}\n",
-            self.out_dir.as_ref().map(|p| p.display().to_string()).unwrap_or_default(),
-            self.quiet as u8,
-            self.strip_metadata as u8,
-            self.lossless_only as u8,
+        let mut text = format!(
+            "out_dir={}\nimage={}\nfont={}\nfavorites={}\n",
+            path_text(&self.out_dir),
+            path_text(&self.image),
+            self.font,
             self.favorites.join(",")
-        )
+        );
+        for (f, on) in FLAGS.iter().zip(self.flags) {
+            text += &format!("{}={}\n", f.0, on as u8);
+        }
+        for (n, v) in NUMS.iter().zip(self.nums) {
+            text += &format!("{}={v}\n", n.key);
+        }
+        for (p, v) in PAINTS.iter().zip(self.paints) {
+            text += &if v == AUTO { format!("{}=auto\n", p.0) } else { format!("{}={v:06X}\n", p.0) };
+        }
+        text
     }
 
     pub fn save(&self) {
-        if let Some(path) = file() {
-            if let Some(dir) = path.parent() {
-                let _ = std::fs::create_dir_all(dir);
-            }
-            let _ = std::fs::write(path, self.format());
-        }
+        write("settings.txt", &self.format());
+    }
+}
+
+impl Num {
+    pub fn range(self) -> &'static Range {
+        &NUMS[self as usize]
+    }
+}
+
+/// A finished conversion in the sidebar.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Recent {
+    /// Seconds since 1970.
+    pub time: u64,
+    pub from: String,
+    pub path: PathBuf,
+}
+
+pub const MAX_RECENT: usize = 30;
+
+fn parse_recent(text: &str) -> Vec<Recent> {
+    let line = |l: &str| {
+        let mut parts = l.splitn(3, '|');
+        Some(Recent { time: parts.next()?.parse().ok()?, from: parts.next()?.into(), path: parts.next()?.into() })
+    };
+    text.lines().filter_map(line).take(MAX_RECENT).collect()
+}
+
+fn format_recent(list: &[Recent]) -> String {
+    list.iter().map(|r| format!("{}|{}|{}\n", r.time, r.from, Path::display(&r.path))).collect()
+}
+
+pub fn load_recent() -> Vec<Recent> {
+    file("recent.txt").and_then(|p| std::fs::read_to_string(p).ok()).map(|t| parse_recent(&t)).unwrap_or_default()
+}
+
+/// Writes the list, or deletes the file when there is nothing to keep.
+pub fn save_recent(list: &[Recent]) {
+    if !list.is_empty() {
+        write("recent.txt", &format_recent(list));
+    } else if let Some(path) = file("recent.txt") {
+        let _ = std::fs::remove_file(path);
     }
 }
 
@@ -78,9 +286,27 @@ mod tests {
 
     #[test]
     fn round_trips() {
-        let s = Settings { out_dir: Some("C:/a=b".into()), quiet: true, favorites: vec![], ..Default::default() };
-        let back = Settings::parse(&s.format());
-        assert_eq!(back.format(), s.format());
-        assert_eq!(back.out_dir, s.out_dir);
+        let mut s = Settings { out_dir: Some("C:/a=b".into()), font: "Arial".into(), favorites: vec![], ..Default::default() };
+        s.set_flag(Flag::Quiet, true);
+        s.set_num(Num::Zoom, 125);
+        s.set_paint(Paint::Text, 0x00FF10);
+        assert_eq!(Settings::parse(&s.format()), s);
+        assert_eq!(Settings::parse(&Settings::default().format()), Settings::default());
+    }
+
+    #[test]
+    fn bad_values_fall_back() {
+        let s = Settings::parse("zoom=9000\ntint=x\nbackground_color=zzz\ntext_color=auto\nquiet=1");
+        assert_eq!(s.num(Num::Zoom), 150);
+        assert_eq!(s.num(Num::Tint), 45);
+        assert_eq!(s.paint(Paint::Background), 0x0B0A10);
+        assert_eq!(s.paint(Paint::Text), AUTO);
+        assert!(s.on(Flag::Quiet));
+    }
+
+    #[test]
+    fn recent_files_round_trip() {
+        let list = vec![Recent { time: 5, from: "PNG".into(), path: "C:/a|b.jpg".into() }];
+        assert_eq!(parse_recent(&format_recent(&list)), list);
     }
 }

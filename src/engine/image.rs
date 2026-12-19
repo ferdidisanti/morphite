@@ -42,7 +42,7 @@ pub fn convert(job: &Job) -> Res<Option<String>> {
     let mut note = None;
     let total = each_picture(job, kind, animated, &mut |i, total, pic| {
         let out = if total == 1 { job.out() } else { job.out_part(&number(i + 1, total)) };
-        if job.settings.strip_metadata {
+        if job.settings.on(crate::settings::Flag::Strip) {
             pic.exif = None;
         }
         if is_deep(&pic.img) && matches!(job.to.id, "webp" | "avif" | "bmp" | "tga" | "qoi" | "ico" | "gif" | "jpg") {
@@ -159,6 +159,26 @@ pub fn decode(path: &Path) -> image::ImageResult<Pic> {
         icc = None;
     }
     Ok(Pic { img, icc, exif })
+}
+
+/// Prepares a picture for the window background: at most `limit` pixels on a side, as 0xAARRGGBB.
+pub fn backdrop(path: &Path, limit: (u32, u32), blur: f32) -> Option<(u32, u32, Vec<u32>)> {
+    let windows_codec = || {
+        let (factory, decoder) = wic_decoder(path).ok()?;
+        unsafe { wic_frame(&factory, &decoder, 0) }.ok()
+    };
+    let img = decode(path).ok().or_else(windows_codec)?.img;
+    // A blurred picture has no fine detail, so a small copy looks the same.
+    let shrink = if blur >= 8.0 { 3 } else { 1 };
+    // The picture covers the screen, so its shorter side decides.
+    let k = (limit.0 as f32 / img.width() as f32).max(limit.1 as f32 / img.height() as f32).min(1.0) / shrink as f32;
+    let (w, h) = ((img.width() as f32 * k).ceil().max(1.0) as u32, (img.height() as f32 * k).ceil().max(1.0) as u32);
+    let mut small = if k < 1.0 { img.thumbnail_exact(w, h) } else { img }.into_rgb8();
+    if blur > 0.0 {
+        small = image::imageops::fast_blur(&small, blur / shrink as f32);
+    }
+    let pixels = small.pixels().map(|p| 0xFF00_0000 | (p[0] as u32) << 16 | (p[1] as u32) << 8 | p[2] as u32);
+    Some((small.width(), small.height(), pixels.collect()))
 }
 
 fn draw_svg(path: &Path) -> Res<DynamicImage> {
@@ -478,7 +498,7 @@ fn to_pdf(job: &Job, kind: Option<ImageFormat>, animated: bool) -> Res<Option<St
     let mut doc = pdf::Writer::new(file).map_err(&write)?;
     if kind == Some(ImageFormat::Jpeg) {
         let bytes = std::fs::read(job.src).map_err(err("Cannot open the file"))?;
-        if doc.jpeg_page(bytes, job.settings.strip_metadata).map_err(&write)? {
+        if doc.jpeg_page(bytes, job.settings.on(crate::settings::Flag::Strip)).map_err(&write)? {
             doc.finish().map_err(&write)?;
             return Ok(Some("Original JPEG data, unchanged".into()));
         }
