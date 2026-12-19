@@ -1,0 +1,144 @@
+//! Finds and runs helper programs. They run hidden, at low priority, and end when the app ends.
+
+use super::{Job, Res, err};
+use std::ffi::OsStr;
+use std::io::{BufRead, BufReader, Read};
+use std::os::windows::io::AsRawHandle;
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+use windows::Win32::Foundation::{CloseHandle, HANDLE};
+use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+use windows::Win32::System::JobObjects::*;
+use windows::Win32::System::Threading::*;
+
+pub fn enter_worker_thread() {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    }
+}
+
+fn env_dir(var: &str) -> PathBuf {
+    std::env::var_os(var).map(PathBuf::from).unwrap_or_default()
+}
+
+/// `ffmpeg.exe` next to this program, or else the one on PATH.
+pub fn ffmpeg() -> Option<&'static Path> {
+    static P: OnceLock<Option<PathBuf>> = OnceLock::new();
+    P.get_or_init(|| {
+        let beside = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.to_path_buf()));
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        beside
+            .into_iter()
+            .chain(std::env::split_paths(&path).filter(|p| p.is_absolute()))
+            .map(|d| d.join("ffmpeg.exe"))
+            .find(|p| p.is_file())
+    })
+    .as_deref()
+}
+
+pub fn edge() -> Option<PathBuf> {
+    ["ProgramFiles(x86)", "ProgramFiles"]
+        .iter()
+        .map(|v| env_dir(v).join(r"Microsoft\Edge\Application\msedge.exe"))
+        .find(|p| p.is_file())
+}
+
+pub fn libreoffice() -> Option<PathBuf> {
+    ["ProgramFiles", "ProgramFiles(x86)"]
+        .iter()
+        .map(|v| env_dir(v).join(r"LibreOffice\program\soffice.exe"))
+        .find(|p| p.is_file())
+}
+
+pub fn command(program: impl AsRef<OsStr>) -> Command {
+    let mut c = Command::new(program);
+    c.creation_flags(CREATE_NO_WINDOW.0 | BELOW_NORMAL_PRIORITY_CLASS.0);
+    c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    c
+}
+
+/// A Windows job object. Closing it ends every process inside, also when this app crashes.
+struct Group(HANDLE);
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = CloseHandle(self.0);
+        }
+    }
+}
+
+fn spawn(cmd: &mut Command) -> Res<(Child, Group)> {
+    unsafe {
+        let group = Group(CreateJobObjectW(None, None).map_err(err("Cannot start the helper program"))?);
+        let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let size = size_of_val(&info) as u32;
+        let _ = SetInformationJobObject(group.0, JobObjectExtendedLimitInformation, &info as *const _ as _, size);
+        let child = cmd.spawn().map_err(err("Cannot start the helper program"))?;
+        let _ = AssignProcessToJobObject(group.0, HANDLE(child.as_raw_handle()));
+        Ok((child, group))
+    }
+}
+
+/// Starts a program that hands its work to other processes, and waits until `done` returns true.
+/// All of those processes end when this returns.
+pub fn run_until(job: &Job, cmd: &mut Command, done: impl Fn() -> bool) -> Res<()> {
+    let (_child, _group) = spawn(cmd.stdout(Stdio::null()).stderr(Stdio::null()))?;
+    let start = Instant::now();
+    while !done() {
+        job.check()?;
+        if start.elapsed() > Duration::from_secs(120) {
+            return Err("The helper program took too long".into());
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    Ok(())
+}
+
+/// Runs a program to the end. Calls `on_line` for each line of standard output.
+/// Returns standard error as text.
+pub fn run(job: &Job, cmd: &mut Command, mut on_line: impl FnMut(&str) + Send) -> Res<String> {
+    let (mut child, _group) = spawn(cmd)?;
+    let stdout = child.stdout.take().unwrap();
+    let mut stderr = child.stderr.take().unwrap();
+    std::thread::scope(|scope| {
+        let errors = scope.spawn(move || {
+            let mut bytes = Vec::new();
+            let _ = stderr.read_to_end(&mut bytes);
+            String::from_utf8_lossy(&bytes).into_owned()
+        });
+        scope.spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            let mut line = Vec::new();
+            while reader.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) {
+                on_line(String::from_utf8_lossy(&line).trim_end());
+                line.clear();
+            }
+        });
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) => {}
+                Err(e) => return Err(e.to_string()),
+            }
+            if job.check().is_err() {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(super::CANCELLED.into());
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        };
+        let text = errors.join().unwrap_or_default();
+        if status.success() {
+            Ok(text)
+        } else {
+            let last = text.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("The helper program failed");
+            Err(last.trim().to_string())
+        }
+    })
+}

@@ -1,0 +1,284 @@
+//! Runs conversions. Each submodule handles one group of formats.
+
+pub mod archive;
+mod data;
+mod image;
+mod media;
+mod office;
+mod pdf;
+mod process;
+mod web;
+
+use crate::formats::{self, Engines, Family, Fmt};
+use crate::settings::Settings;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock};
+
+pub type Res<T> = Result<T, String>;
+
+pub const CANCELLED: &str = "Cancelled";
+
+pub struct Outcome {
+    pub files: Vec<PathBuf>,
+    /// A short fact about the result, for example that a stream was re-encoded.
+    pub note: Option<String>,
+}
+
+/// One conversion. Engines write into `work`. The results move to `out_dir` when all of them exist.
+pub struct Job<'a> {
+    pub src: &'a Path,
+    pub from: Fmt,
+    pub to: Fmt,
+    pub stem: String,
+    pub work: PathBuf,
+    pub settings: &'a Settings,
+    pub cancel: &'a AtomicBool,
+    pub progress: &'a (dyn Fn(f32) + Sync),
+}
+
+impl Job<'_> {
+    /// The path for the only output file.
+    pub fn out(&self) -> PathBuf {
+        self.work.join("out").join(format!("{}.{}", self.stem, self.to.exts[0]))
+    }
+
+    /// The path for one of several output files.
+    pub fn out_part(&self, part: &str) -> PathBuf {
+        self.work.join("out").join(format!("{}-{part}.{}", self.stem, self.to.exts[0]))
+    }
+
+    /// A path for an intermediate file.
+    pub fn temp(&self, name: &str) -> PathBuf {
+        self.work.join(name)
+    }
+
+    pub fn check(&self) -> Res<()> {
+        if self.cancel.load(Ordering::Relaxed) { Err(CANCELLED.into()) } else { Ok(()) }
+    }
+
+    pub fn threads(&self) -> usize {
+        threads(self.settings)
+    }
+}
+
+pub fn threads(settings: &Settings) -> usize {
+    let n = std::thread::available_parallelism().map_or(4, |n| n.get());
+    if settings.quiet { (n / 2).max(1) } else { n }
+}
+
+pub fn err<E: std::fmt::Display>(what: &str) -> impl Fn(E) -> String + '_ {
+    move |e| format!("{what}: {e}")
+}
+
+pub fn engines() -> &'static Engines {
+    static E: OnceLock<Engines> = OnceLock::new();
+    E.get_or_init(|| Engines {
+        ffmpeg: process::ffmpeg().is_some(),
+        word: office::installed("Word.Application"),
+        excel: office::installed("Excel.Application"),
+        powerpoint: office::installed("PowerPoint.Application"),
+        libreoffice: process::libreoffice().is_some(),
+        edge: process::edge().is_some(),
+    })
+}
+
+/// Removes the work folder on every exit path.
+struct WorkDir(PathBuf);
+
+impl Drop for WorkDir {
+    fn drop(&mut self) {
+        // A program that just exited can hold its files for a moment.
+        for _ in 0..20 {
+            if std::fs::remove_dir_all(&self.0).is_ok() || !self.0.exists() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
+}
+
+fn make_work_dir(out_dir: &Path) -> Res<WorkDir> {
+    static N: AtomicUsize = AtomicUsize::new(0);
+    let dir = out_dir.join(format!(".local-convert-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+    std::fs::create_dir_all(dir.join("out")).map_err(err("Cannot write to the output folder"))?;
+    Ok(WorkDir(dir))
+}
+
+/// Moves `from` into `dir` without replacing an existing file.
+fn place(from: &Path, dir: &Path) -> Res<PathBuf> {
+    let (stem, fmt) = formats::split_name(from);
+    let name = from.file_name().unwrap().to_string_lossy().into_owned();
+    let ext = if fmt.is_some() { &name[stem.len()..] } else { "" };
+    for n in 0..10_000 {
+        let target = dir.join(if n == 0 { name.clone() } else { format!("{stem} ({n}){ext}") });
+        // `create_new` reserves the name, so two workers cannot pick the same one.
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&target) {
+            Ok(_) => {
+                return match std::fs::rename(from, &target) {
+                    Ok(()) => Ok(target),
+                    Err(e) => {
+                        let _ = std::fs::remove_file(&target);
+                        Err(format!("Cannot save the result: {e}"))
+                    }
+                };
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("Cannot save the result: {e}")),
+        }
+    }
+    Err("Too many files with the same name".into())
+}
+
+pub fn convert(
+    src: &Path,
+    to: Fmt,
+    settings: &Settings,
+    cancel: &AtomicBool,
+    progress: &(dyn Fn(f32) + Sync),
+) -> Res<Outcome> {
+    let src = std::path::absolute(src).map_err(err("Bad path"))?;
+    if !src.is_file() {
+        return Err("File not found".into());
+    }
+    let (stem, from) = formats::split_name(&src);
+    let from = from.ok_or("Unknown file type")?;
+    if !formats::can_convert(from, to, engines()) {
+        return Err(format!("{} cannot become {}", from.name, to.name));
+    }
+    let out_dir = settings.out_dir.clone().unwrap_or_else(|| src.parent().unwrap_or(Path::new(".")).to_path_buf());
+    let work = make_work_dir(&out_dir)?;
+    let job = Job { src: &src, from, to, stem, work: work.0.clone(), settings, cancel, progress };
+    job.check()?;
+    let note = dispatch(&job)?;
+    job.check()?;
+
+    let mut made: Vec<PathBuf> = std::fs::read_dir(job.work.join("out"))
+        .map_err(err("Cannot read the result"))?
+        .filter_map(|e| Some(e.ok()?.path()))
+        .collect();
+    made.sort();
+    if made.is_empty() || made.iter().any(|p| std::fs::metadata(p).map_or(true, |m| m.len() == 0)) {
+        return Err("The converter wrote no data".into());
+    }
+    let files = made.iter().map(|p| place(p, &out_dir)).collect::<Res<Vec<_>>>()?;
+    Ok(Outcome { files, note })
+}
+
+fn dispatch(job: &Job) -> Res<Option<String>> {
+    use Family::*;
+    match (job.from.family, job.to.family) {
+        (Image, Image | Pdf | Video) => image::convert(job),
+        (Pdf, Image) => pdf::render_pages(job, job.src),
+        (Pdf, Word) => {
+            // Word refuses a file that was open during a crash or a cancel. A new name avoids that.
+            let copy = job.temp("source.pdf");
+            std::fs::copy(job.src, &copy).map_err(err("Cannot open the file"))?;
+            office::word(job, &copy, &job.out())
+        }
+        (Word | Markdown | Slides | Sheet, Pdf) => to_pdf(job, &job.out()),
+        (Word | Markdown | Slides, Image) => {
+            let pdf = job.temp("pages.pdf");
+            to_pdf(job, &pdf)?;
+            pdf::render_pages(job, &pdf)
+        }
+        (Markdown, Word) if job.to.id == "html" => web::markdown_file(job, &job.out(), false),
+        (Markdown, Word) => {
+            let html = job.temp("page.html");
+            web::markdown_file(job, &html, true)?;
+            office::word(job, &html, &job.out())
+        }
+        (Word, Word) if engines().word => {
+            if job.from.id == "html" {
+                let html = job.temp("page.html");
+                web::offline_copy(job, &html)?;
+                office::word(job, &html, &job.out())
+            } else {
+                office::word(job, job.src, &job.out())
+            }
+        }
+        (Sheet, Sheet) if engines().excel => office::excel(job, &job.out()),
+        (Slides, Slides) if engines().powerpoint => office::powerpoint(job, &job.out()),
+        (Word, Word) | (Sheet, Sheet) | (Slides, Slides) => office::libreoffice(job, job.src, &job.out()),
+        (Sheet, Table) => {
+            let sheets = office::excel_to_csv(job)?;
+            for (name, csv) in &sheets {
+                let out = if sheets.len() == 1 { job.out() } else { job.out_part(name) };
+                data::convert(csv, "csv", job.to.id, &out)?;
+            }
+            Ok((sheets.len() > 1).then(|| format!("{} sheets, one file each", sheets.len())))
+        }
+        (Table, Table | Sheet) => data::convert(job.src, job.from.id, job.to.id, &job.out()).map(|_| None),
+        (Archive, Archive) => archive::convert(job),
+        (Video, _) | (Audio, _) | (Subtitle, _) => media::convert(job),
+        _ => Err(format!("{} cannot become {}", job.from.name, job.to.name)),
+    }
+}
+
+fn to_pdf(job: &Job, out: &Path) -> Res<Option<String>> {
+    let e = engines();
+    match job.from.family {
+        Family::Markdown | Family::Word if matches!(job.from.id, "md" | "html" | "txt") && e.edge => {
+            web::print_pdf(job, out)
+        }
+        Family::Markdown => {
+            let html = job.temp("page.html");
+            web::markdown_file(job, &html, true)?;
+            office::word(job, &html, out)
+        }
+        Family::Word if e.word => office::word(job, job.src, out),
+        Family::Slides if e.powerpoint => office::powerpoint(job, out),
+        Family::Sheet if e.excel => office::excel(job, out),
+        _ => office::libreoffice(job, job.src, out),
+    }
+}
+
+pub enum Event {
+    /// Progress of the whole batch, 0 to 1.
+    Progress(f32),
+    Done(usize, Res<Outcome>),
+}
+
+/// Converts all files. Images run in parallel. FFmpeg already uses all threads, so other files run one by one.
+pub fn run_batch(
+    files: &[PathBuf],
+    to: Fmt,
+    settings: &Settings,
+    cancel: &AtomicBool,
+    on_event: &(dyn Fn(Event) + Sync),
+) {
+    let parallel = files.iter().all(|f| {
+        formats::detect(f).is_some_and(|f| f.family == Family::Image || f.family == Family::Table)
+    }) && to.id != "avif";
+    // Decoded photos are large, so the cap also limits memory.
+    let workers = if parallel { threads(settings).min(files.len()).clamp(1, 8) } else { 1 };
+    let next = AtomicUsize::new(0);
+    let shares = Mutex::new(vec![0f32; files.len()]);
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                process::enter_worker_thread();
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(file) = files.get(i) else { break };
+                    let report = |p: f32| {
+                        let total = {
+                            let mut s = shares.lock().unwrap();
+                            s[i] = p.clamp(0.0, 1.0);
+                            s.iter().sum::<f32>() / s.len() as f32
+                        };
+                        on_event(Event::Progress(total));
+                    };
+                    // A bug in a decoder must not take the window down.
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        convert(file, to, settings, cancel, &report)
+                    }))
+                    .unwrap_or_else(|_| Err("The file is damaged or not supported".into()));
+                    report(1.0);
+                    on_event(Event::Done(i, result));
+                }
+                office::shutdown();
+            });
+        }
+    });
+}

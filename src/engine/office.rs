@@ -1,0 +1,480 @@
+//! Word, Excel and PowerPoint through COM automation, with LibreOffice as the fallback.
+
+use super::{Job, Res, err, process};
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+use windows::Win32::Foundation::{CloseHandle, HWND};
+use windows::Win32::System::Com::*;
+use windows::Win32::System::Ole::{DISPID_PROPERTYPUT, GetActiveObject};
+use windows::Win32::System::Registry::*;
+use windows::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
+use windows::Win32::System::Variant::{VARIANT, VT_ERROR};
+use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GetWindowThreadProcessId};
+use windows::core::{BSTR, GUID, HSTRING, IUnknown, PCWSTR, w};
+
+pub fn installed(name: &str) -> bool {
+    unsafe { CLSIDFromProgID(&HSTRING::from(name)).is_ok() }
+}
+
+/// A COM object that is called by method name.
+#[derive(Clone)]
+struct Obj(IDispatch);
+
+/// Stands for an argument that is left out.
+fn missing() -> VARIANT {
+    let mut v = VARIANT::default();
+    unsafe {
+        let inner = &mut *v.Anonymous.Anonymous;
+        inner.vt = VT_ERROR;
+        // DISP_E_PARAMNOTFOUND
+        inner.Anonymous.scode = 0x80020004u32 as i32;
+    }
+    v
+}
+
+fn text(s: &str) -> VARIANT {
+    VARIANT::from(BSTR::from(s))
+}
+
+fn path_arg(p: &Path) -> VARIANT {
+    text(&p.to_string_lossy().replace('/', "\\"))
+}
+
+fn num(n: i32) -> VARIANT {
+    VARIANT::from(n)
+}
+
+fn flag(b: bool) -> VARIANT {
+    VARIANT::from(b)
+}
+
+impl Obj {
+    fn invoke(&self, name: &str, flags: DISPATCH_FLAGS, args: &[VARIANT]) -> Res<VARIANT> {
+        unsafe {
+            let wide = HSTRING::from(name);
+            let mut id = 0;
+            self.0
+                .GetIDsOfNames(&GUID::zeroed(), &PCWSTR(wide.as_ptr()), 1, 0x0409, &mut id)
+                .map_err(|e| format!("{name}: {}", e.message()))?;
+            // COM expects the arguments in reverse order.
+            let mut reversed: Vec<VARIANT> = args.iter().rev().cloned().collect();
+            let mut put = DISPID_PROPERTYPUT;
+            let mut params =
+                DISPPARAMS { rgvarg: reversed.as_mut_ptr(), cArgs: reversed.len() as u32, ..Default::default() };
+            if flags == DISPATCH_PROPERTYPUT {
+                params.rgdispidNamedArgs = &mut put;
+                params.cNamedArgs = 1;
+            }
+            let mut result = VARIANT::default();
+            let mut info = EXCEPINFO::default();
+            let r = self.0.Invoke(
+                id,
+                &GUID::zeroed(),
+                0x0409,
+                flags,
+                &params,
+                Some(&mut result),
+                Some(&mut info),
+                None,
+            );
+            let description = std::mem::ManuallyDrop::into_inner(info.bstrDescription).to_string();
+            r.map_err(|e| if description.is_empty() { format!("{name}: {}", e.message()) } else { description })?;
+            Ok(result)
+        }
+    }
+
+    fn call(&self, name: &str, args: &[VARIANT]) -> Res<VARIANT> {
+        self.invoke(name, DISPATCH_METHOD, args)
+    }
+
+    fn get(&self, name: &str, args: &[VARIANT]) -> Res<VARIANT> {
+        self.invoke(name, DISPATCH_PROPERTYGET, args)
+    }
+
+    fn set(&self, name: &str, value: VARIANT) -> Res<()> {
+        self.invoke(name, DISPATCH_PROPERTYPUT, &[value]).map(|_| ())
+    }
+
+    fn child(&self, name: &str) -> Res<Obj> {
+        object(self.get(name, &[])?)
+    }
+}
+
+fn object(v: VARIANT) -> Res<Obj> {
+    IDispatch::try_from(&v).map(Obj).map_err(|e| e.message())
+}
+
+/// An Office program that converts files for this app.
+struct App {
+    name: &'static str,
+    obj: Obj,
+    /// PowerPoint allows one instance, so it may belong to the user. Then it stays open.
+    shared: bool,
+    /// 0 if unknown.
+    process: u32,
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        if !self.shared {
+            // For Word, 0 discards changes.
+            let args = if self.name == "Word.Application" { vec![num(0)] } else { vec![] };
+            let _ = self.obj.call("Quit", &args);
+        }
+    }
+}
+
+thread_local! {
+    /// Programs stay open until the batch ends, because starting one takes seconds.
+    static APPS: RefCell<Vec<App>> = const { RefCell::new(vec![]) };
+}
+
+pub fn shutdown() {
+    APPS.with(|a| a.borrow_mut().clear());
+}
+
+fn app(name: &'static str) -> Res<Obj> {
+    if let Some(obj) = APPS.with(|a| a.borrow().iter().find(|a| a.name == name).map(|a| a.obj.clone())) {
+        // The program can be closed or crash between two files.
+        if obj.get("Version", &[]).is_ok() {
+            return Ok(obj);
+        }
+        APPS.with(|a| a.borrow_mut().retain(|a| a.name != name));
+    }
+    let bad = err::<windows::core::Error>("Cannot start Office");
+    unsafe {
+        let id = CLSIDFromProgID(&HSTRING::from(name)).map_err(&bad)?;
+        let is_powerpoint = name == "PowerPoint.Application";
+        let mut running: Option<IUnknown> = None;
+        let shared = is_powerpoint && GetActiveObject(&id, None, &mut running).is_ok();
+        let obj = Obj(CoCreateInstance(&id, None, CLSCTX_LOCAL_SERVER).map_err(&bad)?);
+        let process = if shared { 0 } else { process_of(name, &obj) };
+        APPS.with(|a| a.borrow_mut().push(App { name, obj: obj.clone(), shared, process }));
+        if !shared {
+            // 3 blocks all macros.
+            obj.set("AutomationSecurity", num(3))?;
+            let _ = obj.set("DisplayAlerts", num(if is_powerpoint { 1 } else { 0 }));
+        }
+        if name == "Word.Application" {
+            let _ = obj.child("Options").and_then(|o| o.set("UpdateLinksAtOpen", flag(false)));
+        }
+        Ok(obj)
+    }
+}
+
+/// Finds the process behind an automation object, so that only this instance is ever ended by force.
+fn process_of(name: &str, obj: &Obj) -> u32 {
+    let window = if name == "Word.Application" {
+        // Word does not report its window, so find it by a title that no other window has.
+        let title = format!("Local Convert {}", std::process::id());
+        let _ = obj.set("Caption", text(&title));
+        unsafe { FindWindowW(w!("OpusApp"), &HSTRING::from(title)).unwrap_or_default() }
+    } else {
+        let handle = obj.get("HWND", &[]).ok().and_then(|v| i32::try_from(&v).ok()).unwrap_or(0);
+        HWND(handle as isize as _)
+    };
+    let mut process = 0;
+    if !window.is_invalid() {
+        unsafe { GetWindowThreadProcessId(window, Some(&mut process)) };
+    }
+    process
+}
+
+/// Runs `f` while another thread waits for a cancel or the time limit. Then it ends the Office program,
+/// which makes the call inside `f` return with an error.
+fn watched<T>(job: &Job, name: &str, f: impl FnOnce() -> Res<T>) -> Res<T> {
+    const LIMIT: Duration = Duration::from_secs(600);
+    let process = APPS.with(|a| a.borrow().iter().find(|a| a.name == name).map_or(0, |a| a.process));
+    let finished = AtomicBool::new(false);
+    let result = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let start = Instant::now();
+            while !finished.load(Ordering::Relaxed) {
+                if process != 0 && (job.check().is_err() || start.elapsed() > LIMIT) {
+                    unsafe {
+                        if let Ok(handle) = OpenProcess(PROCESS_TERMINATE, false, process) {
+                            let _ = TerminateProcess(handle, 1);
+                            let _ = CloseHandle(handle);
+                        }
+                    }
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        });
+        let result = f();
+        finished.store(true, Ordering::Relaxed);
+        result
+    });
+    job.check()?;
+    result
+}
+
+/// Word asks for confirmation before it opens a PDF, and nobody can see that question here.
+/// This turns the question off and restores the setting afterwards.
+struct PdfPrompt {
+    previous: Option<u32>,
+}
+
+const WORD_OPTIONS: PCWSTR = w!(r"Software\Microsoft\Office\16.0\Word\Options");
+const PDF_WARNING: PCWSTR = w!("DisableConvertPdfWarning");
+
+impl PdfPrompt {
+    fn silence() -> Self {
+        let mut value = 0u32;
+        let mut size = 4;
+        unsafe {
+            let data = Some((&raw mut value).cast());
+            let found = RegGetValueW(HKEY_CURRENT_USER, WORD_OPTIONS, PDF_WARNING, RRF_RT_REG_DWORD, None, data, Some(&mut size));
+            let previous = found.is_ok().then_some(value);
+            if previous != Some(1) {
+                Self::write(1);
+            }
+            PdfPrompt { previous }
+        }
+    }
+
+    fn write(value: u32) {
+        unsafe {
+            let data = Some((&raw const value).cast());
+            let _ = RegSetKeyValueW(HKEY_CURRENT_USER, WORD_OPTIONS, PDF_WARNING, REG_DWORD.0, data, 4);
+        }
+    }
+}
+
+impl Drop for PdfPrompt {
+    fn drop(&mut self) {
+        match self.previous {
+            Some(1) => {}
+            Some(value) => Self::write(value),
+            None => unsafe {
+                let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, WORD_OPTIONS, PDF_WARNING);
+            },
+        }
+    }
+}
+
+/// A wrong password makes Office report an error. Without one it would wait for input in a hidden dialog.
+const NO_PASSWORD: &str = "\u{1}";
+
+fn friendly(e: String) -> String {
+    let l = e.to_lowercase();
+    if ["password", "contraseña", "mot de passe"].iter().any(|w| l.contains(w)) {
+        "The document has a password".into()
+    } else {
+        e.lines().next().unwrap_or("Office could not convert the file").trim().to_string()
+    }
+}
+
+pub fn word(job: &Job, src: &Path, out: &Path) -> Res<Option<String>> {
+    (job.progress)(0.1);
+    // Word may read this setting when it starts, so it is set before.
+    let _prompt = PdfPrompt::silence();
+    let word = app("Word.Application")?;
+    (job.progress)(0.4);
+    watched(job, "Word.Application", || word_convert(job, &word, src, out))
+}
+
+fn word_convert(job: &Job, word: &Obj, src: &Path, out: &Path) -> Res<Option<String>> {
+    let mut open = vec![path_arg(src), flag(false), flag(true), flag(false), text(NO_PASSWORD)];
+    let is_utf8 = || std::fs::read(src).is_ok_and(|b| std::str::from_utf8(&b).is_ok());
+    if job.from.id == "txt" && is_utf8() {
+        open.extend((0..4).map(|_| missing()));
+        // 5 is encoded text. 65001 is UTF-8.
+        open.extend([num(5), num(65001)]);
+    }
+    let doc = object(word.child("Documents")?.call("Open", &open).map_err(friendly)?)?;
+    (job.progress)(0.6);
+    let extension = out.extension().unwrap_or_default().to_string_lossy().into_owned();
+    let result = if extension == "pdf" {
+        // PDF, print quality, whole document, with document properties and headings as bookmarks.
+        let args = [
+            path_arg(out), num(17), flag(false), num(0), num(0), num(1), num(1), num(0),
+            flag(!job.settings.strip_metadata), flag(true), num(1),
+        ];
+        doc.call("ExportAsFixedFormat", &args)
+    } else {
+        if job.settings.strip_metadata {
+            // 8 removes the document properties, such as the author.
+            let _ = doc.call("RemoveDocumentInformation", &[num(8)]);
+        }
+        let format = match extension.as_str() {
+            "doc" => 0,
+            "rtf" => 6,
+            "txt" => 7,
+            "html" => 10,
+            "odt" => 23,
+            _ => 16,
+        };
+        let mut save = vec![path_arg(out), num(format), missing(), missing(), flag(false)];
+        if matches!(format, 7 | 10) {
+            let _ = doc.child("WebOptions").and_then(|o| o.set("Encoding", num(65001)));
+            save.extend((0..6).map(|_| missing()));
+            save.push(num(65001));
+        }
+        doc.call("SaveAs2", &save)
+    };
+    let _ = doc.call("Close", &[num(0)]);
+    result.map_err(friendly)?;
+    if extension == "html" {
+        embed_images(out)?;
+    }
+    Ok(None)
+}
+
+/// Word saves pictures in a folder next to the page. This puts them inside the page instead.
+fn embed_images(page: &Path) -> Res<()> {
+    let bad = err::<std::io::Error>("Cannot read the page");
+    let mut html = super::data::decode_text(&std::fs::read(page).map_err(&bad)?);
+    let entries = std::fs::read_dir(page.parent().unwrap()).map_err(&bad)?;
+    for folder in entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()) {
+        for file in std::fs::read_dir(&folder).map_err(&bad)?.flatten() {
+            let name = file.file_name().to_string_lossy().into_owned();
+            let kind = match Path::new(&name).extension().and_then(|e| e.to_str()) {
+                Some("png") => "image/png",
+                Some("jpg" | "jpeg") => "image/jpeg",
+                Some("gif") => "image/gif",
+                _ => continue,
+            };
+            let data = format!("\"data:{kind};base64,{}\"", base64(&std::fs::read(file.path()).map_err(&bad)?));
+            // Word encodes the folder name in its own way, so match on the part that is always plain.
+            let end = format!("/{name}\"");
+            while let Some(at) = html.find(&end) {
+                let start = html[..at].rfind('"').unwrap_or(at);
+                html.replace_range(start..at + end.len(), &data);
+            }
+        }
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+    std::fs::write(page, html).map_err(err("Cannot write the page"))
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const SET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len() * 4 / 3 + 4);
+    for c in bytes.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        for i in 0..4 {
+            out.push(if i <= c.len() { SET[(n >> (18 - 6 * i)) as usize & 63] as char } else { '=' });
+        }
+    }
+    out
+}
+
+fn start_excel(job: &Job) -> Res<Obj> {
+    (job.progress)(0.1);
+    let excel = app("Excel.Application")?;
+    (job.progress)(0.4);
+    Ok(excel)
+}
+
+fn open_workbook(job: &Job, excel: &Obj) -> Res<Obj> {
+    // 0 leaves links to other files alone.
+    let args = [path_arg(job.src), num(0), flag(true), missing(), text(NO_PASSWORD)];
+    object(excel.child("Workbooks")?.call("Open", &args).map_err(friendly)?)
+}
+
+pub fn excel(job: &Job, out: &Path) -> Res<Option<String>> {
+    let excel = start_excel(job)?;
+    watched(job, "Excel.Application", || excel_convert(job, &excel, out))
+}
+
+fn excel_convert(job: &Job, excel: &Obj, out: &Path) -> Res<Option<String>> {
+    let book = open_workbook(job, excel)?;
+    let result = match job.to.id {
+        "xls" => book.call("SaveAs", &[path_arg(out), num(56)]),
+        "ods" => book.call("SaveAs", &[path_arg(out), num(60)]),
+        "xlsx" => book.call("SaveAs", &[path_arg(out), num(51)]),
+        _ => book.call("ExportAsFixedFormat", &[num(0), path_arg(out)]),
+    };
+    let _ = book.call("Close", &[flag(false)]);
+    result.map_err(friendly)?;
+    Ok(None)
+}
+
+/// Saves each sheet as CSV in the work folder. Returns the sheet names and paths.
+pub fn excel_to_csv(job: &Job) -> Res<Vec<(String, PathBuf)>> {
+    let excel = start_excel(job)?;
+    let mut files = watched(job, "Excel.Application", || {
+        let book = open_workbook(job, &excel)?;
+        let result = save_sheets(job, &book);
+        let _ = book.call("Close", &[flag(false)]);
+        result
+    })?;
+    if files.len() > 1 {
+        files.retain(|(_, p)| std::fs::read(p).is_ok_and(|b| b.iter().any(|c| !b"\xEF\xBB\xBF\r\n,".contains(c))));
+    }
+    if files.is_empty() { Err("The workbook is empty".into()) } else { Ok(files) }
+}
+
+fn save_sheets(job: &Job, book: &Obj) -> Res<Vec<(String, PathBuf)>> {
+    let sheets = book.child("Worksheets")?;
+    let count = i32::try_from(&sheets.get("Count", &[])?).map_err(|e| e.message())?;
+    let mut files = vec![];
+    for i in 1..=count {
+        job.check()?;
+        let sheet = object(sheets.get("Item", &[num(i)])?)?;
+        let name = BSTR::try_from(&sheet.get("Name", &[])?).map_err(|e| e.message())?.to_string();
+        // Excel writes "####" for numbers that do not fit their column.
+        let _ = sheet.child("Columns").and_then(|c| c.call("AutoFit", &[]));
+        let csv = job.temp(&format!("sheet{i}.csv"));
+        // 62 is CSV in UTF-8.
+        sheet.call("SaveAs", &[path_arg(&csv), num(62)]).map_err(friendly)?;
+        let safe = name.chars().map(|c| if "<>:\"/\\|?*".contains(c) { '_' } else { c }).collect();
+        files.push((safe, csv));
+    }
+    Ok(files)
+}
+
+pub fn powerpoint(job: &Job, out: &Path) -> Res<Option<String>> {
+    (job.progress)(0.1);
+    let ppt = app("PowerPoint.Application")?;
+    (job.progress)(0.4);
+    watched(job, "PowerPoint.Application", || powerpoint_convert(job, &ppt, out))
+}
+
+fn powerpoint_convert(job: &Job, ppt: &Obj, out: &Path) -> Res<Option<String>> {
+    // Read-only, with its own name, without a window.
+    let open = [path_arg(job.src), num(-1), num(0), num(0)];
+    let deck = object(ppt.child("Presentations")?.call("Open", &open).map_err(friendly)?)?;
+    let format = match out.extension().and_then(|e| e.to_str()) {
+        Some("pdf") => 32,
+        Some("ppt") => 1,
+        Some("odp") => 35,
+        _ => 24,
+    };
+    let result = deck.call("SaveAs", &[path_arg(out), num(format)]);
+    let _ = deck.call("Close", &[]);
+    result.map_err(friendly)?;
+    Ok(None)
+}
+
+pub fn libreoffice(job: &Job, src: &Path, out: &Path) -> Res<Option<String>> {
+    let soffice = process::libreoffice().ok_or("This conversion needs Microsoft Office or LibreOffice")?;
+    let dir = job.temp("office");
+    let extension = out.extension().unwrap_or_default().to_string_lossy().into_owned();
+    let profile = job.temp("profile").to_string_lossy().replace('\\', "/").replace(' ', "%20");
+    let mut cmd = process::command(soffice);
+    cmd.args(["--headless", "--norestore"])
+        .arg(format!("-env:UserInstallation=file:///{profile}"))
+        .args(["--convert-to", &extension, "--outdir"])
+        .arg(&dir)
+        .arg(src);
+    process::run(job, &mut cmd, |_| {})?;
+    let made = std::fs::read_dir(&dir)
+        .ok()
+        .and_then(|d| d.flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|x| x == &*extension)))
+        .ok_or("LibreOffice could not convert the file")?;
+    std::fs::rename(made, out).map_err(err("Cannot save the result"))?;
+    Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn base64_matches_known_values() {
+        assert_eq!(["", "f", "fo", "foo"].map(|s| super::base64(s.as_bytes())), ["", "Zg==", "Zm8=", "Zm9v"]);
+    }
+}
