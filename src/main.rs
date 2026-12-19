@@ -18,10 +18,16 @@ fn main() -> ExitCode {
         return if engine::archive::worker(&raw[1..]) { ExitCode::SUCCESS } else { ExitCode::FAILURE };
     }
     let args: Vec<String> = raw.iter().map(|a| a.to_string_lossy().into_owned()).collect();
-    if args.iter().any(|a| a.starts_with("--")) {
+    let mode = if engine::setup::is_installer() {
+        ui::Mode::Install
+    } else if args == ["--uninstall"] {
+        ui::Mode::Uninstall
+    } else if args.iter().any(|a| a.starts_with("--")) {
         return command_line(args);
-    }
-    match ui::run(raw.into_iter().map(PathBuf::from).collect()) {
+    } else {
+        ui::Mode::Convert(raw.into_iter().map(PathBuf::from).collect())
+    };
+    match ui::run(mode) {
         Ok(()) => ExitCode::SUCCESS,
         Err(_) => ExitCode::FAILURE,
     }

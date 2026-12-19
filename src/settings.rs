@@ -21,9 +21,11 @@ pub enum Flag {
     Remember,
     Borders,
     BlurMenus,
+    /// Shows the note about missing programs.
+    ProgramsNote,
 }
 
-const FLAGS: [(&str, bool); 11] = [
+const FLAGS: [(&str, bool); 12] = [
     ("quiet", false),
     ("strip_metadata", false),
     ("lossless_only", false),
@@ -35,6 +37,7 @@ const FLAGS: [(&str, bool); 11] = [
     ("remember_recent", false),
     ("borders", true),
     ("blur_menus", true),
+    ("programs_note", true),
 ];
 
 /// Settings that hold a number. Choices store the index of the option. The order matches `NUMS`.
@@ -110,6 +113,8 @@ pub struct Settings {
     paints: [u32; PAINTS.len()],
     /// `None` saves next to the original file.
     pub out_dir: Option<PathBuf>,
+    /// The folders below the drop area, in the order of the user.
+    pub folders: Vec<PathBuf>,
     pub image: Option<PathBuf>,
     /// Empty for the Windows font.
     pub font: String,
@@ -123,6 +128,7 @@ impl Default for Settings {
             nums: std::array::from_fn(|i| NUMS[i].default),
             paints: PAINTS.map(|p| p.1),
             out_dir: None,
+            folders: vec![],
             image: None,
             font: String::new(),
             favorites: ["png", "jpg", "pdf", "mp4", "mp3", "docx"].map(String::from).to_vec(),
@@ -192,6 +198,7 @@ impl Settings {
         for (key, value) in text.lines().filter_map(|l| l.split_once('=')) {
             match key {
                 "out_dir" => s.out_dir = path(value),
+                "folder" => s.folders.extend(path(value)),
                 "image" => s.image = path(value),
                 "font" => s.font = value.into(),
                 "favorites" => s.favorites = value.split(',').filter(|v| !v.is_empty()).map(String::from).collect(),
@@ -210,7 +217,33 @@ impl Settings {
                 };
             }
         }
+        // Version 0.1.0 had one folder and no list.
+        if let Some(dir) = s.out_dir.clone() {
+            s.add_folder(dir);
+        }
         s
+    }
+
+    /// Adds a folder to the list, if it is new, and saves files there from now on.
+    pub fn add_folder(&mut self, folder: PathBuf) {
+        if !self.folders.contains(&folder) {
+            self.folders.push(folder.clone());
+        }
+        self.out_dir = Some(folder);
+    }
+
+    /// Removes a folder from the list. The folder on the disk stays.
+    pub fn remove_folder(&mut self, i: usize) {
+        if i < self.folders.len() && self.out_dir.as_ref() == Some(&self.folders.remove(i)) {
+            self.out_dir = None;
+        }
+    }
+
+    pub fn move_folder(&mut self, from: usize, to: usize) {
+        if from.max(to) < self.folders.len() {
+            let folder = self.folders.remove(from);
+            self.folders.insert(to, folder);
+        }
     }
 
     fn format(&self) -> String {
@@ -221,6 +254,9 @@ impl Settings {
             self.font,
             self.favorites.join(",")
         );
+        for folder in &self.folders {
+            text += &format!("folder={}\n", folder.display());
+        }
         for (f, on) in FLAGS.iter().zip(self.flags) {
             text += &format!("{}={}\n", f.0, on as u8);
         }
@@ -286,12 +322,29 @@ mod tests {
 
     #[test]
     fn round_trips() {
-        let mut s = Settings { out_dir: Some("C:/a=b".into()), font: "Arial".into(), favorites: vec![], ..Default::default() };
+        let mut s = Settings { out_dir: Some("C:/a=b".into()), folders: vec!["C:/a=b".into()], font: "Arial".into(), favorites: vec![], ..Default::default() };
         s.set_flag(Flag::Quiet, true);
         s.set_num(Num::Zoom, 125);
         s.set_paint(Paint::Text, 0x00FF10);
         assert_eq!(Settings::parse(&s.format()), s);
         assert_eq!(Settings::parse(&Settings::default().format()), Settings::default());
+    }
+
+    #[test]
+    fn folders_keep_their_order() {
+        let mut s = Settings::parse("out_dir=C:/old");
+        assert_eq!(s.folders, [PathBuf::from("C:/old")]);
+        s.add_folder("C:/b".into());
+        s.add_folder("C:/c".into());
+        s.add_folder("C:/b".into());
+        s.move_folder(2, 0);
+        s.move_folder(0, 3);
+        assert_eq!(s.folders, ["C:/c", "C:/old", "C:/b"].map(PathBuf::from));
+        assert_eq!(Settings::parse(&s.format()), s);
+        s.remove_folder(0);
+        assert_eq!(s.out_dir, Some("C:/b".into()));
+        s.remove_folder(1);
+        assert_eq!((s.out_dir, s.folders.len()), (None, 1));
     }
 
     #[test]

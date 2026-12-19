@@ -2,25 +2,29 @@
 
 ![The Morphite window with two converted images](assets/screenshot.png)
 
-A file converter for Windows 11 that works offline. It is one 7 MB program written in Rust, plus FFmpeg for video and audio.
+A file converter for Windows 11 that works offline. It is one 7 MB program written in Rust. FFmpeg and LibreOffice do the video, audio and Office files.
 
 ## Install
 
-Download the ZIP from the [latest release](https://github.com/ferdidisanti/morphite/releases/latest), unpack it and open `morphite.exe`. Images, PDF pages, tables and archives work right away.
+The [latest release](https://github.com/ferdidisanti/morphite/releases/latest) has two versions of the same program:
 
-For video and audio, install FFmpeg:
+- `morphite-0.2.0-setup.exe` installs Morphite for your user account, without an administrator. It adds Morphite to the Start menu and to the list of installed apps.
+- `morphite-0.2.0-portable.zip` needs no installation. Unpack it and open `morphite.exe`.
 
-```powershell
-winget install Gyan.FFmpeg
-```
+Images, PDF pages, tables and archives work right away. Other files need a free program:
 
-For Word, Excel and PowerPoint files, install LibreOffice, or use Microsoft Office if you have it:
+| Files | Needs | Download |
+|---|---|---|
+| Video, audio, AVIF | FFmpeg | 35 MB |
+| Word, Excel, PowerPoint | LibreOffice, or Microsoft Office if you have it | 359 MB, 1.6 GB on disk |
 
-```powershell
-winget install TheDocumentFoundation.LibreOffice
-```
+Morphite uses the copies that are already on your PC. If one is missing, the installer offers to download it. The portable version shows a note in the corner of the window. You can also add or remove both later in Settings, Programs.
 
-Windows may show a SmartScreen warning, because the program is not signed.
+Windows may show a SmartScreen warning, because the program is not signed. Click "More info", then "Run anyway".
+
+## Uninstall
+
+Open Settings, Programs, Uninstall, or use the list of installed apps in Windows. You choose what to delete: the program, the settings, and the FFmpeg and LibreOffice that Morphite downloaded. Programs that you installed yourself stay.
 
 ## Use
 
@@ -32,7 +36,7 @@ The sidebar has quick formats and recent files. The panel on the right shows the
 
 The gear at the bottom left opens the settings: colors, background (a color, your own image, or see-through with blur), pattern, panel opacity, font, text size, zoom, what happens after a conversion, and the program for Office files.
 
-New files go next to the originals. Existing files are never replaced.
+New files go next to the originals. The plus button below the drop area adds other folders. Click a folder to save there. Drag folders to sort them, and right-click one to open it or delete it from the list. Existing files are never replaced.
 
 | Key | Action |
 |---|---|
@@ -85,7 +89,9 @@ Some formats always discard data. The menu marks them as lossy, and the "Lossles
 
 ## Privacy
 
-The program links no network library. The programs it starts are restricted too:
+Morphite uploads nothing and goes online only when you click Install for FFmpeg or LibreOffice. It then starts the `curl.exe` of Windows, downloads from GitHub or The Document Foundation, and checks the SHA-256 hash of the file. Both programs go to the `programs` folder next to `morphite.exe`.
+
+The programs that convert files are restricted too:
 
 - FFmpeg may only open local files.
 - Microsoft Edge prints Markdown, HTML and text to PDF with a blocked network and an empty temporary profile.
@@ -103,8 +109,8 @@ One limit applies if you choose Microsoft Office: a DOCX, XLSX or PPTX file can 
 | Conversion | Needs |
 |---|---|
 | Images, PDF pages, tables, archives | Nothing else |
-| Video, audio, subtitles, AVIF, PSD | `ffmpeg.exe` next to the program or on PATH |
-| Word, Excel and PowerPoint files, PDF to DOCX | [LibreOffice](https://www.libreoffice.org), installed or in a `LibreOffice` folder next to the program, or Microsoft Office |
+| Video, audio, subtitles, AVIF, PSD | FFmpeg: downloaded by Morphite, next to the program or on PATH |
+| Word, Excel and PowerPoint files, PDF to DOCX | [LibreOffice](https://www.libreoffice.org), downloaded by Morphite, installed, or in a `LibreOffice` folder next to the program, or Microsoft Office |
 | Markdown, HTML and text to PDF | Microsoft Edge |
 | HEIC | The HEIF and HEVC extensions for Windows, or FFmpeg |
 
@@ -120,16 +126,20 @@ cargo build --release
 .\scripts\get-ffmpeg.ps1
 ```
 
-This downloads FFmpeg and checks its SHA-256 hash. For Office files, install [LibreOffice](https://www.libreoffice.org).
+This downloads FFmpeg to `dist` and checks its SHA-256 hash. Copy `target\release\morphite.exe` there too. Run the tests with `cargo test`.
 
-Copy `target\release\morphite.exe` into `dist`, next to `ffmpeg.exe`. Run the tests with `cargo test`.
+This builds the portable ZIP and the installer in `target\package`:
+
+```powershell
+.\scripts\package.ps1
+```
 
 ## Code
 
 - `src/formats.rs`: the format list and the rules for what converts to what
-- `src/engine/`: one file per group of formats
+- `src/engine/`: one file per group of formats, `parts.rs` for downloads and `setup.rs` for the installer
 - `src/ui/`: the window, drawn with Direct2D on the CPU
 
 ## License
 
-MIT. FFmpeg is a separate program under the GPL. Its license is in `dist/FFMPEG-LICENSE.txt`.
+MIT. FFmpeg (GPL) and LibreOffice (MPL) are separate programs. Their licenses are in their folders.

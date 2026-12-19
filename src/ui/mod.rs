@@ -4,11 +4,12 @@ mod gfx;
 mod state;
 mod view;
 
-use crate::engine::{self, Event};
+use crate::engine::parts::{self, Part};
+use crate::engine::{self, Event, setup};
 use crate::formats::{FORMATS, Fmt, detect};
 use crate::settings::{AUTO, Flag, Num, Paint, Settings, ZOOMS, save_recent};
 use gfx::{Backdrop, Color, Gfx, Look, Rect, Theme};
-use state::{Hit, Last, Mark, MenuKind, State, Status};
+use state::{Choice, FolderDrag, Hit, Last, Mark, MenuKind, Phase, Setup, State, Status, Task};
 use std::cell::RefCell;
 use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
@@ -37,6 +38,25 @@ const WM_PROGRESS: u32 = WM_APP + 2;
 const WM_BATCH_DONE: u32 = WM_APP + 3;
 /// Sent by the image thread. `wparam` is the number of the request. `lparam` owns a boxed `Option<Backdrop>`.
 const WM_BACKDROP: u32 = WM_APP + 4;
+/// Sent while a program installs. `wparam` is the part and `lparam` owns a boxed `News`.
+const WM_PART: u32 = WM_APP + 5;
+/// Sent by the installer and the uninstaller. `lparam` owns a boxed `News`.
+const WM_SETUP: u32 = WM_APP + 6;
+
+/// What a thread that installs or deletes something reports.
+enum News {
+    Step(&'static str, f32),
+    /// Holds what did not work. The rest did.
+    Done(Vec<String>),
+    Failed(String),
+}
+
+/// What the window is for.
+pub enum Mode {
+    Convert(Vec<PathBuf>),
+    Install,
+    Uninstall,
+}
 
 /// The zoom level in percent. It is here because the window messages need it while the state is in use.
 static ZOOM: AtomicU32 = AtomicU32::new(100);
@@ -67,6 +87,9 @@ struct Ui {
 enum Later {
     PickFiles(Option<Fmt>),
     PickFolder,
+    PickInstallFolder,
+    /// Starts Morphite with an argument, then closes this window.
+    Switch(PathBuf, &'static str),
     PickImage,
     PickPaint(Paint),
     OpenFolder(PathBuf),
@@ -83,7 +106,17 @@ fn with<T>(f: impl FnOnce(&mut Ui) -> T) -> Option<T> {
     UI.with(|ui| ui.try_borrow_mut().ok().and_then(|mut ui| ui.as_mut().map(f)))
 }
 
-pub fn run(files: Vec<PathBuf>) -> Result<()> {
+/// Sends news from a thread to the window.
+fn tell(window: usize, message: u32, part: usize, news: News) {
+    unsafe {
+        let raw = Box::into_raw(Box::new(news));
+        if PostMessageW(Some(HWND(window as _)), message, WPARAM(part), LPARAM(raw as isize)).is_err() {
+            drop(Box::from_raw(raw));
+        }
+    }
+}
+
+pub fn run(mode: Mode) -> Result<()> {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
@@ -102,12 +135,13 @@ pub fn run(files: Vec<PathBuf>) -> Result<()> {
             };
             RegisterClassW(&class);
         }
+        let sizes = if matches!(mode, Mode::Convert(_)) { WS_THICKFRAME | WS_MAXIMIZEBOX } else { WINDOW_STYLE(0) };
         let main = CreateWindowExW(
             WS_EX_APPWINDOW,
             w!("Morphite"),
             w!("Morphite"),
             // Without WS_SYSMENU, Windows draws no buttons of its own behind the glass.
-            WS_OVERLAPPED | WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX,
+            WS_OVERLAPPED | WS_CAPTION | WS_MINIMIZEBOX | sizes,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
             100,
@@ -137,9 +171,24 @@ pub fn run(files: Vec<PathBuf>) -> Result<()> {
             let _ = ChangeWindowMessageFilterEx(main, m, MSGFLT_ALLOW, None);
         }
 
-        let mut state = State::new(Settings::load());
+        let mut size = SIZE;
+        let mut open_menu = false;
+        let mut state = State::new(match mode {
+            Mode::Convert(_) => Settings::load(),
+            _ => Settings::default(),
+        });
         state.see_through = gfx::transparency_on();
-        let open_menu = !files.is_empty() && state.set_files(files);
+        state.setup = match mode {
+            Mode::Convert(files) => {
+                open_menu = !files.is_empty() && state.set_files(files);
+                None
+            }
+            Mode::Install => Some(Setup::install(setup::install_dir())),
+            Mode::Uninstall => Some(Setup::uninstall(setup::app_dir())),
+        };
+        if let Some(setup) = &state.setup {
+            size = (view::SETUP_WIDTH, view::setup_height(setup));
+        }
         let mut ui = Ui {
             main,
             popup,
@@ -157,7 +206,7 @@ pub fn run(files: Vec<PathBuf>) -> Result<()> {
         ui.apply();
         ui.refresh_disk();
         UI.with(|u| *u.borrow_mut() = Some(ui));
-        place_in_center(main);
+        place_in_center(main, size);
         let _ = ShowWindow(main, SW_SHOW);
         if open_menu {
             with(|ui| ui.show_menu(MenuKind::Target));
@@ -167,6 +216,13 @@ pub fn run(files: Vec<PathBuf>) -> Result<()> {
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
+        }
+        let delete = with(|ui| {
+            let done = |s: &Setup| s.uninstall && matches!(s.phase, Phase::Done) && s.on(Choice::Program);
+            ui.state.setup.as_ref().is_some_and(done)
+        });
+        if delete == Some(true) {
+            setup::delete_program();
         }
         // Dropped here, so that Direct2D closes before COM does.
         UI.with(|u| *u.borrow_mut() = None);
@@ -197,10 +253,10 @@ unsafe fn maximized_area(hwnd: HWND) -> RECT {
     area
 }
 
-unsafe fn place_in_center(hwnd: HWND) {
+unsafe fn place_in_center(hwnd: HWND, size: (f32, f32)) {
     unsafe {
         let (area, k) = (work_area(hwnd), scale(hwnd));
-        let (w, h) = ((SIZE.0 * k) as i32, (SIZE.1 * k) as i32);
+        let (w, h) = ((size.0 * k) as i32, (size.1 * k) as i32);
         let (w, h) = (w.min(area.right - area.left), h.min(area.bottom - area.top));
         let (x, y) = ((area.left + area.right - w) / 2, (area.top + area.bottom - h) / 2);
         let _ = SetWindowPos(hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_FRAMECHANGED);
@@ -321,7 +377,13 @@ impl Ui {
         let mut hits = view::Hits::new(self.hover[0]);
         let maximized = unsafe { IsZoomed(self.main).as_bool() };
         let state = &mut self.state;
-        let _ = self.gfx.paint(self.main, scale(self.main), theme, |c| view::main_window(c, state, maximized, &mut hits));
+        let _ = self.gfx.paint(self.main, scale(self.main), theme, |c| {
+            if state.setup.is_some() {
+                view::setup_window(c, state, &mut hits)
+            } else {
+                view::main_window(c, state, maximized, &mut hits)
+            }
+        });
         self.areas[0] = hits.areas;
     }
 
@@ -330,6 +392,7 @@ impl Ui {
         let mut hits = view::Hits::new(self.hover[1]);
         let state = &self.state;
         let _ = self.gfx.paint(self.popup, scale(self.popup), theme, |c| match &state.menu {
+            Some(m) if m.kind == MenuKind::Folder => view::folder_menu(c, state, m, &mut hits),
             Some(m) if m.kind == MenuKind::Font => view::font_menu(c, state, m, &mut hits),
             Some(m) => view::format_menu(c, state, m, &mut hits),
             None => {}
@@ -337,10 +400,15 @@ impl Ui {
         self.areas[1] = hits.areas;
     }
 
+    /// The mouse position of a message, in pixels at 100% zoom.
+    fn point(&self, lparam: LPARAM) -> (f32, f32) {
+        let k = scale(self.main);
+        (lparam.0 as i16 as f32 / k, (lparam.0 >> 16) as i16 as f32 / k)
+    }
+
     /// Finds what is under the mouse. Later areas are on top of earlier ones.
     fn hit(&self, window: usize, lparam: LPARAM) -> Hit {
-        let k = scale(self.main);
-        let (x, y) = (lparam.0 as i16 as f32 / k, (lparam.0 >> 16) as i16 as f32 / k);
+        let (x, y) = self.point(lparam);
         self.areas[window].iter().rev().find(|(r, _)| r.contains(x, y)).map_or(Hit::None, |(_, h)| *h)
     }
 
@@ -370,7 +438,7 @@ impl Ui {
                 self.state.fonts = vec![String::new()];
                 self.state.fonts.extend(self.gfx.families());
             }
-        } else if self.state.running.is_some() {
+        } else if kind != MenuKind::Folder && self.state.running.is_some() {
             return;
         } else {
             self.state.page = None;
@@ -380,7 +448,11 @@ impl Ui {
         // The select boxes move when their text changes, so find their current place first.
         redraw(self.main);
         self.paint_main();
-        let (w, h) = if kind == MenuKind::Font { view::FONT_MENU_SIZE } else { view::MENU_SIZE };
+        let (w, h) = match kind {
+            MenuKind::Font => view::FONT_MENU_SIZE,
+            MenuKind::Folder => view::FOLDER_MENU_SIZE,
+            _ => view::MENU_SIZE,
+        };
         unsafe {
             let k = scale(self.main);
             let (w, h) = ((w * k) as i32, (h * k) as i32);
@@ -388,6 +460,7 @@ impl Ui {
                 MenuKind::Source => self.state.anchors.0,
                 MenuKind::Target => self.state.anchors.1,
                 MenuKind::Font => self.state.font_anchor,
+                MenuKind::Folder => self.state.folder_anchor,
             };
             let gap = (6.0 * k) as i32;
             let mut top = POINT { x: (anchor.x * k) as i32, y: (anchor.y * k) as i32 };
@@ -436,6 +509,10 @@ impl Ui {
             self.save_settings();
             return None;
         }
+        if kind == MenuKind::Folder {
+            self.hide_menu();
+            return self.folder_action(row);
+        }
         let fmt = *self.state.rows(menu).get(row)?;
         self.hide_menu();
         if kind == MenuKind::Source {
@@ -443,6 +520,201 @@ impl Ui {
         }
         self.set_target(fmt);
         None
+    }
+
+    /// Runs a row of the right-click menu of a folder.
+    fn folder_action(&mut self, row: usize) -> Option<Later> {
+        let i = self.state.folder_menu;
+        let set = &mut self.state.settings;
+        match row {
+            0 => return set.folders.get(i).cloned().map(Later::OpenFolder),
+            1 if i > 0 => set.move_folder(i, i - 1),
+            2 => set.move_folder(i, i + 1),
+            3 => set.remove_folder(i),
+            _ => {}
+        }
+        self.save_settings();
+        self.refresh_disk();
+        None
+    }
+
+    fn open_folder_menu(&mut self, hit: Hit) {
+        let Hit::Folder(i @ 1..) = hit else { return };
+        self.hide_menu();
+        self.state.folder_menu = i - 1;
+        self.state.folder_anchor = self.areas[0].iter().find(|a| a.1 == hit).map(|a| a.0).unwrap_or_default();
+        self.show_menu(MenuKind::Folder);
+    }
+
+    fn select_folder(&mut self, i: usize) {
+        self.state.settings.out_dir = i.checked_sub(1).and_then(|i| self.state.settings.folders.get(i).cloned());
+        self.save_settings();
+        self.refresh_disk();
+    }
+
+    fn hold_folder(&mut self, hit: Hit, lparam: LPARAM) -> bool {
+        let Hit::Folder(index) = hit else { return false };
+        self.hide_menu();
+        self.state.folder_drag = Some(FolderDrag { index, from: self.point(lparam), moved: false });
+        true
+    }
+
+    /// Moves the held folder to the place under the mouse.
+    fn drag_folder(&mut self, lparam: LPARAM) {
+        let (x, y) = self.point(lparam);
+        let Some(drag) = &mut self.state.folder_drag else { return };
+        // The original folder always stays first.
+        if drag.index == 0 {
+            return;
+        }
+        drag.moved |= (x - drag.from.0).abs() > 4.0 || (y - drag.from.1).abs() > 4.0;
+        let over = self.areas[0].iter().find_map(|(r, hit)| match hit {
+            Hit::Folder(i @ 1..) if r.contains(x, y) => Some((*i, *r)),
+            _ => None,
+        });
+        if let Some((to, r)) = over.filter(|o| drag.moved && o.0 != drag.index) {
+            // The mouse must pass the middle. Otherwise a short name and a long name swap forever.
+            if (to > drag.index) == (x > r.x + r.w / 2.0) {
+                self.state.settings.move_folder(drag.index - 1, to - 1);
+                drag.index = to;
+                self.paint_main();
+            }
+        }
+        redraw(self.main);
+    }
+
+    fn drop_folder(&mut self) {
+        if let Some(drag) = self.state.folder_drag.take() {
+            if drag.moved {
+                self.save_settings();
+            } else {
+                self.select_folder(drag.index);
+            }
+            redraw(self.main);
+        }
+    }
+
+    /// Installs or removes FFmpeg or LibreOffice on another thread.
+    fn start_part(&mut self, part: Part, remove: bool) {
+        let task = &mut self.state.tasks[part as usize];
+        if task.working() {
+            return;
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        let step = if remove { "Removing" } else { "Downloading" };
+        *task = Task::Working { step, part: 0.0, cancel: cancel.clone() };
+        let window = self.main.0 as usize;
+        std::thread::spawn(move || {
+            setup::enter_worker_thread();
+            let app = setup::app_dir();
+            let say = |step: &'static str, p: f32| tell(window, WM_PART, part as usize, News::Step(step, p));
+            let done = if remove { parts::remove(part, &app) } else { parts::install(part, &app, &cancel, &say) };
+            setup::update_size(&app);
+            tell(window, WM_PART, part as usize, done.map_or_else(News::Failed, |_| News::Done(vec![])));
+        });
+    }
+
+    fn part_news(&mut self, part: usize, news: News) {
+        let (Some(task), Some(name)) = (self.state.tasks.get_mut(part), Part::ALL.get(part).map(|p| p.name())) else {
+            return;
+        };
+        match news {
+            News::Step(step, p) => {
+                if let Task::Working { step: s, part, .. } = task {
+                    (*s, *part) = (step, p);
+                }
+            }
+            News::Done(_) => {
+                let removed = matches!(task, Task::Working { step: "Removing", .. });
+                *task = Task::Idle;
+                // Someone who removed a program does not want to hear that it is missing.
+                self.state.skipped[part] |= removed;
+                // A running conversion needs the status line for itself.
+                if self.state.running.is_none() {
+                    self.state.status = Status::Done(format!("{name} is {}", if removed { "removed" } else { "ready" }));
+                    self.state.results.clear();
+                }
+                self.programs_changed();
+            }
+            News::Failed(e) => {
+                *task = if e == engine::CANCELLED { Task::Idle } else { Task::Failed(e) };
+                self.programs_changed();
+            }
+        }
+        self.redraw();
+    }
+
+    fn programs_changed(&mut self) {
+        engine::refresh_engines();
+        if self.state.running.is_none() && self.state.target.is_some_and(|t| !self.state.fits(t)) {
+            self.state.target = None;
+        }
+    }
+
+    /// The main button of the installer and the uninstaller.
+    fn setup_go(&mut self) -> Option<Later> {
+        let s = self.state.setup.as_mut().filter(|s| s.ready())?;
+        match s.phase {
+            Phase::Working(..) => return None,
+            Phase::Done if s.uninstall => return Some(Later::Close),
+            Phase::Done => return Some(Later::Switch(s.app.join("morphite.exe"), "")),
+            Phase::Choose | Phase::Failed(_) => {}
+        }
+        s.phase = Phase::Working(if s.uninstall { "Deleting" } else { "Copying Morphite" }, 0.0);
+        s.cancel.store(false, Ordering::Relaxed);
+        let (window, cancel) = (self.main.0 as usize, s.cancel.clone());
+        let say = move |step: &'static str, p: f32| tell(window, WM_SETUP, 0, News::Step(step, p));
+        if s.uninstall {
+            let choice = setup::Uninstall {
+                program: s.on(Choice::Program),
+                settings: s.on(Choice::Settings),
+                parts: s.parts(),
+            };
+            std::thread::spawn(move || {
+                let done = setup::uninstall(&choice, &|step| say(step, 0.0));
+                tell(window, WM_SETUP, 0, done.map_or_else(News::Failed, |_| News::Done(vec![])));
+            });
+        } else {
+            let choice = setup::Install { app: s.app.clone(), desktop: s.on(Choice::Desktop), parts: s.parts() };
+            std::thread::spawn(move || {
+                setup::enter_worker_thread();
+                let done = setup::install(&choice, &cancel, &say);
+                tell(window, WM_SETUP, 0, done.map_or_else(News::Failed, News::Done));
+            });
+        }
+        None
+    }
+
+    fn setup_news(&mut self, news: News) {
+        let Some(s) = &mut self.state.setup else { return };
+        s.phase = match news {
+            News::Step(step, p) => Phase::Working(step, p),
+            News::Failed(e) => Phase::Failed(e),
+            News::Done(problems) => {
+                s.problems = problems;
+                Phase::Done
+            }
+        };
+        redraw(self.main);
+    }
+
+    /// True while a thread works. The window closes after that, so that no half-finished files stay.
+    fn busy(&self) -> bool {
+        self.state.running.is_some()
+            || self.state.tasks.iter().any(Task::working)
+            || self.state.setup.as_ref().is_some_and(|s| matches!(s.phase, Phase::Working(..)))
+    }
+
+    fn stop_all(&mut self) {
+        self.stop();
+        for task in &self.state.tasks {
+            if let Task::Working { cancel, .. } = task {
+                cancel.store(true, Ordering::Relaxed);
+            }
+        }
+        if let Some(s) = &self.state.setup {
+            s.cancel.store(true, Ordering::Relaxed);
+        }
     }
 
     fn set_target(&mut self, fmt: Fmt) {
@@ -459,6 +731,10 @@ impl Ui {
 
     fn open_page(&mut self, page: usize) {
         self.hide_menu();
+        self.state.confirm = None;
+        if page == view::PROGRAMS && self.state.page != Some(page) {
+            engine::refresh_engines();
+        }
         if self.state.page != Some(page) {
             self.state.page = Some(page);
             self.state.page_scroll = 0.0;
@@ -607,7 +883,53 @@ impl Ui {
                 self.save_settings();
                 self.refresh_disk();
             }
-            Hit::SaveFolder => return Some(Later::PickFolder),
+            Hit::SaveFolder | Hit::AddFolder => return Some(Later::PickFolder),
+            // The mouse handler picks and moves folders.
+            Hit::Folder(_) => {}
+            Hit::SkipPart(part) => {
+                self.state.skipped[part as usize] = true;
+                self.state.tasks[part as usize] = Task::Idle;
+            }
+            Hit::InstallPart(part) => self.start_part(part, false),
+            Hit::StopPart(part) => {
+                if let Task::Working { cancel, .. } = &self.state.tasks[part as usize] {
+                    cancel.store(true, Ordering::Relaxed);
+                }
+            }
+            Hit::RemovePart(part) => {
+                if self.state.running.is_some() {
+                    self.state.status = Status::Failed("Wait for the conversion to end first".into());
+                } else if self.state.confirm == Some(part) {
+                    self.state.confirm = None;
+                    self.start_part(part, true);
+                } else {
+                    self.state.confirm = Some(part);
+                }
+            }
+            Hit::HideNote => {
+                self.state.settings.set_flag(Flag::ProgramsNote, false);
+                self.save_settings();
+            }
+            Hit::Uninstall => {
+                if self.busy() {
+                    self.state.page = None;
+                    self.state.status = Status::Failed("Wait until the current work ends, then uninstall".into());
+                } else {
+                    return std::env::current_exe().ok().map(|exe| Later::Switch(exe, "--uninstall"));
+                }
+            }
+            Hit::SetupToggle(i) => {
+                if let Some(on) = self.state.setup.as_mut().and_then(|s| s.items.get_mut(i)?.on.as_mut()) {
+                    *on = !*on;
+                }
+            }
+            Hit::SetupFolder => return Some(Later::PickInstallFolder),
+            Hit::SetupGo => {
+                let later = self.setup_go();
+                self.redraw();
+                return later;
+            }
+            Hit::SetupStop => self.stop_all(),
             Hit::ClearRecent => {
                 self.state.recent.clear();
                 save_recent(&[]);
@@ -640,6 +962,13 @@ impl Ui {
     }
 
     fn key(&mut self, key: VIRTUAL_KEY) -> Option<Later> {
+        if self.state.setup.is_some() {
+            return match key {
+                VK_RETURN => self.click(0, Hit::SetupGo),
+                VK_ESCAPE if !self.busy() => Some(Later::Close),
+                _ => None,
+            };
+        }
         let ctrl = ctrl_down();
         let in_menu = self.state.menu.is_some();
         match key {
@@ -686,7 +1015,7 @@ impl Ui {
             VK_UP => self.state.edit_menu(|m| m.selected = m.selected.saturating_sub(1)),
             VK_TAB => {
                 let back = unsafe { GetKeyState(VK_SHIFT.0 as i32) < 0 };
-                let menu = self.state.menu.as_ref().filter(|m| m.kind != MenuKind::Font)?;
+                let menu = self.state.menu.as_ref().filter(|m| !matches!(m.kind, MenuKind::Font | MenuKind::Folder))?;
                 let count = 1 + crate::formats::Cat::ALL.len();
                 let step = if back { count - 1 } else { 1 };
                 let next = (1..=count)
@@ -830,12 +1159,36 @@ fn finish(hwnd: HWND, later: Option<Option<Later>>) {
             }
         }
         Some(Later::PickFolder) => {
-            if let Ok(mut folder) = pick(hwnd, None, false) {
+            if let Ok(folders) = pick(hwnd, None, true) {
                 with(|ui| {
-                    ui.state.settings.out_dir = folder.pop();
+                    folders.into_iter().for_each(|f| ui.state.settings.add_folder(f));
                     ui.save_settings();
                     ui.refresh_disk();
                 });
+            }
+        }
+        Some(Later::PickInstallFolder) => {
+            if let Some(mut folder) = pick(hwnd, None, false).ok().and_then(|mut f| f.pop()) {
+                // The program gets a folder of its own.
+                if !folder.file_name().is_some_and(|n| n.eq_ignore_ascii_case("Morphite")) {
+                    folder.push("Morphite");
+                }
+                with(|ui| {
+                    if let Some(s) = &mut ui.state.setup {
+                        s.app = folder;
+                        s.find_items();
+                    }
+                    ui.redraw();
+                });
+            }
+        }
+        Some(Later::Switch(exe, argument)) => {
+            let mut next = std::process::Command::new(&exe);
+            if !argument.is_empty() {
+                next.arg(argument);
+            }
+            if next.spawn().is_ok() {
+                finish(hwnd, Some(Some(Later::Close)));
             }
         }
         Some(Later::PickImage) => {
@@ -964,7 +1317,15 @@ unsafe fn frame_hit(hwnd: HWND, lparam: LPARAM) -> LRESULT {
         let (left, right) = (x < r.left + edge, x >= r.right - edge);
         let (top, bottom) = (y < r.top + edge, y >= r.bottom - edge);
         // A maximized window cannot be resized by its edges.
-        let resizable = !IsZoomed(hwnd).as_bool();
+        let resizable = !IsZoomed(hwnd).as_bool() && GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_THICKFRAME.0 as isize != 0;
+        let mut p = POINT { x, y };
+        let _ = ScreenToClient(hwnd, &mut p);
+        let client = LPARAM(((p.y as isize) << 16) | (p.x as isize & 0xFFFF));
+        let hit = with(|ui| ui.hit(0, client)).unwrap_or(Hit::Modal);
+        // The buttons of the window reach to its edges and come before resizing.
+        if matches!(hit, Hit::Close | Hit::Maximize | Hit::Minimize) {
+            return LRESULT(HTCLIENT as isize);
+        }
         let code = match (left && resizable, right && resizable, top && resizable, bottom && resizable) {
             (true, _, true, _) => HTTOPLEFT,
             (_, true, true, _) => HTTOPRIGHT,
@@ -975,10 +1336,7 @@ unsafe fn frame_hit(hwnd: HWND, lparam: LPARAM) -> LRESULT {
             (_, _, true, _) => HTTOP,
             (_, _, _, true) => HTBOTTOM,
             _ => {
-                let mut p = POINT { x, y };
-                let _ = ScreenToClient(hwnd, &mut p);
-                let client = LPARAM(((p.y as isize) << 16) | (p.x as isize & 0xFFFF));
-                let free = with(|ui| ui.hit(0, client) == Hit::None).unwrap_or(false);
+                let free = hit == Hit::None;
                 let in_title = (p.y as f32) < view::TITLE_HEIGHT * scale(hwnd);
                 if free && in_title { HTCAPTION } else { HTCLIENT }
             }
@@ -1014,7 +1372,7 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
             WM_MOVE | WM_ENTERSIZEMOVE => {
                 with(Ui::hide_menu);
             }
-            WM_GETMINMAXINFO => {
+            WM_GETMINMAXINFO if GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_THICKFRAME.0 as isize != 0 => {
                 let info = &mut *(lparam.0 as *mut MINMAXINFO);
                 let k = scale(hwnd);
                 info.ptMinTrackSize = POINT { x: (MIN_SIZE.0 * k) as i32, y: (MIN_SIZE.1 * k) as i32 };
@@ -1039,6 +1397,8 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                 with(|ui| {
                     if ui.drag.is_some() {
                         ui.slide(lparam);
+                    } else if ui.state.folder_drag.is_some() {
+                        ui.drag_folder(lparam);
                     } else {
                         ui.mouse_move(0, hwnd, ui.hit(0, lparam));
                     }
@@ -1053,26 +1413,35 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                 with(Ui::hide_menu);
             }
             WM_LBUTTONDOWN => {
-                let slider = with(|ui| {
-                    let Hit::Slide(num) = ui.hit(0, lparam) else { return false };
+                let held = with(|ui| {
+                    let hit = ui.hit(0, lparam);
+                    let Hit::Slide(num) = hit else { return ui.hold_folder(hit, lparam) };
                     ui.hide_menu();
                     ui.drag = ui.areas[0].iter().rev().find(|a| a.1 == Hit::Slide(num)).map(|a| (num, a.0));
                     ui.slide(lparam);
                     true
                 });
-                if slider == Some(true) {
+                if held == Some(true) {
                     SetCapture(hwnd);
                 } else {
                     finish(hwnd, with(|ui| ui.click(0, ui.hit(0, lparam))));
                 }
                 return LRESULT(0);
             }
+            WM_RBUTTONDOWN => {
+                with(|ui| ui.open_folder_menu(ui.hit(0, lparam)));
+                return LRESULT(0);
+            }
             WM_LBUTTONUP => {
+                with(Ui::drop_folder);
                 let _ = ReleaseCapture();
                 return LRESULT(0);
             }
             WM_CAPTURECHANGED => {
-                with(Ui::end_slide);
+                with(|ui| {
+                    ui.end_slide();
+                    ui.state.folder_drag = None;
+                });
             }
             WM_MOUSEWHEEL => {
                 let delta = (wparam.0 >> 16) as i16 as f32 / 120.0;
@@ -1108,7 +1477,11 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
             WM_DROPFILES => {
                 let files = dropped_files(HDROP(wparam.0 as _));
                 let _ = SetForegroundWindow(hwnd);
-                with(|ui| ui.set_files(files));
+                with(|ui| {
+                    if ui.state.setup.is_none() {
+                        ui.set_files(files);
+                    }
+                });
                 return LRESULT(0);
             }
             WM_PROGRESS => {
@@ -1134,11 +1507,21 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                 with(|ui| ui.picture_loaded(wparam.0, loaded));
                 return LRESULT(0);
             }
+            WM_PART => {
+                let news = *Box::from_raw(lparam.0 as *mut News);
+                with(|ui| ui.part_news(wparam.0, news));
+                return LRESULT(0);
+            }
+            WM_SETUP => {
+                let news = *Box::from_raw(lparam.0 as *mut News);
+                with(|ui| ui.setup_news(news));
+                return LRESULT(0);
+            }
             WM_CLOSE => {
                 let running = with(|ui| {
                     ui.hide_menu();
-                    ui.stop();
-                    ui.state.running.is_some()
+                    ui.stop_all();
+                    ui.busy()
                 });
                 let _ = ShowWindow(hwnd, SW_HIDE);
                 if running == Some(true) {
