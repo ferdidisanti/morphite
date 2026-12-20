@@ -3,7 +3,7 @@
 pub mod archive;
 mod data;
 mod image;
-mod media;
+pub mod media;
 mod office;
 pub mod options;
 pub mod parts;
@@ -69,11 +69,6 @@ impl Job<'_> {
 
     pub fn check(&self) -> Res<()> {
         if self.cancel.load(Ordering::Relaxed) { Err(CANCELLED.into()) } else { Ok(()) }
-    }
-
-    /// True if the recommended settings are in use.
-    pub fn recommended(&self) -> bool {
-        self.options.preset_for(Some(self.from), self.to) == options::Preset::Recommended
     }
 
     pub fn threads(&self) -> usize {

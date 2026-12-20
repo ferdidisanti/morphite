@@ -5,8 +5,7 @@ use super::gallery::has_picture;
 use super::loader::{LARGE, Want};
 use super::state::{Expected, Full, Hit, Knob, Loaded, MAX_LENS, State, detent, file_size};
 use super::view::*;
-use crate::engine::options::{self, Control, Preset, place_of};
-use crate::engine::engines_for;
+use crate::engine::options::{Control, place_of};
 use super::state::quality_place;
 use crate::engine::preview::{Pixels, clock};
 use crate::formats::{Cat, Quality, detect};
@@ -372,54 +371,11 @@ pub fn details_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect, 
     scroll_bar(c, area, content, scroll);
 }
 
-/// The quality that Morphite chose for the selected file, if it is known.
-fn measured(s: &State) -> Option<u32> {
-    s.how.as_ref()?.strip_prefix("Quality ")?.parse().ok()
-}
-
-/// "Lossless", or "Highest" if the format always loses something.
-fn best_name(s: &State) -> &'static str {
-    let level = s.target.map(|to| crate::formats::quality(s.source(), to).0);
-    match level {
-        Some(Quality::Lossy) => "Highest",
-        // Documents have no pixels or samples to count.
-        Some(Quality::Layout) if s.target.is_some_and(|t| t.cat != Cat::Image) => "Full document",
-        _ => "Lossless",
-    }
-}
-
-/// The choice between lossless and recommended, with the effect in words. Returns the used height.
-fn presets(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, w: f32) -> f32 {
-    let (Some(to), Some(from)) = (s.target, s.files.get(s.selected).and_then(|f| detect(f))) else { return 0.0 };
-    let engines = engines_for(&s.settings);
-    let now = s.preset();
-    let best = best_name(s);
-    if options::has_presets(from, to, &engines) {
-        let item = |text, preset| (text, now == Some(preset), Hit::Preset(preset));
-        segmented(c, hits, x, y, &[item(best, Preset::Best), item("Recommended", Preset::Recommended)]);
-    } else {
-        // Both would give the same file.
-        let text = if best == "Lossless" { "Lossless, recommended" } else { "Recommended" };
-        segmented(c, hits, x, y, &[(text, true, Hit::Modal)]);
-    }
-    let text = match now {
-        Some(preset) => options::advice(from, to, preset, &engines),
-        None => "Uses your own numbers below.",
-    };
-    let lines = (c.measure(text, Regular, 12.0) / (w * 0.88)).ceil().max(1.0);
-    let height = lines * 17.0;
-    c.paragraph(text, rect(x, y + 36.0, w, height + 4.0), 12.0, c.t.ink(FAINT + 0.08));
-    46.0 + height
-}
-
 /// Draws one option. Returns the used height.
 fn option(c: &mut Canvas, s: &State, hits: &mut Hits, control: Control, x: f32, y: f32, w: f32) -> f32 {
     let o = &s.options;
     let track = rect(x + 8.0, y + 38.0, w - 16.0, 4.0);
     let knob = Knob::Option(control);
-    if control == Control::Preset {
-        return presets(c, s, hits, x, y, w);
-    }
     let label = |c: &mut Canvas, text: &str| c.text(text, rect(x, y + 1.0, w, 24.0), Regular, 12.5, Left, c.t.ink(DIM + 0.15));
     if control == Control::Range {
         let (first, last) = s.range_ends();
@@ -439,23 +395,26 @@ fn option(c: &mut Canvas, s: &State, hits: &mut Hits, control: Control, x: f32, 
         return 64.0;
     }
     let now = s.value(control);
-    let preset = s.preset();
-    let recommended = preset == Some(Preset::Recommended);
-    let lossless = best_name(s) == "Lossless";
+    let balanced = s.balanced(control);
+    let on = s.is_balanced(control);
     let (name, zero) = match control {
-        Control::Quality => ("Quality", if recommended { "Recommended" } else if lossless { "Lossless" } else { "Highest" }),
+        Control::Quality => ("Quality", "Highest"),
         Control::Side if s.by_longest() => ("Longest side", "Original"),
         Control::Side => ("Size", "Original"),
         Control::Fps => ("Frames per second", "Original"),
-        Control::Kbps => ("Bit rate", if recommended { "Recommended" } else if lossless { "Lossless" } else { "Highest" }),
+        Control::Kbps => ("Bit rate", "Highest"),
         Control::Dpi => ("Pixels per inch", ""),
         _ => ("Keep each file under", "Off"),
     };
     label(c, name);
     let text = match control {
         // The measured quality appears as soon as it is known.
-        Control::Quality if now == 0 && measured(s).is_some() => measured(s).unwrap_or(0).to_string(),
-        Control::Side | Control::Fps if now == 0 && s.preset_value(control) > 0 => "Recommended".into(),
+        Control::Quality if on => match s.measure_key().and_then(|k| s.measured.get(&k)) {
+            Some(100) => zero.into(),
+            Some(q) => q.to_string(),
+            None => "Balanced".into(),
+        },
+        Control::Kbps if on => "Balanced".into(),
         _ if now == 0 => zero.into(),
         Control::Side if name == "Size" => format!("{now}p"),
         Control::Side => format!("{now} px"),
@@ -465,12 +424,23 @@ fn option(c: &mut Canvas, s: &State, hits: &mut Hits, control: Control, x: f32, 
     };
     number(c, hits, s, x + w, y + 1.0, &text, knob, false);
     let stops = s.stops(control);
-    if stops.is_empty() {
-        slider(c, hits, s, track, &[quality_place(if now > 0 { now } else if recommended { measured(s).unwrap_or(85) } else { 100 })], 0, knob);
-        return 62.0;
-    }
-    slider(c, hits, s, track, &[place_of(&stops, now)], stops.len() as i32 - 1, knob);
-    70.0
+    let now = if on { balanced.unwrap_or(now) } else { now };
+    let place = |v: u32| match stops.is_empty() {
+        true => quality_place(if v > 0 { v } else { 100 }),
+        false => place_of(&stops, v),
+    };
+    slider(c, hits, s, track, &[place(now)], (stops.len() as i32 - 1).max(0), knob);
+    let height = if stops.is_empty() { 62.0 } else { 70.0 };
+    let Some(b) = balanced else { return height };
+    // The balanced stop has a longer mark and a name.
+    let at = track.x + track.w * place(b);
+    let wide = c.measure("Balanced", Regular, 11.5) + 8.0;
+    let r = rect((at - wide / 2.0).clamp(x - 4.0, x + w - wide + 4.0), track.y + 19.0, wide, 18.0);
+    let hover = hits.add(r, Hit::Balance(control));
+    let color = c.t.ink(if on || hover { TEXT } else { DIM });
+    c.fill(rect(at - 0.75, track.y + 12.0, 1.5, 7.0), 0.75, color);
+    c.text("Balanced", r, Regular, 11.5, Center, color);
+    82.0
 }
 
 /// Time with tenths, for short parts.

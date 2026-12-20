@@ -48,7 +48,7 @@ pub fn convert(job: &Job) -> Res<Option<String>> {
         if is_deep(&pic.img) && matches!(job.to.id, "webp" | "avif" | "bmp" | "tga" | "qoi" | "ico" | "gif" | "jpg") {
             note = Some("Reduced to 8 bits per channel".to_string());
         }
-        // The recommended quality tries to stay below the size of the original. The size of a drawing says nothing.
+        // The balanced quality tries to stay below the size of the original. The size of a drawing says nothing.
         let room = if job.from.id == "svg" { u64::MAX } else { std::fs::metadata(job.src).map_or(u64::MAX, |m| m.len()) };
         let chosen = save_fitted(job, pic, &out, room / total.max(1) as u64)?;
         note = note.take().or(chosen);
@@ -530,18 +530,13 @@ impl<'a> Trial<'a> {
     }
 }
 
-/// The quality for pages and for pictures that are too small to measure.
-fn usual_quality(to: &str) -> u32 {
-    if to == "avif" { 75 } else { 90 }
-}
-
 /// Writes the smallest file that still looks the same at normal size. A result above `room` bytes may lose a little
 /// more. Returns the quality.
-fn save_recommended(job: &Job, pic: &mut Pic, out: &Path, room: u64) -> Res<String> {
+fn save_balanced(job: &Job, pic: &mut Pic, out: &Path, room: u64) -> Res<String> {
     let mut trial = Trial::new(job, &pic.img);
     let mut quality = match &mut trial {
         Some(t) => t.find(GOOD)?,
-        None => usual_quality(job.to.id),
+        None => super::options::usual_quality(job.to.id),
     };
     if job.to.id == "webp"
         && let Some(t) = &mut trial
@@ -574,8 +569,8 @@ fn save_fitted(job: &Job, pic: &mut Pic, out: &Path, room: u64) -> Res<Option<St
     let limit = job.options.limit_bytes();
     let lossy = matches!(job.to.id, "jpg" | "webp" | "avif");
     if limit == 0 {
-        if lossy && job.options.quality == 0 && job.recommended() && (job.to.id == "jpg" || engines().ffmpeg) {
-            return save_recommended(job, pic, out, room).map(Some);
+        if lossy && job.options.quality == 0 && job.options.balanced && (job.to.id == "jpg" || engines().ffmpeg) {
+            return save_balanced(job, pic, out, room).map(Some);
         }
         return save(job, pic, out).map(|_| None);
     }
@@ -621,7 +616,7 @@ fn start_quality(job: &Job) -> u32 {
     match job.options.quality {
         // A size limit needs a lower quality anyway.
         0 if job.to.id == "jpg" && job.options.limit > 0 => 92,
-        0 if job.recommended() => usual_quality(job.to.id),
+        0 if job.options.balanced => super::options::usual_quality(job.to.id),
         0 => 100,
         q => q,
     }

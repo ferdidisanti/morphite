@@ -1,25 +1,17 @@
 //! The options of the right sidebar.
 
-use crate::formats::{Engines, Family, Fmt, Quality, quality};
+use crate::formats::{Engines, Family, Fmt};
 
-/// A recommended GIF. The format compresses video badly, so size and frame rate decide about the file size.
+/// A balanced GIF. The format compresses video badly, so size and frame rate decide about the file size.
 pub const GIF_FPS: u32 = 15;
 pub const GIF_SIDE: u32 = 480;
 
-/// A ready set of options.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Preset {
-    /// Lossless if the format can do that. If not, the highest quality.
-    Best,
-    /// What the guides for the format advise: no visible or audible difference in a smaller file.
-    Recommended,
-}
-
-/// What the user chose for this conversion. Zero means that the preset decides.
+/// What the user chose for this conversion. Zero keeps everything that the format can keep.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Options {
-    /// `None` is the first choice for the format, see `preset_for`.
-    pub preset: Option<Preset>,
+    /// Takes the quality or the bit rate that the guides for the format advise: no visible or audible difference in a
+    /// smaller file. The numbers for both are 0 then.
+    pub balanced: bool,
     /// 10 to 100. At 100 nothing is lost that the format can keep.
     pub quality: u32,
     /// For images the longest side, for video the shortest one, in pixels.
@@ -35,7 +27,7 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Self {
-        Options { preset: None, quality: 0, side: 0, fps: 0, kbps: 0, dpi: 300, limit: 0, range: None }
+        Options { balanced: false, quality: 0, side: 0, fps: 0, kbps: 0, dpi: 300, limit: 0, range: None }
     }
 }
 
@@ -44,15 +36,9 @@ impl Options {
         self.limit as u64 * 1_000_000
     }
 
-    /// The preset in use. A format that can be lossless starts that way.
-    pub fn preset_for(&self, from: Option<Fmt>, to: Fmt) -> Preset {
-        let lossy = quality(from, to).0 == Quality::Lossy;
-        self.preset.unwrap_or(if lossy { Preset::Recommended } else { Preset::Best })
-    }
-
-    /// Chooses a preset and drops the numbers that would replace it.
-    pub fn choose(&mut self, preset: Preset) {
-        *self = Options { preset: Some(preset), quality: 0, kbps: 0, ..*self };
+    /// Chooses the balanced quality and bit rate.
+    pub fn balance(&mut self) {
+        *self = Options { balanced: true, quality: 0, kbps: 0, ..*self };
     }
 
     pub fn get(&self, control: Control) -> u32 {
@@ -63,21 +49,23 @@ impl Options {
             Control::Kbps => self.kbps,
             Control::Dpi => self.dpi,
             Control::Limit => self.limit,
-            Control::Preset | Control::Range => 0,
+            Control::Range => 0,
         }
     }
 
     pub fn set(&mut self, control: Control, value: u32) {
+        if matches!(control, Control::Quality | Control::Kbps) {
+            self.balanced = false;
+        }
         match control {
-            // The highest number and the best preset are the same.
-            Control::Quality if value == 100 => self.choose(Preset::Best),
-            Control::Quality => self.quality = value,
+            // The highest number keeps everything.
+            Control::Quality => self.quality = if value == 100 { 0 } else { value },
             Control::Side => self.side = value,
             Control::Fps => self.fps = value,
             Control::Kbps => self.kbps = value,
             Control::Dpi => self.dpi = value,
             Control::Limit => self.limit = value,
-            Control::Preset | Control::Range => {}
+            Control::Range => {}
         }
     }
 }
@@ -85,7 +73,6 @@ impl Options {
 /// An option that the right sidebar shows.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Control {
-    Preset,
     Quality,
     Side,
     Fps,
@@ -107,7 +94,7 @@ impl Control {
             Control::Dpi => &[72, 96, 150, 200, 300, 400, 600],
             Control::Limit if still(to) => &[1, 2, 3, 4, 5, 8, 10, 20, 0],
             Control::Limit => &[2, 5, 10, 25, 50, 100, 250, 500, 0],
-            Control::Preset | Control::Quality | Control::Range => &[],
+            Control::Quality | Control::Range => &[],
         }
     }
 
@@ -136,7 +123,7 @@ impl Control {
             Control::Kbps => (32, 320),
             Control::Dpi => (36, 1200),
             Control::Limit => (1, 10000),
-            Control::Preset | Control::Range => (0, 0),
+            Control::Range => (0, 0),
         }
     }
 }
@@ -158,35 +145,9 @@ pub fn place_of(stops: &[u32], value: u32) -> f32 {
     }
 }
 
-/// True if the two presets give different files.
-pub fn has_presets(from: Fmt, to: Fmt, e: &Engines) -> bool {
-    match to.family {
-        Family::Image => to.id == "jpg" || (matches!(to.id, "webp" | "avif") && e.ffmpeg) || from.family == Family::Video,
-        Family::Video => true,
-        Family::Audio => !matches!(to.id, "wav" | "flac" | "aiff"),
-        _ => false,
-    }
-}
-
-/// What a preset does for this conversion, in words for the user.
-pub fn advice(from: Fmt, to: Fmt, preset: Preset, e: &Engines) -> &'static str {
-    let best = preset == Preset::Best;
-    if !has_presets(from, to, e) {
-        return quality(Some(from), to).1;
-    }
-    match (to.family, to.id) {
-        (Family::Image, "gif") if best => "Full size at 25 frames per second. The file can get very large.",
-        (Family::Image, "gif") => "Short side up to 480 pixels, 15 frames per second, so that it loads fast.",
-        (Family::Image, "jpg") if best => "JPG always loses a little. This file can get larger than the original.",
-        (Family::Image, _) if best => "Keeps every pixel. A photo can get larger than the original.",
-        (Family::Image, "webp") => "Looks the same at normal size. Drawings stay lossless if that is smaller.",
-        (Family::Image, _) => "Looks the same at normal size. Morphite measures each picture.",
-        (Family::Video, _) if best => "Copies video and sound if they fit. If not, encodes them at the highest quality.",
-        (Family::Video, _) => "Copies common video and sound if they fit. Encodes the rest to suit its resolution.",
-        (_, "m4a") if best => "Keeps every sample of a lossless file. Other sound gets the highest bit rate.",
-        _ if best => "Uses the highest bit rate of the format.",
-        _ => "Sounds the same to most people, in a smaller file.",
-    }
+/// The balanced quality for pages and for pictures that are too small to measure.
+pub fn usual_quality(to: &str) -> u32 {
+    if to == "avif" { 75 } else { 90 }
 }
 
 /// The options that change something for this conversion.
@@ -196,7 +157,7 @@ pub fn controls(from: Option<Fmt>, to: Fmt, e: &Engines) -> Vec<Control> {
     // The other image formats always keep every pixel.
     let lossy_image = to.id == "jpg" || (matches!(to.id, "webp" | "avif") && e.ffmpeg);
     let lossy_audio = !matches!(to.id, "wav" | "flac" | "aiff");
-    let mut list = vec![Control::Preset];
+    let mut list = vec![];
     match (from.family, to.family) {
         (Family::Video, Family::Image) => list.extend([Side, Fps, Range, Limit]),
         (Family::Image, Family::Image) => {
@@ -240,7 +201,7 @@ pub fn only(options: &Options, shown: &[Control]) -> Options {
     let first = Options::default();
     let on = |c| shown.contains(&c);
     Options {
-        preset: options.preset.filter(|_| on(Control::Preset)),
+        balanced: options.balanced && (on(Control::Quality) || on(Control::Kbps)),
         quality: if on(Control::Quality) { options.quality } else { first.quality },
         side: if on(Control::Side) { options.side } else { first.side },
         fps: if on(Control::Fps) { options.fps } else { first.fps },
@@ -263,21 +224,18 @@ mod tests {
         let (jpg, png, pdf) = (by_name("jpg"), by_name("png").unwrap(), by_name("pdf").unwrap());
         let shown = controls(jpg, png, &e);
         assert_eq!(only(&o, &shown), Options { side: 1000, ..Default::default() });
-        assert_eq!(controls(jpg, pdf, &e), [Control::Preset]);
+        assert_eq!(controls(jpg, pdf, &e), []);
     }
 
     #[test]
-    fn lossless_comes_first_where_it_is_possible() {
-        let first = |from, to| Options::default().preset_for(by_name(from), by_name(to).unwrap());
-        for (from, to) in [("png", "webp"), ("jpg", "avif"), ("mp4", "mkv"), ("wav", "m4a"), ("docx", "pdf"), ("csv", "json")] {
-            assert_eq!(first(from, to), Preset::Best, "{from} to {to}");
-        }
-        for (from, to) in [("png", "jpg"), ("mp4", "webm"), ("wav", "mp3"), ("mp3", "m4a"), ("mp4", "gif")] {
-            assert_eq!(first(from, to), Preset::Recommended, "{from} to {to}");
-        }
+    fn a_number_replaces_the_balanced_choice() {
         let mut o = Options { quality: 60, kbps: 96, ..Default::default() };
+        o.balance();
+        assert_eq!((o.balanced, o.quality, o.kbps), (true, 0, 0));
+        o.set(Control::Side, 500);
+        assert!(o.balanced);
         o.set(Control::Quality, 100);
-        assert_eq!((o.preset, o.quality, o.kbps), (Some(Preset::Best), 0, 0));
+        assert_eq!((o.balanced, o.quality), (false, 0));
     }
 
     #[test]
