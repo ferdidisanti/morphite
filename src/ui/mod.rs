@@ -5,7 +5,6 @@ mod gfx;
 mod loader;
 mod panel;
 mod state;
-mod usage;
 mod view;
 
 use crate::engine::options::{Control, Options};
@@ -18,6 +17,7 @@ use crate::settings::{AUTO, Flag, Num, Paint, Settings, save_recent};
 use gfx::{Backdrop, Color, Gfx, Look, Rect, Theme};
 use loader::{Got, Loader, Shot, Want};
 use state::{
+    Find,
     Choice, Drag, Edit, Expected, Hit, Knob, Last, MAX_LENS, Mark, MenuKind, Phase, Setup, State, Status, Task, parse_number, quality_at,
 };
 use std::cell::RefCell;
@@ -46,8 +46,6 @@ const CARET_TIMER: usize = 1;
 const GUESS_TIMER: usize = 2;
 /// Shows the name of a button after the mouse rests on it.
 const TIP_TIMER: usize = 3;
-/// Reads how busy the PC is.
-const USAGE_TIMER: usize = 4;
 /// Sent by the worker thread. `lparam` owns a boxed `Event`.
 const WM_FILE_DONE: u32 = WM_APP + 1;
 /// Sent by the worker thread. `wparam` is the progress in 1/1000.
@@ -247,10 +245,6 @@ pub fn run(mode: Mode) -> Result<()> {
             before: 0,
         };
         ui.apply();
-        ui.refresh_disk();
-        ui.state.usage.refresh();
-        // The first number for the processor needs two readings, so the second one comes soon.
-        SetTimer(Some(main), USAGE_TIMER, 500, None);
         UI.with(|u| *u.borrow_mut() = Some(ui));
         place_in_center(main, size);
         let _ = ShowWindow(main, SW_SHOW);
@@ -281,6 +275,27 @@ pub fn run(mode: Mode) -> Result<()> {
         let _ = TerminateProcess(GetCurrentProcess(), 0);
     }
     Ok(())
+}
+
+/// Waits for the window of a program that this one started, and gives it the focus. Windows allows that
+/// only to the program that has the focus now, so it happens before this window closes.
+fn bring_to_front(child: &std::process::Child) {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::System::Threading::WaitForInputIdle;
+    unsafe {
+        // The first start can take some seconds, because the antivirus reads the new file.
+        WaitForInputIdle(HANDLE(child.as_raw_handle()), 10_000);
+        let mut window = None;
+        while let Ok(next) = FindWindowExW(None, window, w!("Morphite"), None) {
+            let mut process = 0;
+            GetWindowThreadProcessId(next, Some(&mut process));
+            if process == child.id() {
+                let _ = SetForegroundWindow(next);
+                return;
+            }
+            window = Some(next);
+        }
+    }
 }
 
 fn scale(hwnd: HWND) -> f32 {
@@ -410,21 +425,6 @@ impl Ui {
             self.state.backdrop = loaded;
             redraw(self.main);
         }
-    }
-
-    fn refresh_disk(&mut self) {
-        let home = std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_default();
-        let folder = HSTRING::from(self.state.out_folder().unwrap_or(&home));
-        let (mut free, mut total) = (0, 0);
-        unsafe {
-            let _ = windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(
-                &folder,
-                Some(&mut free),
-                Some(&mut total),
-                None,
-            );
-        }
-        self.state.disk = (free, total);
     }
 
     fn paint_main(&mut self) {
@@ -723,7 +723,6 @@ impl Ui {
         }
         self.hide_menu();
         let any = self.state.add_files(files);
-        self.refresh_disk();
         self.guess_soon();
         // The obvious next step is to pick the target, so open that menu.
         if any && self.state.target.is_none() && self.state.settings.on(Flag::AskTarget) {
@@ -766,7 +765,6 @@ impl Ui {
             _ => {}
         }
         self.save_settings();
-        self.refresh_disk();
         None
     }
 
@@ -781,7 +779,6 @@ impl Ui {
     fn select_folder(&mut self, i: usize) {
         self.state.settings.out_dir = i.checked_sub(1).and_then(|i| self.state.settings.folders.get(i).cloned());
         self.save_settings();
-        self.refresh_disk();
     }
 
     fn hold(&mut self, hit: Hit, lparam: LPARAM) -> bool {
@@ -978,11 +975,34 @@ impl Ui {
         if page == view::PROGRAMS && self.state.page != Some(page) {
             engine::refresh_engines();
         }
+        if self.state.page.is_none() {
+            self.state.find = Find { skip: self.state.find.skip, ..Default::default() };
+        }
         if self.state.page != Some(page) {
             self.state.page = Some(page);
             self.state.page_scroll = 0.0;
         }
+        self.state.find.mark = None;
         self.redraw();
+    }
+
+    /// Changes the search text of the settings.
+    fn find(&mut self, text: String) {
+        self.state.find = Find { text, on: true, ..Default::default() };
+        self.state.caret = true;
+        unsafe {
+            SetTimer(Some(self.main), CARET_TIMER, GetCaretBlinkTime().clamp(200, 2000), None);
+        }
+        redraw(self.main);
+    }
+
+    /// Opens the page of a search result and scrolls to its row.
+    fn open_found(&mut self, i: usize) {
+        let Some(found) = view::find_rows(&self.state).into_iter().nth(i) else { return };
+        self.open_page(found.page);
+        self.state.page_scroll = (found.y - 60.0).max(0.0);
+        self.state.find.selected = i;
+        self.state.find.mark = Some((found.group, found.title));
     }
 
     fn zoom(&mut self, step: i32) {
@@ -1256,6 +1276,9 @@ impl Ui {
             Hit::Record(action) => self.state.recording = Some(action).filter(|a| self.state.recording != Some(*a)),
             Hit::LookZoom(step) => self.zoom_look(step),
             Hit::Forget(i) => self.state.forget(i),
+            Hit::Find => self.find(self.state.find.text.clone()),
+            Hit::FindClear => self.find(String::new()),
+            Hit::Found(i) => self.open_found(i),
             Hit::New => self.new_conversion(),
             Hit::Large(on) => self.show_large(on),
             Hit::Step(step) => self.step_file(step),
@@ -1274,7 +1297,6 @@ impl Ui {
             }
             Hit::RemoveFile(i) => {
                 self.state.remove_file(i);
-                self.refresh_disk();
                 self.guess_soon();
             }
             Hit::AddFiles if self.state.running.is_none() => return Some(Later::PickFiles(None)),
@@ -1346,7 +1368,6 @@ impl Ui {
             Hit::SaveBeside => {
                 self.state.settings.out_dir = None;
                 self.save_settings();
-                self.refresh_disk();
             }
             Hit::SaveFolder | Hit::AddFolder => return Some(Later::PickFolder),
             // The mouse handler picks and moves folders.
@@ -1405,7 +1426,6 @@ impl Ui {
                     save_recent(&[]);
                 }
                 self.save_settings();
-                self.refresh_disk();
             }
         }
         self.redraw();
@@ -1423,7 +1443,6 @@ impl Ui {
             self.state.set_files(vec![]);
             self.state.target = None;
             self.state.options = Options::default();
-            self.refresh_disk();
             self.guess_soon();
         }
     }
@@ -1440,6 +1459,7 @@ impl Ui {
             return None;
         }
         let pressed = combo(key);
+        self.state.find.skip = self.state.recording.is_some() || self.state.page.is_none();
         if let Some(action) = self.state.recording {
             self.record(action, pressed);
             return None;
@@ -1479,16 +1499,30 @@ impl Ui {
             return None;
         }
         match key {
+            VK_ESCAPE if self.state.page.is_some() && !self.state.find.text.is_empty() => self.find(String::new()),
             VK_ESCAPE if self.state.page.is_some() => {
                 self.state.page = None;
                 self.redraw();
             }
             VK_ESCAPE if self.state.large => self.show_large(false),
+            VK_UP | VK_DOWN if self.state.page.is_some() && !self.state.find.text.is_empty() => {
+                let last = view::find_rows(&self.state).len().saturating_sub(1);
+                let find = &mut self.state.find;
+                find.selected = if key == VK_UP { find.selected.saturating_sub(1) } else { (find.selected + 1).min(last) };
+                let top = find.selected as f32 * view::FOUND;
+                find.scroll = find.scroll.clamp((top + view::FOUND - find.height).max(0.0), top);
+                self.redraw();
+            }
+            VK_RETURN if self.state.page.is_some() && !self.state.find.text.is_empty() => {
+                self.open_found(self.state.find.selected);
+            }
             VK_UP | VK_DOWN if self.state.page.is_some() => {
                 let count = view::PAGES.len();
                 let step = if key == VK_UP { count - 1 } else { 1 };
                 self.open_page((self.state.page.unwrap_or(0) + step) % count);
             }
+            // Keys without Ctrl or Alt type into the search field of the settings.
+            _ if self.state.page.is_some() && bare && !(0x70..=0x87).contains(&key.0) => {}
             _ if found.is_some() => return self.act(found?),
             VK_OEM_PLUS | VK_ADD if self.state.large => self.zoom_look(1),
             VK_OEM_MINUS | VK_SUBTRACT if self.state.large => self.zoom_look(-1),
@@ -1568,7 +1602,21 @@ impl Ui {
             self.state.caret = true;
             return redraw(self.main);
         }
-        if self.state.menu.is_none() || (c.is_control() && c != '\u{8}') {
+        if c.is_control() && c != '\u{8}' {
+            return;
+        }
+        if self.state.menu.is_none() {
+            let find = &self.state.find;
+            // A space alone finds nothing.
+            if self.state.page.is_some() && !find.skip && !(find.text.is_empty() && c.is_whitespace()) {
+                let mut text = find.text.clone();
+                if c == '\u{8}' {
+                    text.pop();
+                } else if text.chars().count() < 24 {
+                    text.push(c);
+                }
+                self.find(text);
+            }
             return;
         }
         self.state.edit_menu(|m| {
@@ -1677,7 +1725,6 @@ impl Ui {
             // The start stopped the estimate.
             self.guess_soon();
         }
-        self.refresh_disk();
         self.redraw();
         unsafe {
             if GetForegroundWindow() != self.main {
@@ -1725,7 +1772,6 @@ fn finish(hwnd: HWND, later: Option<Option<Later>>) {
                 with(|ui| {
                     folders.into_iter().for_each(|f| ui.state.settings.add_folder(f));
                     ui.save_settings();
-                    ui.refresh_disk();
                 });
             }
         }
@@ -1749,7 +1795,8 @@ fn finish(hwnd: HWND, later: Option<Option<Later>>) {
             if !argument.is_empty() {
                 next.arg(argument);
             }
-            if next.spawn().is_ok() {
+            if let Ok(child) = next.spawn() {
+                bring_to_front(&child);
                 finish(hwnd, Some(Some(Later::Close)));
             }
         }
@@ -2034,6 +2081,9 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                     let (x, y) = (p.x as f32 / scale(hwnd), p.y as f32 / scale(hwnd));
                     if ui.state.menu.is_some() {
                         ui.state.edit_menu(|m| m.scroll -= delta * view::ROW * 2.0);
+                    } else if ui.state.page.is_some() && matches!(ui.hover[0], Hit::Found(_)) {
+                        // The next paint keeps it inside the list.
+                        ui.state.find.scroll -= delta * view::FOUND * 2.0;
                     } else if ui.state.page.is_some() {
                         ui.state.page_scroll = (ui.state.page_scroll - delta * 90.0).clamp(0.0, ui.state.page_room);
                     } else if ui.state.large {
@@ -2088,6 +2138,8 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                         redraw(hwnd);
                     } else if ui.state.menu.is_some() {
                         redraw(ui.popup);
+                    } else if ui.state.page.is_some() && ui.state.find.on {
+                        redraw(hwnd);
                     } else {
                         let _ = KillTimer(Some(hwnd), CARET_TIMER);
                     }
@@ -2099,16 +2151,6 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                     ui.hide_tip();
                     ui.state.tip = true;
                     ui.redraw();
-                });
-                return LRESULT(0);
-            }
-            WM_TIMER if wparam.0 == USAGE_TIMER => {
-                SetTimer(Some(hwnd), USAGE_TIMER, 2000, None);
-                with(|ui| {
-                    let s = &mut ui.state;
-                    if s.usage.refresh() && s.details_shown && s.usage_seen && !IsIconic(hwnd).as_bool() {
-                        redraw(hwnd);
-                    }
                 });
                 return LRESULT(0);
             }
