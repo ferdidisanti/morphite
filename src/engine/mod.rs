@@ -6,7 +6,6 @@ mod image;
 mod media;
 mod office;
 pub mod options;
-mod pages;
 pub mod parts;
 mod pdf;
 pub mod preview;
@@ -15,7 +14,7 @@ pub mod setup;
 mod web;
 
 use crate::formats::{self, Engines, Family, Fmt};
-use options::{Options, Tool};
+use options::Options;
 use crate::settings::{Num, Settings};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -29,7 +28,6 @@ pub const CANCELLED: &str = "Cancelled";
 #[derive(Clone)]
 pub struct Plan {
     pub to: Fmt,
-    pub tool: Option<Tool>,
     pub options: Options,
     pub settings: Settings,
 }
@@ -166,35 +164,24 @@ fn place(from: &Path, dir: &Path) -> Res<PathBuf> {
     Err("Too many files with the same name".into())
 }
 
-/// Converts one file, or puts several files into one if the tool does that.
-fn convert(files: &[PathBuf], plan: &Plan, cancel: &AtomicBool, progress: &(dyn Fn(f32) + Sync)) -> Res<Outcome> {
-    let Plan { to, tool, options, settings } = plan;
-    let (to, tool) = (*to, *tool);
-    let files = files.iter().map(std::path::absolute).collect::<Result<Vec<_>, _>>().map_err(err("Bad path"))?;
-    if !files.iter().all(|f| f.is_file()) {
+/// Converts one file.
+fn convert(file: &Path, plan: &Plan, cancel: &AtomicBool, progress: &(dyn Fn(f32) + Sync)) -> Res<Outcome> {
+    let Plan { to, options, settings } = plan;
+    let to = *to;
+    let src = &std::path::absolute(file).map_err(err("Bad path"))?;
+    if !src.is_file() {
         return Err("File not found".into());
     }
-    let src = files.first().ok_or("No files")?;
-    let (mut stem, from) = formats::split_name(src);
+    let (stem, from) = formats::split_name(src);
     let from = from.ok_or("Unknown file type")?;
-    match tool {
-        Some(Tool::Merge) => stem += "-merged",
-        Some(Tool::Join) => stem += "-joined",
-        _ => {}
-    }
-    if !options::possible(tool, from, to, &engines_for(settings)) {
+    if !formats::can_convert(from, to, &engines_for(settings)) {
         return Err(format!("{} cannot become {}", from.name, to.name));
     }
     let out_dir = settings.out_dir.clone().unwrap_or_else(|| src.parent().unwrap_or(Path::new(".")).to_path_buf());
     let work = make_work_dir(&out_dir)?;
     let job = Job { src, from, to, stem, work: work.0.clone(), settings, options, cancel, progress };
     job.check()?;
-    let note = match tool {
-        Some(Tool::Merge) => pages::merge(&job, &files)?,
-        Some(Tool::Split) => pages::split(&job)?,
-        Some(Tool::Join) => media::join(&job, &files)?,
-        _ => dispatch(&job)?,
-    };
+    let note = dispatch(&job)?;
     job.check()?;
 
     let mut made: Vec<PathBuf> = std::fs::read_dir(job.work.join("out"))
@@ -298,9 +285,7 @@ pub fn run_batch(
     cancel: &AtomicBool,
     on_event: &(dyn Fn(Event) + Sync),
 ) {
-    // A tool that joins files has one result.
-    let whole = plan.tool.is_some_and(Tool::joins);
-    let count = if whole { 1 } else { files.len() };
+    let count = files.len();
     let parallel = files.iter().all(|f| {
         formats::detect(f).is_some_and(|f| f.family == Family::Image || f.family == Family::Table)
     }) && plan.to.id != "avif";
@@ -317,7 +302,6 @@ pub fn run_batch(
                     if i >= count {
                         break;
                     }
-                    let task = if whole { files } else { &files[i..=i] };
                     let report = |p: f32| {
                         let total = {
                             let mut s = shares.lock().unwrap();
@@ -328,7 +312,7 @@ pub fn run_batch(
                     };
                     // A bug in a decoder must not take the window down.
                     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        convert(task, plan, cancel, &report)
+                        convert(&files[i], plan, cancel, &report)
                     }))
                     .unwrap_or_else(|_| Err("The file is damaged or not supported".into()));
                     report(1.0);

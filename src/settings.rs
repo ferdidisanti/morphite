@@ -1,5 +1,6 @@
 //! User settings, stored as `key=value` lines in `%APPDATA%\Morphite\settings.txt`.
 
+use crate::keys::Keys;
 use std::path::{Path, PathBuf};
 
 /// Settings that are on or off. The order matches `FLAGS`.
@@ -23,9 +24,11 @@ pub enum Flag {
     BlurMenus,
     /// Shows the note about missing programs.
     ProgramsNote,
+    /// Opens the format menu when files arrive.
+    AskTarget,
 }
 
-const FLAGS: [(&str, bool); 12] = [
+const FLAGS: [(&str, bool); 13] = [
     ("quiet", false),
     ("strip_metadata", false),
     ("lossless_only", false),
@@ -38,6 +41,7 @@ const FLAGS: [(&str, bool); 12] = [
     ("borders", true),
     ("blur_menus", true),
     ("programs_note", true),
+    ("ask_target", true),
 ];
 
 /// Settings that hold a number. Choices store the index of the option. The order matches `NUMS`.
@@ -67,10 +71,23 @@ pub struct Range {
     pub max: i32,
     default: i32,
     pub unit: &'static str,
+    /// The slider moves in steps of this size. The user can type the numbers between them.
+    pub step: i32,
+}
+
+impl Range {
+    /// The number of steps of the slider.
+    pub fn steps(&self) -> i32 {
+        ((self.max - self.min) / self.step).max(1)
+    }
 }
 
 const fn range(key: &'static str, min: i32, max: i32, default: i32, unit: &'static str) -> Range {
-    Range { key, min, max, default, unit }
+    Range { key, min, max, default, unit, step: 1 }
+}
+
+const fn stepped(step: i32, range: Range) -> Range {
+    Range { step, ..range }
 }
 
 const NUMS: [Range; 14] = [
@@ -84,14 +101,11 @@ const NUMS: [Range; 14] = [
     range("pattern_strength", 5, 100, 35, "%"),
     range("panel_opacity", 0, 100, 85, "%"),
     range("radius", 0, 20, 12, " px"),
-    range("text_size", 85, 125, 100, "%"),
+    stepped(5, range("text_size", 85, 125, 100, "%")),
     range("weight", 0, 2, 1, ""),
-    range("zoom", 80, 150, 100, "%"),
+    stepped(5, range("zoom", 100, 200, 100, "%")),
     range("office", 0, 1, 0, ""),
 ];
-
-/// The zoom levels that the buttons and the keyboard step through.
-pub const ZOOMS: [i32; 6] = [80, 90, 100, 110, 125, 150];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Paint {
@@ -119,6 +133,7 @@ pub struct Settings {
     /// Empty for the Windows font.
     pub font: String,
     pub favorites: Vec<String>,
+    pub keys: Keys,
 }
 
 impl Default for Settings {
@@ -132,6 +147,7 @@ impl Default for Settings {
             image: None,
             font: String::new(),
             favorites: ["png", "jpg", "pdf", "mp4", "mp3", "docx"].map(String::from).to_vec(),
+            keys: Keys::default(),
         }
     }
 }
@@ -202,7 +218,7 @@ impl Settings {
                 "image" => s.image = path(value),
                 "font" => s.font = value.into(),
                 "favorites" => s.favorites = value.split(',').filter(|v| !v.is_empty()).map(String::from).collect(),
-                _ => {}
+                _ => s.keys.parse_line(key, value),
             }
             if let Some(i) = FLAGS.iter().position(|f| f.0 == key) {
                 s.flags[i] = value == "1";
@@ -266,7 +282,7 @@ impl Settings {
         for (p, v) in PAINTS.iter().zip(self.paints) {
             text += &if v == AUTO { format!("{}=auto\n", p.0) } else { format!("{}={v:06X}\n", p.0) };
         }
-        text
+        text + &self.keys.format()
     }
 
     pub fn save(&self) {
@@ -319,6 +335,7 @@ pub fn save_recent(list: &[Recent]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::keys::{Action, Combo};
 
     #[test]
     fn round_trips() {
@@ -326,6 +343,7 @@ mod tests {
         s.set_flag(Flag::Quiet, true);
         s.set_num(Num::Zoom, 125);
         s.set_paint(Paint::Text, 0x00FF10);
+        s.keys.set(Action::Convert, Combo::new(true, false, false, 0x47)).unwrap();
         assert_eq!(Settings::parse(&s.format()), s);
         assert_eq!(Settings::parse(&Settings::default().format()), Settings::default());
     }
@@ -350,7 +368,7 @@ mod tests {
     #[test]
     fn bad_values_fall_back() {
         let s = Settings::parse("zoom=9000\ntint=x\nbackground_color=zzz\ntext_color=auto\nquiet=1");
-        assert_eq!(s.num(Num::Zoom), 150);
+        assert_eq!(s.num(Num::Zoom), 200);
         assert_eq!(s.num(Num::Tint), 45);
         assert_eq!(s.paint(Paint::Background), 0x0B0A10);
         assert_eq!(s.paint(Paint::Text), AUTO);

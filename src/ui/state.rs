@@ -3,11 +3,12 @@
 use super::gfx::{Backdrop, Rect};
 use super::loader::{Shot, Want};
 use super::view::{ROW, list_area};
-use crate::engine::options::{self, Control, Options, Tool};
+use crate::engine::options::{self, Control, Options};
 use crate::engine::parts::Part;
-use crate::engine::preview::Facts;
+use crate::engine::preview::{Facts, Pixels};
 use crate::engine::{engines, engines_for, find_engines};
-use crate::formats::{Cat, FORMATS, Family, Fmt, Quality, by_name, can_convert, detect, quality};
+use crate::formats::{Cat, FORMATS, Family, Fmt, Quality, can_convert, detect, quality};
+use crate::keys::Action;
 use crate::settings::{Flag, MAX_RECENT, Num, Paint, Recent, Settings, load_recent, save_recent};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -25,8 +26,9 @@ pub enum Hit {
     /// Opens a page of the settings.
     Settings(usize),
     New,
-    Quick(usize),
     Recent(usize),
+    /// Takes a file off the recent list.
+    Forget(usize),
     OpenFolder,
     Source,
     Target,
@@ -47,10 +49,14 @@ pub enum Hit {
     Toggle(Flag),
     Set(Num, i32),
     Slide(Knob),
-    Tool(Tool),
-    Option(Control, u32),
-    /// Shows the file before or after the conversion.
-    After(bool),
+    /// Lets the user type the number of a slider. The last value is true for the end of a part.
+    Edit(Knob, bool),
+    /// Waits for the new keys of a shortcut.
+    Record(Action),
+    /// The picture in the large preview.
+    Look,
+    /// Changes the zoom of the large preview. 0 shows the whole picture.
+    LookZoom(i32),
     /// Opens or closes the large preview.
     Large(bool),
     /// Goes to the next or the previous file.
@@ -84,11 +90,98 @@ pub enum Hit {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Knob {
     Num(Num),
-    Quality,
-    /// The two ends of a part.
-    Range,
+    Option(Control),
     /// The page or the second in the preview.
     Place,
+    /// The zoom of the large preview.
+    Zoom,
+    /// The line between before and after.
+    Split,
+    /// The place of the enlarged picture.
+    Pan,
+}
+
+/// A number that the user types next to a slider.
+pub struct Edit {
+    pub knob: Knob,
+    /// The end of a part, not its start.
+    pub end: bool,
+    pub text: String,
+    /// The old number is still there. The first key replaces it.
+    pub fresh: bool,
+}
+
+/// Which part of the picture the large preview shows.
+pub struct Lens {
+    /// 1 shows the whole picture.
+    pub zoom: f32,
+    /// The point of the picture in the middle of the view, from 0 to 1.
+    pub center: (f32, f32),
+    /// Where the line between before and after is, from 0 to 1.
+    pub split: f32,
+    /// The space for the picture, and the picture itself, from the last paint.
+    pub view: Rect,
+    pub place: Rect,
+    /// The visible part of the picture. The line moves inside it.
+    pub shown: Rect,
+}
+
+pub const MAX_LENS: f32 = 16.0;
+
+impl Default for Lens {
+    fn default() -> Self {
+        Lens { zoom: 1.0, center: (0.5, 0.5), split: 0.5, view: Rect::default(), place: Rect::default(), shown: Rect::default() }
+    }
+}
+
+impl Lens {
+    /// Puts a picture with this shape into the view. It never leaves an empty edge while it is larger than the view.
+    pub fn arrange(&mut self, view: Rect, ratio: f32) {
+        let w = view.w.min(view.h * ratio) * self.zoom;
+        let h = w / ratio;
+        let fit = |start: f32, room: f32, size: f32, center: f32| {
+            if size <= room { start + (room - size) / 2.0 } else { (start + room / 2.0 - center * size).clamp(start + room - size, start) }
+        };
+        let place = Rect { x: fit(view.x, view.w, w, self.center.0), y: fit(view.y, view.h, h, self.center.1), w, h };
+        self.center = ((view.x + view.w / 2.0 - place.x) / w, (view.y + view.h / 2.0 - place.y) / h);
+        let (x, y) = (place.x.max(view.x), place.y.max(view.y));
+        let (right, bottom) = ((place.x + w).min(view.x + view.w), (place.y + h).min(view.y + view.h));
+        self.shown = Rect { x, y, w: right - x, h: bottom - y };
+        (self.view, self.place) = (view, place);
+    }
+
+    /// Zooms so that the picture under `at` stays there.
+    pub fn zoom_to(&mut self, zoom: f32, at: Option<(f32, f32)>) {
+        let zoom = zoom.clamp(1.0, MAX_LENS);
+        let (v, p) = (self.view, self.place);
+        let middle = (v.x + v.w / 2.0, v.y + v.h / 2.0);
+        let (x, y) = at.unwrap_or(middle);
+        if p.w > 0.0 && p.h > 0.0 {
+            let k = zoom / self.zoom;
+            let (u, w) = ((x - p.x) / p.w, (y - p.y) / p.h);
+            self.center = (u + (middle.0 - x) / (p.w * k), w + (middle.1 - y) / (p.h * k));
+        }
+        self.zoom = zoom;
+        self.arrange(v, p.w / p.h.max(1.0));
+    }
+}
+
+/// Pulls a slider handle to the nearest stop. The value changes halfway between two stops.
+pub fn detent(part: f32, steps: i32) -> f32 {
+    let x = part.clamp(0.0, 1.0) * steps as f32;
+    let stop = x.round();
+    let off = (x - stop) * 2.0;
+    (stop + off * off * off / 2.0) / steps as f32
+}
+
+/// Reads a typed number, or a time such as 1:02.5.
+pub fn parse_number(text: &str) -> Option<f64> {
+    let text = text.replace(',', ".");
+    let mut sum = 0.0;
+    for part in text.split(':') {
+        sum = sum * 60.0 + if part.is_empty() { 0.0 } else { part.parse::<f64>().ok()? };
+    }
+    (text.chars().any(|c| c.is_ascii_digit())).then_some(sum)
 }
 
 /// The size of the result, before the conversion.
@@ -101,6 +194,9 @@ pub enum Expected {
 
 /// A picture in the right panel with its file and its place. `None` means that it cannot be read.
 pub type Loaded = (PathBuf, f64, Option<Shot>);
+
+/// The same picture with all its pixels, for the zoom.
+pub type Full = (PathBuf, f64, Option<Pixels>);
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum MenuKind {
@@ -128,7 +224,7 @@ impl Task {
     }
 }
 
-/// A folder or a file that the mouse holds. `moved` is false until the mouse leaves the place of the click.
+/// A folder that the mouse holds. `moved` is false until the mouse leaves the place of the click.
 pub struct Drag {
     pub index: usize,
     pub from: (f32, f32),
@@ -209,8 +305,6 @@ pub struct State {
     pub folder_menu: usize,
     pub folder_anchor: Rect,
     pub folder_drag: Option<Drag>,
-    pub tile_drag: Option<Drag>,
-    pub tool: Option<Tool>,
     pub options: Options,
     /// The file that the right panel shows, as a position in `files`.
     pub selected: usize,
@@ -224,7 +318,6 @@ pub struct State {
     /// How far the files can scroll, from the last paint.
     pub files_room: f32,
     pub panel_area: Rect,
-    pub panel_h: f32,
     pub panel_scroll: f32,
     pub panel_room: f32,
     /// The panel has another height now and needs a new paint.
@@ -233,8 +326,27 @@ pub struct State {
     pub chosen_place: Option<f64>,
     pub before: Option<Loaded>,
     pub after: Option<Loaded>,
-    pub show_after: bool,
+    /// Before and after, only while the user looks closely.
+    pub full: [Option<Full>; 2],
+    /// The large preview needs more pixels than it has.
+    pub need_full: bool,
+    pub lens: Lens,
     pub large: bool,
+    /// The slider that the mouse holds, and the place of the mouse on it from 0 to 1.
+    pub held: Option<(Knob, f32)>,
+    /// True while the mouse holds the second handle of a part.
+    pub held_end: bool,
+    /// The zoom level that takes effect when the mouse lets its slider go.
+    pub next_zoom: Option<i32>,
+    pub edit: Option<Edit>,
+    pub recording: Option<Action>,
+    /// What happened to the last changed shortcut.
+    pub key_note: Option<(Action, String)>,
+    pub side_scroll: f32,
+    pub side_room: f32,
+    /// The sidebar and the details panel as they are on screen. A narrow window has no room for both.
+    pub side_w: f32,
+    pub details_shown: bool,
     pub expected: Expected,
     /// The first new file of each file in `files`.
     pub made: Vec<Option<PathBuf>>,
@@ -431,8 +543,6 @@ impl State {
             folder_menu: 0,
             folder_anchor: Rect::default(),
             folder_drag: None,
-            tile_drag: None,
-            tool: None,
             options: Options::default(),
             selected: 0,
             show_selected: false,
@@ -441,15 +551,26 @@ impl State {
             wants: vec![],
             files_room: 0.0,
             panel_area: Rect::default(),
-            panel_h: 160.0,
             panel_scroll: 0.0,
             panel_room: 0.0,
             panel_changed: false,
             chosen_place: None,
             before: None,
             after: None,
-            show_after: false,
+            full: [None, None],
+            need_full: false,
+            lens: Lens::default(),
             large: false,
+            held: None,
+            held_end: false,
+            next_zoom: None,
+            edit: None,
+            recording: None,
+            key_note: None,
+            side_scroll: 0.0,
+            side_room: 0.0,
+            side_w: 0.0,
+            details_shown: false,
             expected: Expected::Unknown,
             made: vec![],
             setup: None,
@@ -524,8 +645,7 @@ impl State {
     }
 
     pub fn can_start(&self) -> bool {
-        let enough = if self.tool.is_some_and(Tool::joins) { 2 } else { 1 };
-        self.running.is_none() && self.files.len() >= enough && self.target.is_some()
+        self.running.is_none() && !self.files.is_empty() && self.target.is_some()
     }
 
     /// Replaces the files. Returns false if no file can be converted.
@@ -534,7 +654,7 @@ impl State {
         let e = &engines_for(&self.settings);
         self.files = files
             .into_iter()
-            .filter(|f| detect(f).is_some_and(|src| self.usable(src, e)))
+            .filter(|f| detect(f).is_some_and(|src| FORMATS.iter().any(|dst| can_convert(src, dst, e))))
             .collect();
         self.sizes = self.files.iter().map(|f| std::fs::metadata(f).map_or(0, |m| m.len())).collect();
         self.marks = vec![Mark::Waiting; self.files.len()];
@@ -581,46 +701,15 @@ impl State {
         }
     }
 
-    /// True if the current tool, or any conversion, can use this format.
-    fn usable(&self, src: Fmt, e: &crate::formats::Engines) -> bool {
-        FORMATS.iter().any(|dst| options::possible(self.tool, src, dst, e))
-    }
-
     pub fn select(&mut self, i: usize) {
         self.selected = i;
         self.chosen_place = None;
         self.before = None;
         self.after = None;
+        self.full = [None, None];
+        self.lens.zoom = 1.0;
         if self.files.is_empty() {
             self.large = false;
-        }
-    }
-
-    /// Moves a file to another place in the order.
-    pub fn move_file(&mut self, from: usize, to: usize) {
-        if from.max(to) < self.files.len() {
-            let file = self.files.remove(from);
-            self.files.insert(to, file);
-            let size = self.sizes.remove(from);
-            self.sizes.insert(to, size);
-            let mark = self.marks.remove(from);
-            self.marks.insert(to, mark);
-            let made = self.made.remove(from);
-            self.made.insert(to, made);
-            self.selected = to;
-        }
-    }
-
-    /// Starts a tool, or ends it with `None`. Files that the tool cannot use leave the list.
-    pub fn set_tool(&mut self, tool: Option<Tool>) {
-        self.tool = tool;
-        self.options = Options::default();
-        self.target = tool.and_then(|t| by_name(t.first_target()));
-        let e = engines_for(&self.settings);
-        let files = std::mem::take(&mut self.files);
-        self.set_files(files.into_iter().filter(|f| detect(f).is_some_and(|f| self.usable(f, &e))).collect());
-        if tool.is_some_and(Tool::needs_ffmpeg) && !e.ffmpeg {
-            self.status = Status::Failed("This tool needs FFmpeg. You can add it in Settings, Programs".into());
         }
     }
 
@@ -628,7 +717,7 @@ impl State {
     pub fn controls(&self) -> Vec<Control> {
         let Some(to) = self.target.filter(|_| !self.files.is_empty()) else { return vec![] };
         let from = self.files.first().and_then(|f| detect(f));
-        let mut list = options::controls(from, to, self.tool, &self.options, &engines_for(&self.settings));
+        let mut list = options::controls(from, to, &engines_for(&self.settings));
         // A part has a meaning for one file only.
         if self.files.len() > 1 {
             list.retain(|c| *c != Control::Range);
@@ -665,9 +754,15 @@ impl State {
     pub fn place_after(&self) -> f64 {
         let made = self.made.get(self.selected).and_then(|m| detect(m.as_ref()?));
         match made.map(|f| f.family) {
-            Some(Family::Pdf | Family::Video) if self.tool.is_none() => {
-                let start = self.active_options().range.map_or(0.0, |r| r.0);
-                if self.in_pages() { self.place() } else { (self.place() - start).max(0.0) }
+            Some(Family::Pdf | Family::Video) => {
+                if self.in_pages() {
+                    return self.place();
+                }
+                let o = self.active_options();
+                let (start, end) = o.range.unwrap_or((0.0, f64::MAX));
+                // The last frame starts a little before the end.
+                let frame = 1.0 / f64::from(if o.fps > 0 { o.fps } else { 10 });
+                (self.place().min(end - frame - 0.05) - start).max(0.0)
             }
             _ => 0.0,
         }
@@ -678,26 +773,16 @@ impl State {
         let image = |f: Option<Fmt>| f.is_some_and(|f| f.family == Family::Image);
         let from = self.files.get(self.selected).and_then(|f| detect(f));
         let done = self.made.get(self.selected).and_then(|m| detect(m.as_ref()?));
-        let waits = self.last.is_none() && image(from) && image(self.target) && from != self.target && self.tool.is_none();
-        waits && self.expected != Expected::Unknown || done.is_some_and(super::gallery::has_picture)
-    }
-
-    pub fn showing_after(&self) -> bool {
-        self.show_after && self.can_compare()
+        let waits = self.last.is_none() && image(from) && image(self.target) && from != self.target;
+        waits && self.expected != Expected::Unknown || done.is_some_and(|f| f.cat != Cat::Audio && super::gallery::has_picture(f))
     }
 
     /// The effect on quality, with the options of the user.
     pub fn verdict(&self) -> Option<(Quality, String)> {
         let to = self.target?;
         let o = self.active_options();
-        let (mut level, mut how) = match self.tool {
-            Some(Tool::Merge | Tool::Split) => (Quality::Lossless, "Pages are copied".into()),
-            Some(Tool::Join) => (Quality::Copied, "Encodes only if videos differ".into()),
-            _ => {
-                let (level, how) = quality(self.source(), to);
-                (level, how.to_string())
-            }
-        };
+        let (mut level, how) = quality(self.source(), to);
+        let mut how = how.to_string();
         let mut parts = vec![];
         if o.quality < 100 {
             parts.push(format!("Quality {}", o.quality));
@@ -735,10 +820,6 @@ impl State {
         }
     }
 
-    pub fn favorites(&self) -> Vec<Fmt> {
-        self.settings.favorites.iter().filter_map(|id| FORMATS.iter().find(|f| f.id == id)).collect()
-    }
-
     /// Adds finished files to the top of the recent list.
     pub fn remember(&mut self, source: &Path, made: &[PathBuf]) {
         let from = detect(source).map_or("", |f| f.name);
@@ -747,8 +828,20 @@ impl State {
             self.recent.insert(0, Recent { time: now(), from: from.into(), path: path.clone() });
         }
         self.recent.truncate(MAX_RECENT);
+        self.save_recent();
+    }
+
+    fn save_recent(&self) {
         if self.settings.on(Flag::Remember) {
             save_recent(&self.recent);
+        }
+    }
+
+    /// Takes one file off the recent list. The file stays on the disk.
+    pub fn forget(&mut self, i: usize) {
+        if i < self.recent.len() {
+            self.recent.remove(i);
+            self.save_recent();
         }
     }
 
@@ -757,18 +850,15 @@ impl State {
         let first = Settings::default();
         let (flags, nums, paints): (&[Flag], &[Num], &[Paint]) = match page {
             0 => (
-                &[Flag::Sidebar, Flag::Panel, Flag::AutoStart, Flag::OpenWhenDone, Flag::Sound, Flag::Remember],
+                &[Flag::Sidebar, Flag::Panel, Flag::AskTarget, Flag::AutoStart, Flag::OpenWhenDone, Flag::Sound, Flag::Remember],
                 &[],
                 &[],
             ),
             1 => (
                 &[Flag::Borders, Flag::BlurMenus],
-                &[Num::PanelOpacity, Num::Radius],
-                &[Paint::Background, Paint::Accent, Paint::Text],
-            ),
-            2 => (
-                &[],
                 &[
+                    Num::PanelOpacity,
+                    Num::Radius,
                     Num::Background,
                     Num::ImageFit,
                     Num::ImageBlur,
@@ -777,20 +867,29 @@ impl State {
                     Num::Tint,
                     Num::Pattern,
                     Num::PatternStrength,
+                    Num::TextSize,
+                    Num::Weight,
+                    Num::Zoom,
                 ],
-                &[Paint::Background],
+                &[Paint::Background, Paint::Accent, Paint::Text],
             ),
-            3 => (&[], &[Num::TextSize, Num::Weight, Num::Zoom], &[]),
-            5 => (&[Flag::ProgramsNote], &[], &[]),
-            _ => (&[Flag::Strip, Flag::Lossless, Flag::Quiet], &[Num::Office], &[]),
+            2 => (&[Flag::Strip, Flag::Lossless, Flag::Quiet], &[Num::Office], &[]),
+            3 => (&[Flag::ProgramsNote], &[], &[]),
+            _ => (&[], &[], &[]),
         };
         flags.iter().for_each(|f| self.settings.set_flag(*f, first.on(*f)));
         nums.iter().for_each(|n| self.settings.set_num(*n, first.num(*n)));
         paints.iter().for_each(|p| self.settings.set_paint(*p, first.paint(*p)));
         match page {
-            2 => self.settings.image = None,
-            3 => self.settings.font.clear(),
-            4 => self.settings.out_dir = None,
+            1 => {
+                self.settings.image = None;
+                self.settings.font.clear();
+            }
+            2 => self.settings.out_dir = None,
+            4 => {
+                self.settings.keys = Default::default();
+                self.key_note = None;
+            }
             _ => {}
         }
     }
@@ -805,9 +904,6 @@ impl State {
     pub fn fits(&self, dst: Fmt) -> bool {
         let sources = self.sources();
         let e = &engines_for(&self.settings);
-        if let Some(tool) = self.tool {
-            return tool.makes(dst) && sources.iter().all(|src| options::possible(self.tool, src, dst, e));
-        }
         if sources.is_empty() {
             return FORMATS.iter().any(|src| can_convert(src, dst, e));
         }
@@ -999,9 +1095,9 @@ mod tests {
     fn restore_changes_one_page_only() {
         let mut s = with(&[]);
         s.settings.set_num(Num::Zoom, 125);
-        s.settings.set_num(Num::Radius, 3);
+        s.settings.set_num(Num::Office, 1);
         s.restore(1);
-        assert_eq!((s.settings.num(Num::Zoom), s.settings.num(Num::Radius)), (125, 12));
+        assert_eq!((s.settings.num(Num::Zoom), s.settings.num(Num::Office)), (100, 1));
     }
 
     #[test]
@@ -1019,17 +1115,45 @@ mod tests {
     }
 
     #[test]
-    fn tools_keep_the_files_they_can_use() {
-        let mut s = with(&["a.pdf", "b.docx", "c.png"]);
-        s.set_tool(Some(Tool::Merge));
-        assert!(s.files.iter().any(|f| f.ends_with("a.pdf")) && !s.files.iter().any(|f| f.ends_with("b.docx")));
-        assert!(s.can_start() && s.target.is_some_and(|t| t.id == "pdf"));
-        s.move_file(0, 1);
-        assert_eq!(s.files, ["c.png", "a.pdf"].map(PathBuf::from));
-        s.remove_file(0);
-        assert!(!s.can_start());
-        s.set_tool(None);
-        assert!(s.target.is_none());
+    fn handles_rest_on_stops() {
+        assert_eq!((detent(0.0, 4), detent(0.25, 4), detent(1.0, 4)), (0.0, 0.25, 1.0));
+        assert!((detent(0.3, 4) - 0.25).abs() < 0.01);
+        // It moves forward all the time.
+        assert!((0..200).all(|i| detent(i as f32 / 200.0, 4) <= detent((i + 1) as f32 / 200.0, 4) + 1e-6));
+    }
+
+    #[test]
+    fn reads_typed_numbers() {
+        assert_eq!(parse_number("85"), Some(85.0));
+        assert_eq!(parse_number("1:02,5"), Some(62.5));
+        assert_eq!((parse_number(":"), parse_number("1.2.3"), parse_number("")), (None, None, None));
+    }
+
+    #[test]
+    fn zoom_keeps_the_point_under_the_mouse() {
+        let mut l = Lens::default();
+        l.arrange(Rect { x: 10.0, y: 20.0, w: 400.0, h: 300.0 }, 2.0);
+        assert_eq!((l.place.w, l.place.h), (400.0, 200.0));
+        let at = (300.0, 150.0);
+        let part = |l: &Lens| ((at.0 - l.place.x) / l.place.w, (at.1 - l.place.y) / l.place.h);
+        let before = part(&l);
+        l.zoom_to(4.0, Some(at));
+        let after = part(&l);
+        assert!((before.0 - after.0).abs() < 0.001 && (before.1 - after.1).abs() < 0.001, "{before:?} {after:?}");
+        assert_eq!((l.shown.w, l.shown.h), (400.0, 300.0));
+        l.zoom_to(0.1, None);
+        assert_eq!((l.zoom, l.place.w), (1.0, 400.0));
+    }
+
+    #[test]
+    fn recent_files_can_be_forgotten() {
+        let mut s = with(&[]);
+        s.remember(Path::new("a.png"), &["a.jpg".into()]);
+        s.remember(Path::new("b.png"), &["b.jpg".into()]);
+        s.forget(0);
+        s.forget(7);
+        assert_eq!(s.recent.len(), 1);
+        assert!(s.recent[0].path.ends_with("a.jpg"));
     }
 
     #[test]

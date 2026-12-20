@@ -4,10 +4,10 @@ use super::gfx::{Align::*, Canvas, Color, Font::*, Rect, rect};
 use super::state::{Choice, FOLDER_ACTIONS, Hit, Knob, Menu, MenuKind, Phase, Setup, State, Status, Task, ago, file_size};
 use super::{gallery, panel};
 use crate::engine::engines;
-use crate::engine::options::{Cut, Tool};
 use crate::engine::parts::Part;
 use crate::engine::setup::app_dir;
 use crate::formats::{Cat, Fmt, Quality, detect, quality};
+use crate::keys::{ACTIONS, Action};
 use crate::settings::{Flag, Num, Paint};
 
 /// Glyphs from the icon font that ships with Windows.
@@ -35,6 +35,7 @@ pub mod glyph {
     pub const EXPAND: char = '\u{E740}';
     pub const LEFT: char = '\u{E76B}';
     pub const RIGHT: char = '\u{E76C}';
+    pub const LESS: char = '\u{E738}';
 }
 
 pub fn category_icon(cat: Cat) -> char {
@@ -45,16 +46,6 @@ pub fn category_icon(cat: Cat) -> char {
         Cat::Document => '\u{E8A5}',
         Cat::Data => '\u{E80A}',
         Cat::Archive => '\u{E7B8}',
-    }
-}
-
-fn tool_icon(tool: Tool) -> char {
-    match tool {
-        Tool::Merge => '\u{E8C8}',
-        Tool::Split => '\u{E8C6}',
-        Tool::Join => '\u{E8B2}',
-        Tool::Audio => '\u{E8D6}',
-        Tool::Gif => '\u{E786}',
     }
 }
 
@@ -76,7 +67,11 @@ pub const FOLDER_MENU_SIZE: (f32, f32) = (176.0, 4.0 * FOLDER_ROW + 12.0);
 const FOLDER_ROW: f32 = 32.0;
 pub const ROW: f32 = 38.0;
 const SIDEBAR: f32 = 216.0;
-const PANEL: f32 = 268.0;
+const PANEL: f32 = 288.0;
+/// The sentence needs this much space between the two sides.
+const CENTER: f32 = 370.0;
+/// The width that shows both sides.
+pub const BOTH: f32 = SIDEBAR + PANEL + CENTER;
 const RAIL: f32 = 50.0;
 const LIST: f32 = 340.0;
 const FOOTER: f32 = 50.0;
@@ -220,9 +215,11 @@ pub fn main_window(c: &mut Canvas, s: &mut State, maximized: bool, hits: &mut Hi
     let all = rect(0.0, 0.0, c.w, c.h);
     background(c, s, all);
 
-    let side = if s.settings.on(Flag::Sidebar) && c.w >= 620.0 { SIDEBAR } else { 0.0 };
-    let details = s.settings.on(Flag::Panel) && c.w >= side + PANEL + 420.0;
-    let right = c.w - if details { PANEL + 24.0 } else { 0.0 };
+    // Without room for both sides, the details stay.
+    let details = s.settings.on(Flag::Panel) && c.w >= PANEL + CENTER;
+    let right = c.w - if details { PANEL } else { 0.0 };
+    let side = if s.settings.on(Flag::Sidebar) && right >= SIDEBAR + CENTER { SIDEBAR } else { 0.0 };
+    (s.side_w, s.details_shown) = (side, details);
     let mut noted = s.noted();
     if !details {
         // The note covers other things here, so it shows one program at a time.
@@ -232,18 +229,18 @@ pub fn main_window(c: &mut Canvas, s: &mut State, maximized: bool, hits: &mut Hi
     center(c, s, hits, rect(side, 0.0, right - side, c.h));
     s.panel_area = Rect::default();
     if details {
-        let free = c.h - TITLE_HEIGHT - 18.0 - if note_h > 0.0 { note_h + 10.0 } else { 0.0 };
-        panel::details_panel(c, s, hits, rect(c.w - PANEL - 14.0, TITLE_HEIGHT + 4.0, PANEL, free));
+        let covered = if note_h > 0.0 { note_h + 20.0 } else { 0.0 };
+        panel::details_panel(c, s, hits, rect(c.w - PANEL, 0.0, PANEL, c.h), covered);
     }
     if note_h > 0.0 {
-        note(c, s, hits, &noted, rect(c.w - PANEL - 14.0, c.h - note_h - 14.0, PANEL, note_h));
+        note(c, s, hits, &noted, rect(c.w - PANEL + 10.0, c.h - note_h - 10.0, PANEL - 20.0, note_h));
     }
     sidebar(c, s, hits, side);
-    if details || s.large {
-        panel::want_pictures(s);
-    }
     if s.large && s.page.is_none() {
         panel::large_preview(c, s, hits);
+    }
+    if details || s.large {
+        panel::want_pictures(s);
     }
 
     if s.page.is_some() {
@@ -501,7 +498,7 @@ fn folder_chips(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, name
     }
 }
 
-fn sidebar(c: &mut Canvas, s: &State, hits: &mut Hits, width: f32) {
+fn sidebar(c: &mut Canvas, s: &mut State, hits: &mut Hits, width: f32) {
     if width > 0.0 {
         let color = c.t.base.mix(if c.t.dark() { BLACK } else { c.t.ink }, if c.t.dark() { 0.25 } else { 0.04 });
         c.fill(rect(0.0, 0.0, width, c.h), 0.0, color.alpha(c.t.panel));
@@ -514,63 +511,64 @@ fn sidebar(c: &mut Canvas, s: &State, hits: &mut Hits, width: f32) {
         side_row(c, hits, &mut y, width, glyph::ADD, "New conversion", "", TEXT, Hit::New);
 
         y += 12.0;
-        heading(c, "Tools", &mut y, width);
-        for tool in Tool::ALL {
-            let selected = s.tool == Some(tool);
-            if selected {
-                c.fill(rect(8.0, y, width - 16.0, 30.0), small_radius(c), c.t.accent.alpha(0.24));
-            }
-            let strength = if selected { TEXT } else { DIM + 0.1 };
-            side_row(c, hits, &mut y, width, tool_icon(tool), tool.name(), "", strength, Hit::Tool(tool));
-        }
-
-        y += 12.0;
-        let favorites = s.favorites();
-        if !favorites.is_empty() {
-            heading(c, "Quick formats", &mut y, width);
-        }
-        // A low window shows fewer of them, so that they stay above the buttons.
-        let room = ((c.h - 56.0 - y) / 30.0).max(0.0) as usize;
-        for (i, f) in favorites.iter().enumerate().take(room.min(6)) {
-            let strength = if s.fits(f) { DIM + 0.1 } else { 0.28 };
-            let selected = s.target == Some(*f);
-            if selected {
-                c.fill(rect(8.0, y, width - 16.0, 30.0), small_radius(c), c.t.accent.alpha(0.24));
-            }
-            let strength = if selected { TEXT } else { strength };
-            side_row(c, hits, &mut y, width, category_icon(f.cat), &format!("To {}", f.name), "", strength, Hit::Quick(i));
-        }
-
-        y += 12.0;
-        if y + 60.0 < c.h - 56.0 {
-            heading(c, "Recent", &mut y, width);
-        } else {
-            y = c.h;
-        }
-        let room = ((c.h - 56.0 - y) / 30.0).max(0.0) as usize;
-        if s.recent.is_empty() && room > 0 {
-            let hint = rect(16.0, y, width - 28.0, 24.0);
-            c.text("Converted files appear here", hint, Regular, 12.0, Left, c.t.ink(FAINT));
-        }
-        for (i, r) in s.recent.iter().enumerate().take(room) {
-            let name = r.path.file_name().unwrap_or_default().to_string_lossy();
-            let icon = detect(&r.path).map_or('\u{E8A5}', |f| category_icon(f.cat));
-            side_row(c, hits, &mut y, width, icon, &name, &ago(r.time), DIM + 0.1, Hit::Recent(i));
-        }
+        recent_list(c, s, hits, y, width);
     }
     layout_button(c, hits, rect(8.0, 8.0, 34.0, 28.0), false, width > 0.0, Hit::Toggle(Flag::Sidebar));
     let y = c.h - 42.0;
     icon_button(c, hits, rect(8.0, y, 34.0, 30.0), glyph::SETTINGS, 15.0, Hit::Settings(0));
     if width > 0.0 {
         icon_button(c, hits, rect(48.0, y, 34.0, 30.0), glyph::FOLDER, 15.0, Hit::OpenFolder);
-        icon_button(c, hits, rect(88.0, y, 34.0, 30.0), glyph::KEYBOARD, 15.0, Hit::Settings(6));
-        icon_button(c, hits, rect(128.0, y, 34.0, 30.0), glyph::INFO, 15.0, Hit::Settings(7));
+        icon_button(c, hits, rect(88.0, y, 34.0, 30.0), glyph::KEYBOARD, 15.0, Hit::Settings(SHORTCUTS));
+        icon_button(c, hits, rect(128.0, y, 34.0, 30.0), glyph::INFO, 15.0, Hit::Settings(ABOUT));
     }
 }
 
-fn heading(c: &mut Canvas, text: &str, y: &mut f32, width: f32) {
-    c.text(text, rect(16.0, *y, width - 24.0, 24.0), Regular, 11.5, Left, c.t.ink(FAINT));
-    *y += 26.0;
+/// The recent files. Each one can leave the list, and so can all of them.
+fn recent_list(c: &mut Canvas, s: &mut State, hits: &mut Hits, mut y: f32, width: f32) {
+    c.text("Recent", rect(16.0, y, width - 24.0, 24.0), Regular, 11.5, Left, c.t.ink(FAINT));
+    if s.recent.is_empty() {
+        let hint = rect(16.0, y + 26.0, width - 28.0, 24.0);
+        return c.text("Converted files appear here", hint, Regular, 12.0, Left, c.t.ink(FAINT));
+    }
+    let w = c.measure("Clear all", Regular, 11.5) + 14.0;
+    let clear = rect(width - 10.0 - w, y + 1.0, w, 22.0);
+    let hover = hits.add(clear, Hit::ClearRecent);
+    if hover {
+        c.fill(clear, 5.0, c.t.ink(0.10));
+    }
+    c.text("Clear all", clear, Regular, 11.5, Center, c.t.ink(if hover { TEXT } else { FAINT + 0.1 }));
+    y += 26.0;
+
+    let list = rect(0.0, y, width, (c.h - 52.0 - y).max(0.0));
+    let content = s.recent.len() as f32 * 30.0;
+    s.side_room = (content - list.h).max(0.0);
+    s.side_scroll = s.side_scroll.clamp(0.0, s.side_room);
+    c.clip(list);
+    hits.range = Some((list.y, list.y + list.h));
+    y -= s.side_scroll;
+    for (i, r) in s.recent.iter().enumerate() {
+        let name = r.path.file_name().unwrap_or_default().to_string_lossy();
+        let icon = detect(&r.path).map_or('\u{E8A5}', |f| category_icon(f.cat));
+        let cross = rect(width - 36.0, y + 3.0, 24.0, 24.0);
+        // The cross takes the place of the time while the mouse is on the row.
+        let over = matches!(hits.hover, Hit::Recent(n) | Hit::Forget(n) if n == i);
+        let time = if over { String::new() } else { ago(r.time) };
+        let row = if over { width - 26.0 } else { width };
+        if over {
+            c.fill(rect(8.0, y, width - 16.0, 30.0), small_radius(c), c.t.ink(0.07));
+        }
+        side_row(c, hits, &mut y, row, icon, &name, &time, DIM + 0.1, Hit::Recent(i));
+        let hover = hits.add(cross, Hit::Forget(i));
+        if hover {
+            c.fill(cross, 5.0, c.t.ink(0.12));
+        }
+        if over {
+            c.icon(glyph::REMOVE, cross, 9.0, c.t.ink(if hover { TEXT } else { DIM }));
+        }
+    }
+    hits.range = None;
+    c.unclip();
+    scroll_bar(c, list, content, s.side_scroll);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -586,7 +584,7 @@ fn side_row(
     hit: Hit,
 ) {
     let r = rect(8.0, *y, width - 16.0, 30.0);
-    if hits.add(r, hit) {
+    if hits.add(r, hit) && !matches!(hit, Hit::Recent(_)) {
         c.fill(r, small_radius(c), c.t.ink(0.07));
     }
     c.icon(icon, rect(r.x + 7.0, r.y, 20.0, r.h), 13.0, c.t.ink(strength));
@@ -618,13 +616,7 @@ fn center(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
     let total = rest + drop_h;
     let mut y = ((c.h - total) / 2.0).max(TITLE_HEIGHT).round();
     if title {
-        let text = s.tool.map_or("What should we convert?", Tool::title);
-        c.text(text, rect(x, y, w, 46.0), Regular, 28.0, Center, c.t.ink(TEXT));
-        if s.tool.is_some() && s.running.is_none() {
-            let end = x + (w + c.measure(text, Regular, 28.0)) / 2.0;
-            let close = rect((end + 10.0).min(x + w - 30.0), y + 9.0, 30.0, 30.0);
-            icon_button(c, hits, close, glyph::REMOVE, 11.0, Hit::New);
-        }
+        c.text("What should we convert?", rect(x, y, w, 46.0), Regular, 28.0, Center, c.t.ink(TEXT));
         y += 66.0;
     } else {
         y += 6.0;
@@ -640,24 +632,12 @@ fn center(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
     };
     let source = s.source_label();
     let menu_open = |s: &State, kind| s.menu.as_ref().is_some_and(|m| m.kind == kind);
-    let at = word(c, x + 18.0, s.tool.map_or("Convert", Tool::verb));
+    let at = word(c, x + 18.0, "Convert");
     let r = select_box(c, hits, at, y + 14.0, source.as_deref(), menu_open(s, MenuKind::Source), Hit::Source);
     s.anchors.0 = r;
-    if let Some(tool @ (Tool::Merge | Tool::Split)) = s.tool {
-        let text = match (tool, s.options.cut, s.options.range) {
-            (Tool::Merge, ..) => "into one PDF".into(),
-            (_, Cut::Pages, _) => "into one PDF per page".into(),
-            (_, _, Some((a, b))) if a < b => format!("into one PDF with pages {a} to {b}"),
-            (_, _, Some((a, _))) => format!("into one PDF with page {a}"),
-            _ => "into one PDF with the chosen pages".into(),
-        };
-        word(c, r.x + r.w + 10.0, &text);
-        s.anchors.1 = r;
-    } else {
-        let at = word(c, r.x + r.w + 10.0, if s.tool == Some(Tool::Join) { "into one" } else { "to" });
-        let open = menu_open(s, MenuKind::Target);
-        s.anchors.1 = select_box(c, hits, at, y + 14.0, s.target.map(|t| t.name), open, Hit::Target);
-    }
+    let at = word(c, r.x + r.w + 10.0, "to");
+    let open = menu_open(s, MenuKind::Target);
+    s.anchors.1 = select_box(c, hits, at, y + 14.0, s.target.map(|t| t.name), open, Hit::Target);
 
     let running = s.running.is_some();
     let ready = running || s.can_start();
@@ -685,17 +665,14 @@ fn center(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
     let (mid, top) = (x + w / 2.0, y + (drop_h - 100.0) / 2.0);
     if s.files.is_empty() {
         drop_icon(c, mid, top, if hover { c.t.accent.mix(c.t.ink, 0.35) } else { c.t.ink(DIM) });
-        c.text(s.tool.map_or("Drop files here", Tool::hint), rect(x, top + 52.0, w, 24.0), Medium, 15.0, Center, c.t.ink(TEXT));
+        c.text("Drop files here", rect(x, top + 52.0, w, 24.0), Medium, 15.0, Center, c.t.ink(TEXT));
         c.text("or click to choose them", rect(x, top + 76.0, w, 20.0), Regular, 12.5, Center, c.t.ink(FAINT));
     } else {
         gallery::gallery(c, s, hits, rect(x + 8.0, y + 12.0, w - 12.0, drop_h - 12.0 - 46.0));
         let bar = y + drop_h - 38.0;
         let count = s.files.len();
         let size = file_size(s.sizes.iter().sum());
-        let mut text = format!("{count} file{}, {size}", if count == 1 { "" } else { "s" });
-        if s.tool.is_some_and(Tool::joins) {
-            text += if count == 1 { ". Add one more" } else { ". Drag to change the order" };
-        }
+        let text = format!("{count} file{}, {size}", if count == 1 { "" } else { "s" });
         let mut end = x + w - 10.0;
         if !running {
             end -= button(c, hits, end, bar, "Clear", Hit::ClearFiles) + 8.0;
@@ -872,10 +849,13 @@ pub fn format_menu(c: &mut Canvas, s: &State, menu: &Menu, hits: &mut Hits) {
             c.icon(glyph::CHECK, rect(r.x + 44.0 + name_w, r.y, 18.0, r.h), 11.0, c.t.ink(TEXT));
         }
         let mut x = r.x + r.w - 8.0;
-        if i < 9 {
-            let badge = rect(x - 44.0, r.y + 7.0, 44.0, 22.0);
+        let keys = s.settings.keys.get(Action::PickRow);
+        if i < 9 && keys.key != 0 {
+            let combo = crate::keys::Combo { key: keys.key + i as u16, ..keys }.name();
+            let wide = (c.measure(&combo, Regular, 11.5) + 10.0).clamp(44.0, 66.0);
+            let badge = rect(x - wide, r.y + 7.0, wide, 22.0);
             c.fill(badge, 5.0, c.t.ink(0.07));
-            c.text(&format!("Ctrl+{}", i + 1), badge, Regular, 11.5, Center, c.t.ink(DIM));
+            c.text(&combo, badge, Regular, 11.5, Center, c.t.ink(DIM));
         }
         x -= 72.0;
         let star = rect(x, r.y + 6.0, 24.0, 24.0);
@@ -961,7 +941,7 @@ enum Control {
     Toggle(Flag),
     Choice(Num, &'static [&'static str]),
     Slider(Num),
-    Zoom,
+    Key(Action),
     Colors(Paint, &'static [u32]),
     Folder,
     Button(String, Hit),
@@ -981,12 +961,12 @@ fn row(title: &'static str, about: &'static str, control: Control) -> Row {
 }
 
 /// The page that shows FFmpeg and LibreOffice.
-pub const PROGRAMS: usize = 5;
-pub const PAGES: [(char, &str); 8] = [
+pub const PROGRAMS: usize = 3;
+const SHORTCUTS: usize = 4;
+const ABOUT: usize = 5;
+pub const PAGES: [(char, &str); 6] = [
     ('\u{E9E9}', "General"),
     ('\u{E790}', "Appearance"),
-    ('\u{EB9F}', "Background"),
-    ('\u{E8D2}', "Text and zoom"),
     ('\u{E8AB}', "Conversion"),
     (glyph::DOWNLOAD, "Programs"),
     (glyph::KEYBOARD, "Shortcuts"),
@@ -1003,10 +983,11 @@ fn page_rows(s: &State, page: usize) -> Vec<(&'static str, Vec<Row>)> {
     match page {
         0 => vec![
             ("Layout", vec![
-                row("Sidebar", "Tools, quick formats and recent files", Toggle(Flag::Sidebar)),
+                row("Sidebar", "New conversion and recent files", Toggle(Flag::Sidebar)),
                 row("Details panel", "Preview, options, expected size and file details", Toggle(Flag::Panel)),
             ]),
             ("Conversions", vec![
+                row("Ask for the format", "Open the format menu when you add files", Toggle(Flag::AskTarget)),
                 row("Start at once", "Convert as soon as you choose the target", Toggle(Flag::AutoStart)),
                 row("Open the folder", "Show the new file in Explorer when it is ready", Toggle(Flag::OpenWhenDone)),
                 row("Play a sound", "When a conversion ends", Toggle(Flag::Sound)),
@@ -1016,22 +997,8 @@ fn page_rows(s: &State, page: usize) -> Vec<(&'static str, Vec<Row>)> {
                 row("Recent list", "Removes the list, not the files", Button("Clear".into(), Hit::ClearRecent)),
             ]),
         ],
-        1 => vec![
-            ("Colors", vec![
-                row("Background", "", Colors(Paint::Background, BACKGROUNDS)),
-                row("Accent", "", Colors(Paint::Accent, ACCENTS)),
-                row("Text", "A is automatic", Colors(Paint::Text, INKS)),
-            ]),
-            ("Panels", vec![
-                row("Opacity", "Lower values show more background", Slider(Num::PanelOpacity)),
-                row("Round corners", "", Slider(Num::Radius)),
-                row("Borders", "Thin lines around panels", Toggle(Flag::Borders)),
-            ]),
-            ("Menus", vec![row("Blur behind menus", "Needs Windows transparency effects", Toggle(Flag::BlurMenus))]),
-        ],
-        2 => {
+        1 => {
             let mut main = vec![row("Type", "", Choice(Num::Background, &["Color", "Image", "See-through"]))];
-            main.push(row("Color", "", Colors(Paint::Background, BACKGROUNDS)));
             match set.num(Num::Background) {
                 1 => {
                     let name = set.image.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned());
@@ -1054,20 +1021,30 @@ fn page_rows(s: &State, page: usize) -> Vec<(&'static str, Vec<Row>)> {
             if set.num(Num::Pattern) > 0 {
                 pattern.push(row("Strength", "", Slider(Num::PatternStrength)));
             }
-            vec![("Background", main), ("Pattern", pattern)]
-        }
-        3 => {
             let font = if set.font.is_empty() { "Windows default".into() } else { set.font.clone() };
             vec![
+            ("Colors", vec![
+                row("Background", "", Colors(Paint::Background, BACKGROUNDS)),
+                row("Accent", "", Colors(Paint::Accent, ACCENTS)),
+                row("Text", "A is automatic", Colors(Paint::Text, INKS)),
+            ]),
+            ("Background", main),
+            ("Pattern", pattern),
+            ("Panels", vec![
+                row("Opacity", "Lower values show more background", Slider(Num::PanelOpacity)),
+                row("Round corners", "", Slider(Num::Radius)),
+                row("Borders", "Thin lines around panels", Toggle(Flag::Borders)),
+            ]),
+            ("Menus", vec![row("Blur behind menus", "Needs Windows transparency effects", Toggle(Flag::BlurMenus))]),
                 ("Text", vec![
                     row("Font", "Any font installed on this PC", Button(font, Hit::Fonts)),
                     row("Size", "", Slider(Num::TextSize)),
                     row("Weight", "", Choice(Num::Weight, &["Light", "Normal", "Strong"])),
                 ]),
-                ("Zoom", vec![row("Interface size", "Also Ctrl and + or -", Zoom)]),
+                ("Zoom", vec![row("Interface size", "Changes when you let the slider go", Slider(Num::Zoom))]),
             ]
         }
-        4 => vec![
+        2 => vec![
             ("Output", vec![
                 row("Save to", "", Folder),
                 row("Remove metadata", "Location, camera, author and tags", Toggle(Flag::Strip)),
@@ -1076,7 +1053,7 @@ fn page_rows(s: &State, page: usize) -> Vec<(&'static str, Vec<Row>)> {
             ("Documents", vec![row("Word, Excel and PowerPoint files", office_note(set), Choice(Num::Office, &["LibreOffice", "Microsoft Office"]))]),
             ("Speed", vec![row("Use less CPU", "Half of the threads, so other apps stay fast", Toggle(Flag::Quiet))]),
         ],
-        5 => {
+        PROGRAMS => {
             let e = engines();
             let found = |ok: bool| Text(if ok { "Found" } else { "Not found" }.into());
             let office: Vec<&str> =
@@ -1096,25 +1073,16 @@ fn page_rows(s: &State, page: usize) -> Vec<(&'static str, Vec<Row>)> {
                 ("Uninstall", vec![row("Uninstall Morphite", "You choose what to delete", Button("Uninstall".into(), Hit::Uninstall))]),
             ]
         }
-        6 => {
-            let key = |title, keys: &str| row(title, "", Text(keys.into()));
+        SHORTCUTS => {
+            let key = |a: Action| {
+                let note = s.key_note.as_ref().filter(|n| n.0 == a).map_or(String::new(), |n| n.1.clone());
+                Row { title: ACTIONS[a as usize].title, about: note.into(), control: Key(a) }
+            };
+            let keys = |from: Action, to: Action| ACTIONS[from as usize..=to as usize].iter().map(|a| key(a.action)).collect();
             vec![
-                ("Conversion", vec![
-                    key("Choose files", "Ctrl+O"),
-                    key("Choose the target format", "Ctrl+K"),
-                    key("Convert", "Enter"),
-                    key("Cancel, or close a menu", "Esc"),
-                    key("Large preview", "Space"),
-                    key("Select another file", "Left and Right"),
-                    key("Take the selected file off the list", "Delete"),
-                    key("New conversion", "Ctrl+N"),
-                ]),
-                ("Format menu", vec![key("Pick a row", "Ctrl+1 to Ctrl+9"), key("Next category", "Tab")]),
-                ("Window", vec![
-                    key("Settings", "Ctrl+,"),
-                    key("Sidebar", "Ctrl+B"),
-                    key("Zoom in, out, reset", "Ctrl+Plus, Minus, 0"),
-                ]),
+                ("Conversion", keys(Action::ChooseFiles, Action::New)),
+                ("Format menu", keys(Action::PickRow, Action::NextTab)),
+                ("Window", keys(Action::Settings, Action::ZoomReset)),
             ]
         }
         _ => {
@@ -1181,8 +1149,9 @@ fn settings_window(c: &mut Canvas, s: &mut State, hits: &mut Hits) {
 
     c.text("Settings", rect(r.x + 20.0, r.y + 12.0, NAV - 30.0, 30.0), Medium, 15.0, Left, c.t.ink(TEXT));
     let mut y = r.y + 54.0;
+    let step = ((r.h - 62.0) / PAGES.len() as f32).min(37.0);
     for (i, (icon, name)) in PAGES.iter().enumerate() {
-        let item = rect(r.x + 10.0, y, NAV - 20.0, 34.0);
+        let item = rect(r.x + 10.0, y, NAV - 20.0, step - 3.0);
         let hover = hits.add(item, Hit::Settings(i));
         if i == page {
             c.fill(item, small_radius(c), c.t.accent.alpha(0.26));
@@ -1190,15 +1159,15 @@ fn settings_window(c: &mut Canvas, s: &mut State, hits: &mut Hits) {
             c.fill(item, small_radius(c), c.t.ink(0.07));
         }
         let ink = c.t.ink(if i == page { TEXT } else { DIM + 0.08 });
-        c.icon(*icon, rect(item.x + 8.0, y, 20.0, 34.0), 14.0, ink);
-        c.text(name, rect(item.x + 38.0, y, item.w - 42.0, 34.0), Regular, 13.5, Left, ink);
-        y += 37.0;
+        c.icon(*icon, rect(item.x + 8.0, y, 20.0, item.h), 14.0, ink);
+        c.text(name, rect(item.x + 38.0, y, item.w - 42.0, item.h), Regular, 13.5, Left, ink);
+        y += step;
     }
 
     let (x, inner) = (r.x + NAV + 24.0, r.w - NAV - 48.0);
     c.text(PAGES[page].1, rect(x, r.y + 12.0, 240.0, 30.0), Medium, 15.0, Left, c.t.ink(TEXT));
     icon_button(c, hits, rect(r.x + r.w - 42.0, r.y + 11.0, 32.0, 30.0), glyph::REMOVE, 12.0, Hit::CloseSettings);
-    if page < 5 || page == 5 && !s.settings.on(Flag::ProgramsNote) {
+    if page != ABOUT && (page != PROGRAMS || !s.settings.on(Flag::ProgramsNote)) {
         let text = "Restore defaults";
         let width = c.measure(text, Regular, 12.5) + 40.0;
         let button = rect(r.x + r.w - 50.0 - width, r.y + 11.0, width, 30.0);
@@ -1262,25 +1231,30 @@ fn setting(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect, item: &Row) 
         }
         Control::Slider(num) => {
             let range = num.range();
-            let value = s.settings.num(*num);
+            let value = s.next_zoom.filter(|_| *num == Num::Zoom).unwrap_or(s.settings.num(*num));
             let w = (r.w * 0.36).clamp(90.0, 190.0);
-            let track = rect(right - 56.0 - w, y + 13.0, w, 4.0);
+            let track = rect(right - 66.0 - w, y + 13.0, w, 4.0);
             let part = (value - range.min) as f32 / (range.max - range.min) as f32;
-            panel::slider(c, hits, track, &[part], Knob::Num(*num));
-            let text = format!("{value}{}", range.unit);
-            c.text(&text, rect(right - 46.0, y, 46.0, 30.0), Regular, 12.5, Right, c.t.ink(DIM));
+            let steps = if range.step > 1 { range.steps() } else { 0 };
+            panel::slider(c, hits, s, track, &[part], steps, Knob::Num(*num));
+            panel::number(c, hits, s, right, y + 3.0, &format!("{value}{}", range.unit), Knob::Num(*num), false);
             edge = track.x - 8.0;
         }
-        Control::Zoom => {
-            let now = s.settings.num(Num::Zoom);
-            let names = crate::settings::ZOOMS.map(|z| format!("{z}%"));
-            let items: Vec<_> = names
-                .iter()
-                .zip(crate::settings::ZOOMS)
-                .map(|(n, z)| (n.as_str(), now == z, Hit::Set(Num::Zoom, z)))
-                .collect();
-            edge = right - segments_width(c, &items);
-            segmented(c, hits, edge, y, &items);
+        Control::Key(action) => {
+            let recording = s.recording == Some(*action);
+            let text = if recording { "Press the new keys".into() } else { s.settings.keys.name(*action) };
+            let w = (c.measure(&text, Medium, 12.0) + 24.0).max(64.0);
+            edge = right - w;
+            let r = rect(edge, y + 1.0, w, 28.0);
+            let hover = hits.add(r, Hit::Record(*action));
+            let fill = if recording { c.t.accent.alpha(0.3) } else { c.t.ink(if hover { 0.14 } else { 0.07 }) };
+            c.fill(r, small_radius(c), fill);
+            if recording {
+                c.stroke(r, small_radius(c), c.t.accent);
+            }
+            let set = s.settings.keys.get(*action).key != 0;
+            let ink = c.t.ink(if recording || hover { TEXT } else if set { DIM + 0.12 } else { FAINT });
+            c.text(&text, r, Medium, 12.0, Center, ink);
         }
         Control::Colors(paint, list) => {
             let now = s.settings.paint(*paint);

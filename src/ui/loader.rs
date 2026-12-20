@@ -13,12 +13,15 @@ pub enum Want {
     Thumb(PathBuf, u32),
     /// The picture in the right panel, at a page or a second. The last value is true for a converted file.
     Shot(PathBuf, f64, bool),
+    /// The same picture with all its pixels.
+    Full(PathBuf, f64, bool),
 }
 
 pub enum Got {
     Facts(Facts),
     Thumb(Option<Backdrop>),
     Shot(Option<Shot>),
+    Full(Option<Backdrop>),
 }
 
 /// The same picture in two sizes. A large picture in a small place looks rough.
@@ -35,6 +38,8 @@ impl Shot {
 
 /// The longest side of the large picture.
 pub const LARGE: u32 = 1600;
+/// The longest side for the zoom. A picture of this size uses about 100 MB.
+pub const FULL: u32 = 6000;
 const THREADS: usize = 3;
 
 #[derive(Default)]
@@ -63,6 +68,7 @@ impl Loader {
                         Want::Facts(_) => Got::Facts(Facts::default()),
                         Want::Thumb(..) => Got::Thumb(None),
                         Want::Shot(..) => Got::Shot(None),
+                        Want::Full(..) => Got::Full(None),
                     });
                     send(want, got);
                 }
@@ -97,6 +103,7 @@ fn load(want: &Want) -> Got {
             Got::Thumb(later.or_else(|| preview::picture(path, *limit, 0.0)))
         }
         Want::Shot(path, place, _) => Got::Shot(preview::picture(path, LARGE, *place).map(Shot::new)),
+        Want::Full(path, place, _) => Got::Full(preview::picture(path, FULL, *place)),
     }
 }
 

@@ -2,7 +2,7 @@
 
 use super::{Job, Res, process};
 use crate::formats::Family;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Kind {
@@ -31,12 +31,6 @@ impl Stream {
 
     fn fps(&self) -> Option<f64> {
         self.line.split(", ").find_map(|part| part.strip_suffix(" fps")?.parse().ok())
-    }
-
-    /// Everything that must be equal for two streams to be joined without encoding.
-    fn signature(&self) -> String {
-        let line = self.line.split(" (default)").next().unwrap_or("");
-        line.split(", ").filter(|part| !part.contains("kb/s")).collect::<Vec<_>>().join(", ")
     }
 }
 
@@ -619,91 +613,6 @@ fn stream_plan(to: &str, p: &Probe, copy: &[Kind], wish: &Wish, cut: bool) -> (V
     encoded.sort();
     encoded.dedup();
     (a, encoded, dropped)
-}
-
-/// Puts videos one after the other. Equal streams are copied. Otherwise all of them get the largest size.
-pub fn join(job: &Job, files: &[PathBuf]) -> Res<Option<String>> {
-    let to = job.to.id;
-    let mp4_like = matches!(to, "mp4" | "mov" | "m4v");
-    let probes = files.iter().map(|f| probe_file(f)).collect::<Res<Vec<_>>>()?;
-    if let Some(i) = probes.iter().position(|p| p.video().is_none()) {
-        return Err(format!("{} has no video", files[i].file_name().unwrap_or_default().to_string_lossy()));
-    }
-    let sound = |p: &Probe| p.streams.iter().position(|s| s.kind == Kind::Audio);
-    let seconds: f64 = probes.iter().map(|p| p.seconds).sum();
-    let mut wish = Wish::new(job);
-    let limit = job.options.limit_bytes();
-    let total: u64 = files.iter().filter_map(|f| f.metadata().ok()).map(|m| m.len()).sum();
-
-    let key = |p: &Probe| (p.video().map(Stream::signature), sound(p).map(|i| p.streams[i].signature()), p.turned);
-    let first = &probes[0];
-    let fits = first.video().is_some_and(|v| can_copy(Kind::Video, &v.codec, to))
-        && sound(first).is_none_or(|i| can_copy(Kind::Audio, &first.streams[i].codec, to));
-    let equal = fits && probes.iter().all(|p| key(p) == key(first));
-    if equal && wish.plain() && (limit == 0 || total < limit / 100 * 98) {
-        let list = job.temp("list.txt");
-        let line = |f: &PathBuf| format!("file '{}'\n", f.to_string_lossy().replace('\\', "/").replace('\'', r"'\''"));
-        std::fs::write(&list, files.iter().map(line).collect::<String>()).map_err(super::err("Cannot write"))?;
-        let mut a = strings(&["-f", "concat", "-safe", "0"]);
-        a.extend(input(&list));
-        a.extend(strings(&["-map", "0:v:0", "-map", "0:a:0?", "-c", "copy"]));
-        if mp4_like {
-            a.extend(strings(&["-movflags", "+faststart"]));
-            if first.video().is_some_and(|v| v.codec == "hevc") {
-                a.extend(strings(&["-tag:v", "hvc1"]));
-            }
-        }
-        if run(job, seconds, &a, &job.out()).is_ok() && (limit == 0 || made(job) <= limit) {
-            return Ok(Some("Streams copied, no quality loss".into()));
-        }
-        job.check()?;
-    }
-
-    let size = probes.iter().filter_map(Probe::size).max_by_key(|s| s.0 as u64 * s.1 as u64).unwrap_or((1920, 1080));
-    let fps = probes.iter().filter_map(|p| p.video()?.fps()).fold(1.0, f64::max).min(120.0);
-    let with_sound = probes.iter().any(|p| sound(p).is_some());
-    let write = |wish: &Wish| -> Res<String> {
-        let (w, h) = (size.0 + size.0 % 2, size.1 + size.1 % 2);
-        let (mut a, mut graph, mut ends) = (vec![], String::new(), String::new());
-        for (i, (file, p)) in files.iter().zip(&probes).enumerate() {
-            a.extend(input(file));
-            let video = p.video().map_or(0, |s| s.index);
-            graph += &format!(
-                "[{i}:{video}]scale={w}:{h}:force_original_aspect_ratio=decrease:flags=lanczos,\
-                 pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps},format=yuv420p[v{i}];"
-            );
-            ends += &format!("[v{i}]");
-            if with_sound {
-                let form = "aformat=sample_rates=48000:channel_layouts=stereo:sample_fmts=fltp";
-                graph += &match sound(p) {
-                    Some(s) => format!("[{i}:{}]{form}[a{i}];", p.streams[s].index),
-                    None => format!("anullsrc=r=48000:cl=stereo,atrim=duration={:.3},{form}[a{i}];", p.seconds),
-                };
-                ends += &format!("[a{i}]");
-            }
-        }
-        let (sounds, out) = if with_sound { (1, "[a]") } else { (0, "") };
-        graph += &format!("{ends}concat=n={}:v=1:a={sounds}[v]{out};[v]{}[out]", files.len(), wish.filters());
-        a.extend(["-filter_complex".into(), graph, "-map".into(), "[out]".into()]);
-        push_codec(&mut a, 0, &video_encoder(to, &format!(", {fps} fps"), wish.rate));
-        if with_sound {
-            a.extend(strings(&["-map", "[a]"]));
-            push_codec(&mut a, 1, &audio_encoder(to, "", wish.kbps));
-        }
-        if mp4_like {
-            a.extend(strings(&["-movflags", "+faststart"]));
-        }
-        run(job, seconds, &a, &job.out())?;
-        Ok(encoded_note(if with_sound { &["audio", "video"] } else { &["video"] }, wish))
-    };
-    if limit == 0 {
-        return write(&wish).map(Some);
-    }
-    fit(job, &mut |factor| {
-        wish.fit(job, seconds, size, fps, with_sound as usize, factor);
-        write(&wish)
-    })
-    .map(Some)
 }
 
 /// The sample size to store so that nothing is cut off.
