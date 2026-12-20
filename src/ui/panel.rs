@@ -228,16 +228,18 @@ pub fn number(c: &mut Canvas, hits: &mut Hits, s: &State, right: f32, y: f32, te
 /// Draws the panel over the whole height of the window. A note can cover its lower end.
 pub fn details_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect, covered: f32) {
     s.panel_area = all;
-    // The same color and opacity as the boxes in the middle.
-    c.fill(all, 0.0, c.t.base.mix(c.t.ink, 0.05).alpha(c.t.panel));
-    if c.t.borders {
-        c.fill(rect(all.x, all.y, 1.0, all.h), 0.0, c.t.ink(0.11));
-    }
-    c.text("Details", rect(all.x + 16.0, 8.0, 90.0, 28.0), Medium, 14.0, Left, c.t.ink(TEXT));
     let room = all.h - TITLE_HEIGHT - covered;
     // The usage lines stay in view below the part that scrolls. A very low window has no room for them.
     s.usage_seen = room >= USAGE_HEIGHT + 120.0;
     let area = rect(all.x, TITLE_HEIGHT, all.w, (room - if s.usage_seen { USAGE_HEIGHT } else { 0.0 }).max(1.0));
+    let end = if s.usage_seen { area.y + area.h } else { all.h };
+    // The same color and opacity as the boxes in the middle.
+    c.fill(rect(all.x, 0.0, all.w, end), 0.0, c.t.base.mix(c.t.ink, 0.05).alpha(c.t.panel));
+    c.fill(rect(all.x, end, all.w, all.h - end), 0.0, side_color(c));
+    if c.t.borders {
+        c.fill(rect(all.x, all.y, 1.0, all.h), 0.0, c.t.ink(0.11));
+    }
+    c.text("Details", rect(all.x + 16.0, 8.0, 90.0, 28.0), Medium, 14.0, Left, c.t.ink(TEXT));
     c.clip(area);
     hits.range = Some((area.y, area.y + area.h));
     let (x, w) = (area.x + 16.0, area.w - 32.0);

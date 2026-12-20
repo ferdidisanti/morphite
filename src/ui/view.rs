@@ -568,10 +568,15 @@ fn folder_chips(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, name
     }
 }
 
+/// The background of the left sidebar and of the usage lines.
+pub fn side_color(c: &Canvas) -> Color {
+    let (other, part) = if c.t.dark() { (BLACK, 0.25) } else { (c.t.ink, 0.04) };
+    c.t.base.mix(other, part).alpha(c.t.panel)
+}
+
 fn sidebar(c: &mut Canvas, s: &mut State, hits: &mut Hits, width: f32) {
     if width > 0.0 {
-        let color = c.t.base.mix(if c.t.dark() { BLACK } else { c.t.ink }, if c.t.dark() { 0.25 } else { 0.04 });
-        c.fill(rect(0.0, 0.0, width, c.h), 0.0, color.alpha(c.t.panel));
+        c.fill(rect(0.0, 0.0, width, c.h), 0.0, side_color(c));
         if c.t.borders {
             c.fill(rect(width - 1.0, 0.0, 1.0, c.h), 0.0, c.t.ink(0.09));
         }
