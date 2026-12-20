@@ -36,11 +36,11 @@ pub fn convert(job: &Job) -> Res<Option<String>> {
         return media::animation(job);
     }
     if job.to.id == "pdf" {
-        return to_pdf(job, kind, animated);
+        return to_pdf(job, job.src, &job.out());
     }
 
     let mut note = None;
-    let total = each_picture(job, kind, animated, &mut |i, total, pic| {
+    let total = each_picture(job, job.src, kind, animated, &mut |i, total, pic| {
         let out = if total == 1 { job.out() } else { job.out_part(&number(i + 1, total)) };
         if job.settings.on(crate::settings::Flag::Strip) {
             pic.exif = None;
@@ -48,7 +48,7 @@ pub fn convert(job: &Job) -> Res<Option<String>> {
         if is_deep(&pic.img) && matches!(job.to.id, "webp" | "avif" | "bmp" | "tga" | "qoi" | "ico" | "gif" | "jpg") {
             note = Some("Reduced to 8 bits per channel".to_string());
         }
-        save(job, pic, &out)?;
+        save_fitted(job, pic, &out)?;
         (job.progress)((i + 1) as f32 / total as f32);
         Ok(())
     })?;
@@ -93,35 +93,35 @@ fn is_animated(path: &Path, kind: Option<ImageFormat>) -> bool {
 type OnPicture<'a> = &'a mut dyn FnMut(usize, usize, &mut Pic) -> Res<()>;
 
 /// Calls `f` with every frame or page. Only one picture is in memory at a time.
-fn each_picture(job: &Job, kind: Option<ImageFormat>, animated: bool, f: OnPicture) -> Res<usize> {
+fn each_picture(job: &Job, src: &Path, kind: Option<ImageFormat>, animated: bool, f: OnPicture) -> Res<usize> {
     if animated {
-        let count = frames(job.src, kind)?.count();
-        for (i, frame) in frames(job.src, kind)?.enumerate() {
+        let count = frames(src, kind)?.count();
+        for (i, frame) in frames(src, kind)?.enumerate() {
             job.check()?;
             let buffer = frame.map_err(err("Cannot read the image"))?.into_buffer();
             f(i, count, &mut Pic::new(DynamicImage::ImageRgba8(buffer)))?;
         }
         return Ok(count);
     }
-    match job.from.id {
+    match crate::formats::detect(src).map_or("", |f| f.id) {
         "svg" => {
-            f(0, 1, &mut Pic::new(draw_svg(job.src)?))?;
+            f(0, 1, &mut Pic::new(draw_svg(src)?))?;
             return Ok(1);
         }
         "heic" | "raw" => {
-            return match wic_decoder(job.src) {
-                Ok(_) => each_wic_frame(job, f).or_else(|e| ffmpeg_picture(job, f).map_err(|_| e)),
-                Err(_) => ffmpeg_picture(job, f).map_err(|_| "No codec on this PC can read this photo".into()),
+            return match wic_decoder(src) {
+                Ok(_) => each_wic_frame(job, src, f).or_else(|e| ffmpeg_picture(job, src, f).map_err(|_| e)),
+                Err(_) => ffmpeg_picture(job, src, f).map_err(|_| "No codec on this PC can read this photo".into()),
             };
         }
         // The `image` crate reads the first page only.
-        "tiff" if wic_frame_count(job.src).is_ok_and(|n| n > 1) => return each_wic_frame(job, f),
+        "tiff" if wic_frame_count(src).is_ok_and(|n| n > 1) => return each_wic_frame(job, src, f),
         _ => {}
     }
-    match decode(job.src) {
+    match decode(src) {
         Ok(mut pic) => f(0, 1, &mut pic).map(|_| 1),
-        Err(first) => each_wic_frame(job, f)
-            .or_else(|_| ffmpeg_picture(job, f))
+        Err(first) => each_wic_frame(job, src, f)
+            .or_else(|_| ffmpeg_picture(job, src, f))
             .map_err(|_| format!("Cannot read the image: {first}")),
     }
 }
@@ -181,6 +181,48 @@ pub fn backdrop(path: &Path, limit: (u32, u32), blur: f32) -> Option<(u32, u32, 
     Some((small.width(), small.height(), pixels.collect()))
 }
 
+/// Reads a picture of any kind, to show it in the window. `second` is the place in a video.
+pub fn look(path: &Path, limit: u32, second: f64) -> Option<DynamicImage> {
+    let from = crate::formats::detect(path)?;
+    let img = match from.family {
+        Family::Pdf => pdf::page_picture(path, second as u32, limit)?,
+        Family::Image if from.id == "svg" => draw_svg(path).ok()?,
+        Family::Image => {
+            let windows_codec = || {
+                let (factory, decoder) = wic_decoder(path).ok()?;
+                Some(unsafe { wic_frame(&factory, &decoder, 0) }.ok()?.img)
+            };
+            let own = || decode(path).ok().map(|p| match_light(p.img, false));
+            own().or_else(windows_codec).or_else(|| media::frame(path, 0.0, limit))?
+        }
+        Family::Video | Family::Audio => media::frame(path, second, limit)?,
+        _ => return None,
+    };
+    Some(if img.width().max(img.height()) > limit { img.thumbnail(limit, limit) } else { img })
+}
+
+/// The width and height after rotation, the bits per channel, and the EXIF block.
+pub fn header(path: &Path) -> Option<(u32, u32, u16, Option<Vec<u8>>)> {
+    let own = || -> image::ImageResult<_> {
+        let mut decoder = ImageReader::open(path)?.with_guessed_format()?.into_decoder()?;
+        let (w, h) = decoder.dimensions();
+        let color = decoder.color_type();
+        let exif = decoder.exif_metadata().ok().flatten();
+        let turn = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+        use Orientation::*;
+        let side = matches!(turn, Rotate90 | Rotate270 | Rotate90FlipH | Rotate270FlipH);
+        let (w, h) = if side { (h, w) } else { (w, h) };
+        Ok((w, h, color.bits_per_pixel() / color.channel_count() as u16, exif))
+    };
+    let windows_codec = || unsafe {
+        let (_, decoder) = wic_decoder(path).ok()?;
+        let (mut w, mut h) = (0, 0);
+        decoder.GetFrame(0).ok()?.GetSize(&mut w, &mut h).ok()?;
+        Some((w, h, 0, None))
+    };
+    own().ok().or_else(windows_codec)
+}
+
 fn draw_svg(path: &Path) -> Res<DynamicImage> {
     use resvg::{tiny_skia, usvg};
     let data = std::fs::read(path).map_err(err("Cannot open the file"))?;
@@ -221,9 +263,9 @@ fn wic_frame_count(path: &Path) -> windows::core::Result<u32> {
 }
 
 /// Decodes with the codecs built into Windows.
-fn each_wic_frame(job: &Job, f: OnPicture) -> Res<usize> {
+fn each_wic_frame(job: &Job, src: &Path, f: OnPicture) -> Res<usize> {
     let bad = err::<windows::core::Error>("Windows cannot read the image");
-    let (factory, decoder) = wic_decoder(job.src).map_err(&bad)?;
+    let (factory, decoder) = wic_decoder(src).map_err(&bad)?;
     let count = unsafe { decoder.GetFrameCount() }.map_err(&bad)? as usize;
     for i in 0..count {
         job.check()?;
@@ -295,11 +337,11 @@ fn drop_opaque_alpha(img: DynamicImage) -> DynamicImage {
 }
 
 /// Lets FFmpeg write a PNG, then reads that.
-fn ffmpeg_picture(job: &Job, f: OnPicture) -> Res<usize> {
+fn ffmpeg_picture(job: &Job, src: &Path, f: OnPicture) -> Res<usize> {
     let png = job.temp("decoded.png");
     let ffmpeg = process::ffmpeg().ok_or("FFmpeg is missing")?;
     let mut cmd = process::command(ffmpeg);
-    cmd.args(["-v", "error"]).args(media::input(job.src)).args(["-frames:v", "1", "-update", "1"]).arg(&png);
+    cmd.args(["-v", "error"]).args(media::input(src)).args(["-frames:v", "1", "-update", "1"]).arg(&png);
     process::run(job, &mut cmd, |_| {})?;
     let mut pic = decode(&png).map_err(err("Cannot read the image"))?;
     pic.img = drop_opaque_alpha(pic.img);
@@ -374,26 +416,86 @@ fn to_8bit(img: DynamicImage, keep_gray: bool) -> DynamicImage {
     }
 }
 
+/// Makes the picture smaller, so that its longer side has at most `side` pixels.
+pub fn shrink(img: DynamicImage, side: u32) -> DynamicImage {
+    if side == 0 || img.width().max(img.height()) <= side {
+        return img;
+    }
+    img.resize(side, side, image::imageops::FilterType::Lanczos3)
+}
+
+/// Writes one picture with the size and the limit from the options.
+fn save_fitted(job: &Job, pic: &mut Pic, out: &Path) -> Res<()> {
+    pic.img = shrink(std::mem::take(&mut pic.img), job.options.side);
+    let limit = job.options.limit_bytes();
+    if limit == 0 {
+        return save(job, pic, out);
+    }
+    let first = Pic { img: pic.img.clone(), icc: pic.icc.clone(), exif: pic.exif.clone() };
+    let write = |quality: u32, side: u32| -> Res<u64> {
+        job.check()?;
+        let img = shrink(first.img.clone(), side);
+        let mut copy = Pic { img, icc: first.icc.clone(), exif: first.exif.clone() };
+        save_as(job, &mut copy, out, quality)?;
+        Ok(std::fs::metadata(out).map_or(0, |m| m.len()))
+    };
+    let mut size = write(job.options.quality, 0)?;
+    if size <= limit {
+        return Ok(());
+    }
+    // Lower quality comes first, down to a level that still looks fine. Then the picture gets smaller.
+    let mut quality = job.options.quality;
+    if matches!(job.to.id, "jpg" | "webp" | "avif") {
+        let (mut low, mut high) = (40, quality.max(41));
+        size = write(low, 0)?;
+        quality = low;
+        if size <= limit {
+            while high - low > 2 {
+                let middle = (low + high) / 2;
+                if write(middle, 0)? <= limit { low = middle } else { high = middle }
+            }
+            return write(low, 0).map(|_| ());
+        }
+    }
+    let mut side = first.img.width().max(first.img.height());
+    for _ in 0..12 {
+        side = (side as f64 * (limit as f64 / size.max(1) as f64).sqrt().min(1.0) * 0.96) as u32;
+        size = write(quality, side.max(1))?;
+        if size <= limit {
+            return Ok(());
+        }
+    }
+    Err(format!("Cannot make this picture smaller than {} MB", job.options.limit))
+}
+
 /// Writes one picture. Takes the pixels out of `pic`.
 pub fn save(job: &Job, pic: &mut Pic, out: &Path) -> Res<()> {
+    save_as(job, pic, out, job.options.quality)
+}
+
+fn save_as(job: &Job, pic: &mut Pic, out: &Path, quality: u32) -> Res<()> {
     let bad = err::<image::ImageError>("Cannot write the image");
     let to = job.to.id;
     let img = match_light(std::mem::take(&mut pic.img), matches!(to, "exr" | "hdr"));
 
-    if to == "avif" {
+    if to == "avif" || (to == "webp" && quality < 100) {
         let png = job.temp("picture.png");
         let file = BufWriter::new(File::create(&png).map_err(err("Cannot write the image"))?);
         let img = to_8bit(img, false);
         let has_alpha = img.color().has_alpha();
         img.write_with_encoder(png_encoder(file, pic)).map_err(bad)?;
-        return media::still_avif(job, &png, has_alpha, out);
+        if to == "webp" {
+            media::still_webp(job, &png, has_alpha, quality, out)?;
+            return finish_webp(out, pic, (img.width(), img.height()), has_alpha).map_err(err("Cannot write the image"));
+        }
+        return media::still_avif(job, &png, has_alpha, quality, out);
     }
 
     let mut w = BufWriter::with_capacity(1 << 18, File::create(out).map_err(err("Cannot write the image"))?);
     match to {
         "png" => img.write_with_encoder(png_encoder(&mut w, pic)),
         "jpg" => {
-            let mut e = jpeg::JpegEncoder::new_with_quality(&mut w, 100);
+            let mut e = jpeg::JpegEncoder::new_with_quality(&mut w, quality as u8);
             attach(&mut e, pic);
             to_8bit(flatten(img), true).write_with_encoder(e)
         }
@@ -440,6 +542,43 @@ pub fn save(job: &Job, pic: &mut Pic, out: &Path) -> Res<()> {
     }
     .map_err(bad)?;
     w.flush().map_err(err("Cannot write the image"))
+}
+
+/// Adds the color profile and EXIF to a WebP file that FFmpeg wrote.
+fn finish_webp(path: &Path, pic: &Pic, size: (u32, u32), alpha: bool) -> std::io::Result<()> {
+    if pic.icc.is_none() && pic.exif.is_none() {
+        return Ok(());
+    }
+    let old = std::fs::read(path)?;
+    let mut chunks = vec![];
+    let mut at = 12;
+    while at + 8 <= old.len() {
+        let length = u32::from_le_bytes([old[at + 4], old[at + 5], old[at + 6], old[at + 7]]) as usize;
+        let end = (at + 8 + length).min(old.len());
+        if &old[at..at + 4] != b"VP8X" {
+            chunks.push((&old[at..at + 4], &old[at + 8..end]));
+        }
+        at = end + length % 2;
+    }
+    let (icc, exif) = (pic.icc.as_deref(), pic.exif.as_deref());
+    let flags = (icc.is_some() as u8) << 5 | (alpha as u8) << 4 | (exif.is_some() as u8) << 3;
+    let mut head = vec![flags, 0, 0, 0];
+    head.extend_from_slice(&(size.0 - 1).to_le_bytes()[..3]);
+    head.extend_from_slice(&(size.1 - 1).to_le_bytes()[..3]);
+    let mut all: Vec<(&[u8], &[u8])> = vec![(b"VP8X", &head)];
+    all.extend(icc.map(|p| (&b"ICCP"[..], p)));
+    all.extend(chunks);
+    all.extend(exif.map(|e| (&b"EXIF"[..], e)));
+    let mut new = b"RIFF\0\0\0\0WEBP".to_vec();
+    for (name, data) in all {
+        new.extend_from_slice(name);
+        new.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        new.extend_from_slice(data);
+        new.resize(new.len() + data.len() % 2, 0);
+    }
+    let length = new.len() as u32 - 8;
+    new[4..8].copy_from_slice(&length.to_le_bytes());
+    std::fs::write(path, new)
 }
 
 /// Radiance files have no transparency. White is 1.0 in linear light.
@@ -492,18 +631,21 @@ fn save_icon(img: DynamicImage, w: &mut impl Write) -> image::ImageResult<()> {
     ico::IcoEncoder::new(w).encode_images(&frames)
 }
 
-fn to_pdf(job: &Job, kind: Option<ImageFormat>, animated: bool) -> Res<Option<String>> {
+/// Writes the pictures of a file into a new PDF, one per page.
+pub fn to_pdf(job: &Job, src: &Path, out: &Path) -> Res<Option<String>> {
+    let kind = sniff(src);
+    let animated = is_animated(src, kind);
     let write = err::<std::io::Error>("Cannot write the PDF");
-    let file = BufWriter::new(File::create(job.out()).map_err(&write)?);
+    let file = BufWriter::new(File::create(out).map_err(&write)?);
     let mut doc = pdf::Writer::new(file).map_err(&write)?;
     if kind == Some(ImageFormat::Jpeg) {
-        let bytes = std::fs::read(job.src).map_err(err("Cannot open the file"))?;
+        let bytes = std::fs::read(src).map_err(err("Cannot open the file"))?;
         if doc.jpeg_page(bytes, job.settings.on(crate::settings::Flag::Strip)).map_err(&write)? {
             doc.finish().map_err(&write)?;
             return Ok(Some("Original JPEG data, unchanged".into()));
         }
     }
-    let total = each_picture(job, kind, animated, &mut |i, total, pic| {
+    let total = each_picture(job, src, kind, animated, &mut |i, total, pic| {
         pic.img = match_light(std::mem::take(&mut pic.img), false);
         doc.picture_page(pic).map_err(&write)?;
         (job.progress)((i + 1) as f32 / total as f32);

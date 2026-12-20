@@ -5,13 +5,17 @@ mod data;
 mod image;
 mod media;
 mod office;
+pub mod options;
+mod pages;
 pub mod parts;
 mod pdf;
+pub mod preview;
 mod process;
 pub mod setup;
 mod web;
 
 use crate::formats::{self, Engines, Family, Fmt};
+use options::{Options, Tool};
 use crate::settings::{Num, Settings};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -20,6 +24,15 @@ use std::sync::{Mutex, RwLock};
 pub type Res<T> = Result<T, String>;
 
 pub const CANCELLED: &str = "Cancelled";
+
+/// What to do with the files.
+#[derive(Clone)]
+pub struct Plan {
+    pub to: Fmt,
+    pub tool: Option<Tool>,
+    pub options: Options,
+    pub settings: Settings,
+}
 
 pub struct Outcome {
     pub files: Vec<PathBuf>,
@@ -35,6 +48,7 @@ pub struct Job<'a> {
     pub stem: String,
     pub work: PathBuf,
     pub settings: &'a Settings,
+    pub options: &'a Options,
     pub cancel: &'a AtomicBool,
     pub progress: &'a (dyn Fn(f32) + Sync),
 }
@@ -152,27 +166,35 @@ fn place(from: &Path, dir: &Path) -> Res<PathBuf> {
     Err("Too many files with the same name".into())
 }
 
-pub fn convert(
-    src: &Path,
-    to: Fmt,
-    settings: &Settings,
-    cancel: &AtomicBool,
-    progress: &(dyn Fn(f32) + Sync),
-) -> Res<Outcome> {
-    let src = std::path::absolute(src).map_err(err("Bad path"))?;
-    if !src.is_file() {
+/// Converts one file, or puts several files into one if the tool does that.
+fn convert(files: &[PathBuf], plan: &Plan, cancel: &AtomicBool, progress: &(dyn Fn(f32) + Sync)) -> Res<Outcome> {
+    let Plan { to, tool, options, settings } = plan;
+    let (to, tool) = (*to, *tool);
+    let files = files.iter().map(std::path::absolute).collect::<Result<Vec<_>, _>>().map_err(err("Bad path"))?;
+    if !files.iter().all(|f| f.is_file()) {
         return Err("File not found".into());
     }
-    let (stem, from) = formats::split_name(&src);
+    let src = files.first().ok_or("No files")?;
+    let (mut stem, from) = formats::split_name(src);
     let from = from.ok_or("Unknown file type")?;
-    if !formats::can_convert(from, to, &engines_for(settings)) {
+    match tool {
+        Some(Tool::Merge) => stem += "-merged",
+        Some(Tool::Join) => stem += "-joined",
+        _ => {}
+    }
+    if !options::possible(tool, from, to, &engines_for(settings)) {
         return Err(format!("{} cannot become {}", from.name, to.name));
     }
     let out_dir = settings.out_dir.clone().unwrap_or_else(|| src.parent().unwrap_or(Path::new(".")).to_path_buf());
     let work = make_work_dir(&out_dir)?;
-    let job = Job { src: &src, from, to, stem, work: work.0.clone(), settings, cancel, progress };
+    let job = Job { src, from, to, stem, work: work.0.clone(), settings, options, cancel, progress };
     job.check()?;
-    let note = dispatch(&job)?;
+    let note = match tool {
+        Some(Tool::Merge) => pages::merge(&job, &files)?,
+        Some(Tool::Split) => pages::split(&job)?,
+        Some(Tool::Join) => media::join(&job, &files)?,
+        _ => dispatch(&job)?,
+    };
     job.check()?;
 
     let mut made: Vec<PathBuf> = std::fs::read_dir(job.work.join("out"))
@@ -272,25 +294,30 @@ pub enum Event {
 /// Converts all files. Images run in parallel. FFmpeg already uses all threads, so other files run one by one.
 pub fn run_batch(
     files: &[PathBuf],
-    to: Fmt,
-    settings: &Settings,
+    plan: &Plan,
     cancel: &AtomicBool,
     on_event: &(dyn Fn(Event) + Sync),
 ) {
+    // A tool that joins files has one result.
+    let whole = plan.tool.is_some_and(Tool::joins);
+    let count = if whole { 1 } else { files.len() };
     let parallel = files.iter().all(|f| {
         formats::detect(f).is_some_and(|f| f.family == Family::Image || f.family == Family::Table)
-    }) && to.id != "avif";
+    }) && plan.to.id != "avif";
     // Decoded photos are large, so the cap also limits memory.
-    let workers = if parallel { threads(settings).min(files.len()).clamp(1, 8) } else { 1 };
+    let workers = if parallel { threads(&plan.settings).min(count).clamp(1, 8) } else { 1 };
     let next = AtomicUsize::new(0);
-    let shares = Mutex::new(vec![0f32; files.len()]);
+    let shares = Mutex::new(vec![0f32; count]);
     std::thread::scope(|scope| {
         for _ in 0..workers {
             scope.spawn(|| {
                 process::enter_worker_thread();
                 loop {
                     let i = next.fetch_add(1, Ordering::Relaxed);
-                    let Some(file) = files.get(i) else { break };
+                    if i >= count {
+                        break;
+                    }
+                    let task = if whole { files } else { &files[i..=i] };
                     let report = |p: f32| {
                         let total = {
                             let mut s = shares.lock().unwrap();
@@ -301,7 +328,7 @@ pub fn run_batch(
                     };
                     // A bug in a decoder must not take the window down.
                     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        convert(file, to, settings, cancel, &report)
+                        convert(task, plan, cancel, &report)
                     }))
                     .unwrap_or_else(|_| Err("The file is damaged or not supported".into()));
                     report(1.0);

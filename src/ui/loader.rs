@@ -1,0 +1,131 @@
+//! Reads thumbnails and facts on a few threads, so that the window never waits. The threads end with their work.
+
+use super::gfx::Backdrop;
+use crate::engine::preview::{self, Facts};
+use crate::formats::{Cat, detect};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum Want {
+    Facts(PathBuf),
+    /// A picture for the file list, at most this many pixels on a side.
+    Thumb(PathBuf, u32),
+    /// The picture in the right panel, at a page or a second. The last value is true for a converted file.
+    Shot(PathBuf, f64, bool),
+}
+
+pub enum Got {
+    Facts(Facts),
+    Thumb(Option<Backdrop>),
+    Shot(Option<Shot>),
+}
+
+/// The same picture in two sizes. A large picture in a small place looks rough.
+pub struct Shot {
+    pub large: Backdrop,
+    pub small: Backdrop,
+}
+
+impl Shot {
+    pub fn new(large: Backdrop) -> Shot {
+        Shot { small: smaller(&large, 720), large }
+    }
+}
+
+/// The longest side of the large picture.
+pub const LARGE: u32 = 1600;
+const THREADS: usize = 3;
+
+#[derive(Default)]
+struct Queue {
+    todo: Vec<Want>,
+    busy: Vec<Want>,
+    threads: usize,
+}
+
+#[derive(Default)]
+pub struct Loader(Arc<Mutex<Queue>>);
+
+impl Loader {
+    /// Replaces the list of things to load. The first ones are the most urgent.
+    /// `send` gives a result to the window.
+    pub fn want(&self, list: Vec<Want>, send: impl Fn(Want, Got) + Send + Clone + 'static) {
+        let mut q = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        q.todo = list;
+        while q.threads < THREADS && q.todo.iter().filter(|w| !q.busy.contains(w)).count() > q.threads {
+            q.threads += 1;
+            let (queue, send) = (self.0.clone(), send.clone());
+            std::thread::spawn(move || {
+                crate::engine::setup::enter_worker_thread();
+                while let Some(want) = next(&queue) {
+                    let got = std::panic::catch_unwind(|| load(&want)).unwrap_or(match want {
+                        Want::Facts(_) => Got::Facts(Facts::default()),
+                        Want::Thumb(..) => Got::Thumb(None),
+                        Want::Shot(..) => Got::Shot(None),
+                    });
+                    send(want, got);
+                }
+            });
+        }
+    }
+
+    /// Call this when the window has the result. Until then, nothing loads it again.
+    pub fn received(&self, want: &Want) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).busy.retain(|w| w != want);
+    }
+}
+
+fn next(queue: &Mutex<Queue>) -> Option<Want> {
+    let mut q = queue.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(i) = q.todo.iter().position(|w| !q.busy.contains(w)) else {
+        q.threads -= 1;
+        return None;
+    };
+    let want = q.todo.remove(i);
+    q.busy.push(want.clone());
+    Some(want)
+}
+
+fn load(want: &Want) -> Got {
+    match want {
+        Want::Facts(path) => Got::Facts(preview::facts(path)),
+        Want::Thumb(path, limit) => {
+            let video = detect(path).is_some_and(|f| f.cat == Cat::Video);
+            // Many videos start with a black frame.
+            let later = if video { preview::picture(path, *limit, 1.0) } else { None };
+            Got::Thumb(later.or_else(|| preview::picture(path, *limit, 0.0)))
+        }
+        Want::Shot(path, place, _) => Got::Shot(preview::picture(path, LARGE, *place).map(Shot::new)),
+    }
+}
+
+/// Halves a picture until its longer side is at most `limit`.
+fn smaller(b: &Backdrop, limit: u32) -> Backdrop {
+    let mut b = Backdrop { w: b.w, h: b.h, pixels: b.pixels.clone() };
+    while b.w.max(b.h) > limit && b.w > 1 && b.h > 1 {
+        let (w, h) = (b.w / 2, b.h / 2);
+        let at = |x: u32, y: u32| b.pixels[(y * b.w + x) as usize];
+        let mut pixels = Vec::with_capacity((w * h) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                let four = [at(x * 2, y * 2), at(x * 2 + 1, y * 2), at(x * 2, y * 2 + 1), at(x * 2 + 1, y * 2 + 1)];
+                let mean = |shift: u32| (four.iter().map(|p| p >> shift & 255).sum::<u32>() + 2) / 4 << shift;
+                pixels.push(mean(24) | mean(16) | mean(8) | mean(0));
+            }
+        }
+        b = Backdrop { w, h, pixels };
+    }
+    b
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn halves_pictures() {
+        let b = smaller(&Backdrop { w: 4, h: 2, pixels: vec![0xFF00_0004; 8] }, 2);
+        assert_eq!((b.w, b.h, b.pixels), (2, 1, vec![0xFF00_0004; 2]));
+    }
+}

@@ -10,21 +10,38 @@ use windows::Storage::StorageFile;
 use windows::Storage::Streams::{DataReader, InMemoryRandomAccessStream};
 use windows::core::HSTRING;
 
-const DPI: f64 = 300.0;
+fn open(pdf: &Path) -> windows::core::Result<PdfDocument> {
+    let path = HSTRING::from(pdf.to_string_lossy().replace('/', "\\"));
+    let file = StorageFile::GetFileFromPathAsync(&path)?.join()?;
+    PdfDocument::LoadFromFileAsync(&file)?.join()
+}
 
-/// Draws every page at 300 DPI.
+/// The number of pages, and the size of the first one in millimeters.
+pub fn size(pdf: &Path) -> Option<(u32, (f32, f32))> {
+    let doc = open(pdf).ok()?;
+    let page = doc.GetPage(0).ok()?.Size().ok()?;
+    // Page sizes are in units of 1/96 inch.
+    Some((doc.PageCount().ok()?, (page.Width / 96.0 * 25.4, page.Height / 96.0 * 25.4)))
+}
+
+/// Draws one page, at most `limit` pixels on a side.
+pub fn page_picture(pdf: &Path, page: u32, limit: u32) -> Option<::image::DynamicImage> {
+    let doc = open(pdf).ok()?;
+    let size = doc.GetPage(page).ok()?.Size().ok()?;
+    let png = render(&doc, page, limit as f64 / size.Width.max(size.Height).max(1.0) as f64).ok()?;
+    ::image::load_from_memory(&png).ok()
+}
+
+/// Draws the chosen pages, or all of them.
 pub fn render_pages(job: &Job, pdf: &Path) -> Res<Option<String>> {
     let bad = err::<windows::core::Error>("Cannot read the PDF");
-    let path = HSTRING::from(pdf.to_string_lossy().replace('/', "\\"));
-    let open = || {
-        let file = StorageFile::GetFileFromPathAsync(&path)?.join()?;
-        PdfDocument::LoadFromFileAsync(&file)?.join()
-    };
-    let doc = open().map_err(&bad)?;
+    let doc = open(pdf).map_err(&bad)?;
     let total = doc.PageCount().map_err(&bad)? as usize;
-    for i in 0..total {
+    let chosen = super::pages::chosen(job.options.range, total);
+    let count = chosen.len();
+    for (done, i) in chosen.enumerate() {
         job.check()?;
-        let png = render(&doc, i as u32).map_err(&bad)?;
+        let png = render(&doc, i as u32, job.options.dpi as f64 / 96.0).map_err(&bad)?;
         let out = if total == 1 { job.out() } else { job.out_part(&image::number(i + 1, total)) };
         if job.to.id == "png" {
             std::fs::write(&out, png).map_err(err("Cannot write the image"))?;
@@ -32,18 +49,18 @@ pub fn render_pages(job: &Job, pdf: &Path) -> Res<Option<String>> {
             let img = ::image::load_from_memory(&png).map_err(err("Cannot draw the page"))?;
             image::save(job, &mut Pic::new(img.to_rgb8().into()), &out)?;
         }
-        (job.progress)((i + 1) as f32 / total as f32);
+        (job.progress)((done + 1) as f32 / count as f32);
     }
-    Ok((total > 1).then(|| format!("{total} pages, one file each")))
+    Ok((count > 1).then(|| format!("{count} pages, one file each")))
 }
 
-fn render(doc: &PdfDocument, i: u32) -> windows::core::Result<Vec<u8>> {
+/// Draws a page. `scale` 1 is 96 DPI.
+fn render(doc: &PdfDocument, i: u32, scale: f64) -> windows::core::Result<Vec<u8>> {
     let page = doc.GetPage(i)?;
     let size = page.Size()?;
     let options = PdfPageRenderOptions::new()?;
-    // Page sizes are in units of 1/96 inch.
-    options.SetDestinationWidth((size.Width as f64 * DPI / 96.0).round() as u32)?;
-    options.SetDestinationHeight((size.Height as f64 * DPI / 96.0).round() as u32)?;
+    options.SetDestinationWidth((size.Width as f64 * scale).round() as u32)?;
+    options.SetDestinationHeight((size.Height as f64 * scale).round() as u32)?;
     let stream = InMemoryRandomAccessStream::new()?;
     page.RenderWithOptionsToStreamAsync(&stream, &options)?.join()?;
     let len = stream.Size()? as u32;

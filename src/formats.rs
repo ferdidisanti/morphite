@@ -308,7 +308,7 @@ pub fn quality(src: Option<Fmt>, dst: Fmt) -> (Quality, &'static str) {
         Audio => match (src.map(|s| s.id), dst.id) {
             (_, "flac" | "wav" | "aiff") => (Lossless, "Every sample is kept"),
             (Some("wav" | "flac" | "aiff"), "m4a") => (Lossless, "Apple Lossless codec"),
-            (_, "m4a") => (Copied, "AAC is copied, not re-encoded"),
+            (_, "m4a") => (Copied, "AAC is copied"),
             (_, "mp3") => (Lossy, "320 kbps"),
             (_, "aac") => (Lossy, "320 kbps, AAC is copied"),
             (_, "ogg") => (Lossy, "Vorbis quality 10"),

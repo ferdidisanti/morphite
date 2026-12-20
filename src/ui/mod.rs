@@ -1,20 +1,26 @@
 //! The window: messages, mouse, keyboard and dialogs. Nothing runs while the app is idle.
 
+mod gallery;
 mod gfx;
+mod loader;
+mod panel;
 mod state;
 mod view;
 
+use crate::engine::options::{Control, Cut, Options, Tool};
 use crate::engine::parts::{self, Part};
+use crate::engine::preview::{self, Guess};
 use crate::engine::{self, Event, setup};
 use crate::formats::{FORMATS, Fmt, detect};
 use crate::settings::{AUTO, Flag, Num, Paint, Settings, ZOOMS, save_recent};
 use gfx::{Backdrop, Color, Gfx, Look, Rect, Theme};
-use state::{Choice, FolderDrag, Hit, Last, Mark, MenuKind, Phase, Setup, State, Status, Task};
+use loader::{Got, Loader, Shot, Want};
+use state::{Choice, Drag, Expected, Hit, Knob, Last, Mark, MenuKind, Phase, Setup, State, Status, Task};
 use std::cell::RefCell;
 use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::DwmDefWindowProc;
 use windows::Win32::Graphics::Gdi::*;
@@ -31,6 +37,8 @@ use windows::core::{HSTRING, PCWSTR, Result, w};
 const SIZE: (f32, f32) = (1120.0, 680.0);
 const MIN_SIZE: (f32, f32) = (600.0, 430.0);
 const CARET_TIMER: usize = 1;
+/// Waits until the user stops changing options.
+const GUESS_TIMER: usize = 2;
 /// Sent by the worker thread. `lparam` owns a boxed `Event`.
 const WM_FILE_DONE: u32 = WM_APP + 1;
 /// Sent by the worker thread. `wparam` is the progress in 1/1000.
@@ -42,6 +50,10 @@ const WM_BACKDROP: u32 = WM_APP + 4;
 const WM_PART: u32 = WM_APP + 5;
 /// Sent by the installer and the uninstaller. `lparam` owns a boxed `News`.
 const WM_SETUP: u32 = WM_APP + 6;
+/// Sent by the loader. `lparam` owns a boxed `(Want, Got)`.
+const WM_LOADED: u32 = WM_APP + 7;
+/// Sent with the expected size. `wparam` is the number of the request. `lparam` owns a boxed `Option<Guess>`.
+const WM_GUESS: u32 = WM_APP + 8;
 
 /// What a thread that installs or deletes something reports.
 enum News {
@@ -61,6 +73,9 @@ pub enum Mode {
 /// The zoom level in percent. It is here because the window messages need it while the state is in use.
 static ZOOM: AtomicU32 = AtomicU32::new(100);
 
+/// Threads that compute an expected size. They delete their samples before the program ends.
+static GUESSING: AtomicUsize = AtomicUsize::new(0);
+
 /// What the blur of the windows depends on: effect, menu blur, dark colors, background color.
 type Glass = (i32, bool, bool, u32);
 
@@ -73,7 +88,12 @@ struct Ui {
     areas: [Vec<(Rect, Hit)>; 2],
     hover: [Hit; 2],
     /// The slider that the mouse holds, and its area.
-    drag: Option<(Num, Rect)>,
+    drag: Option<(Knob, Rect)>,
+    /// True while the mouse holds the second handle of a part.
+    drag_end: bool,
+    loader: Loader,
+    /// The number of the last request for an expected size, and how to stop it.
+    guess: (usize, Arc<AtomicBool>),
     glass: Option<Glass>,
     /// The picture file and the blur that were loaded last.
     picture: Option<(PathBuf, i32)>,
@@ -197,6 +217,9 @@ pub fn run(mode: Mode) -> Result<()> {
             areas: Default::default(),
             hover: Default::default(),
             drag: None,
+            drag_end: false,
+            loader: Loader::default(),
+            guess: Default::default(),
             glass: None,
             picture: None,
             picture_request: 0,
@@ -226,6 +249,10 @@ pub fn run(mode: Mode) -> Result<()> {
         }
         // Dropped here, so that Direct2D closes before COM does.
         UI.with(|u| *u.borrow_mut() = None);
+        // The PDF part of Windows can keep a program busy for half a minute while it closes. Everything is
+        // saved at this point, so the process ends without waiting for it.
+        use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+        let _ = TerminateProcess(GetCurrentProcess(), 0);
     }
     Ok(())
 }
@@ -385,6 +412,152 @@ impl Ui {
             }
         });
         self.areas[0] = hits.areas;
+        if self.state.setup.is_some() {
+            return;
+        }
+        if std::mem::take(&mut self.state.panel_changed) {
+            redraw(self.main);
+        }
+        let mut wants = std::mem::take(&mut self.state.wants);
+        let missing = |p: &&PathBuf| !self.state.facts.contains_key(*p);
+        // Facts about images come first, because they are quick and give each file its shape.
+        let mut facts: Vec<&PathBuf> = self.state.files.iter().filter(missing).collect();
+        facts.sort_by_key(|p| detect(p).is_none_or(|f| f.cat != crate::formats::Cat::Image));
+        let quick = facts.iter().take(40).map(|p| Want::Facts((*p).clone()));
+        wants.splice(0..0, quick);
+        let window = self.main.0 as usize;
+        self.loader.want(wants, move |want, got| unsafe {
+            let raw = Box::into_raw(Box::new((want, got)));
+            if PostMessageW(Some(HWND(window as _)), WM_LOADED, WPARAM(0), LPARAM(raw as isize)).is_err() {
+                drop(Box::from_raw(raw));
+            }
+        });
+    }
+
+    fn loaded(&mut self, want: Want, got: Got) {
+        self.loader.received(&want);
+        let s = &mut self.state;
+        match (want, got) {
+            (Want::Facts(path), Got::Facts(facts)) if s.files.contains(&path) => {
+                s.facts.insert(path, facts);
+            }
+            (Want::Thumb(path, size), Got::Thumb(picture)) if s.files.contains(&path) => {
+                s.thumbs.insert(path, (size, picture));
+            }
+            (Want::Shot(path, place, false), Got::Shot(shot)) if s.files.get(s.selected) == Some(&path) => {
+                s.before = Some((path, place, shot));
+            }
+            (Want::Shot(path, place, true), Got::Shot(shot)) if s.made.get(s.selected) == Some(&Some(path.clone())) => {
+                s.after = Some((path, place, shot));
+            }
+            _ => {}
+        }
+        redraw(self.main);
+    }
+
+    /// Computes the expected size after a short wait. Earlier requests stop.
+    fn guess_soon(&mut self) {
+        self.guess.1.store(true, Ordering::Relaxed);
+        self.guess.0 += 1;
+        let s = &mut self.state;
+        let ready = s.target.is_some() && s.can_start() && s.setup.is_none() && s.settings.on(Flag::Panel);
+        // After a conversion the real size is known.
+        if !ready || s.last.is_some() {
+            s.expected = Expected::Unknown;
+            return;
+        }
+        s.expected = Expected::Working;
+        unsafe {
+            SetTimer(Some(self.main), GUESS_TIMER, 350, None);
+        }
+    }
+
+    fn guess_now(&mut self) {
+        unsafe {
+            let _ = KillTimer(Some(self.main), GUESS_TIMER);
+        }
+        // Holding a slider would start many of these.
+        if self.drag.is_some() || self.state.expected != Expected::Working || self.state.running.is_some() {
+            return;
+        }
+        let Some(plan) = self.plan() else { return };
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.guess.1 = cancel.clone();
+        let (window, request) = (self.main.0 as usize, self.guess.0);
+        let mut files = self.state.files.clone();
+        // The right panel shows how the selected file will look.
+        if !plan.tool.is_some_and(Tool::joins) {
+            let last = files.len() - 1;
+            files.swap(0, self.state.selected.min(last));
+        }
+        GUESSING.fetch_add(1, Ordering::Relaxed);
+        std::thread::spawn(move || unsafe {
+            setup::enter_worker_thread();
+            let work = || preview::guess(&files, &plan, loader::LARGE, &cancel);
+            let guess = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or(None);
+            GUESSING.fetch_sub(1, Ordering::Relaxed);
+            let raw = Box::into_raw(Box::new(guess));
+            if PostMessageW(Some(HWND(window as _)), WM_GUESS, WPARAM(request), LPARAM(raw as isize)).is_err() {
+                drop(Box::from_raw(raw));
+            }
+        });
+    }
+
+    fn guessed(&mut self, request: usize, guess: Option<Guess>) {
+        if request != self.guess.0 || self.state.last.is_some() {
+            return;
+        }
+        let s = &mut self.state;
+        s.expected = guess.as_ref().map_or(Expected::Unknown, |g| Expected::About(g.bytes));
+        if let Some(after) = guess.and_then(|g| g.after) {
+            s.after = Some((PathBuf::new(), 0.0, Some(Shot::new(after))));
+        }
+        redraw(self.main);
+    }
+
+    /// What the user chose, or nothing without a target.
+    fn plan(&self) -> Option<engine::Plan> {
+        let s = &self.state;
+        Some(engine::Plan { to: s.target?, tool: s.tool, options: s.active_options(), settings: s.settings.clone() })
+    }
+
+    /// Call this after a change of the options.
+    fn options_changed(&mut self) {
+        let s = &mut self.state;
+        // The options belong to the next conversion, so the last result goes away.
+        if s.last.take().is_some() {
+            s.marks.fill(Mark::Waiting);
+            s.made.fill(None);
+            s.results.clear();
+            s.status = Status::Idle;
+        }
+        s.after = None;
+        self.guess_soon();
+        self.redraw();
+    }
+
+    fn select_file(&mut self, i: usize) {
+        if i < self.state.files.len() && i != self.state.selected {
+            self.state.select(i);
+            self.state.show_selected = true;
+            let image = self.state.target.is_some_and(|t| t.family == crate::formats::Family::Image);
+            if image && self.state.last.is_none() {
+                self.guess_soon();
+            }
+            self.redraw();
+        }
+    }
+
+    fn step_file(&mut self, step: i32) {
+        self.select_file((self.state.selected as i32 + step).max(0) as usize);
+    }
+
+    fn choose_tool(&mut self, tool: Option<Tool>) {
+        if self.state.running.is_none() {
+            self.state.set_tool(tool);
+            self.refresh_disk();
+            self.guess_soon();
+        }
     }
 
     fn paint_popup(&mut self) {
@@ -493,6 +666,7 @@ impl Ui {
         self.hide_menu();
         let any = self.state.add_files(files);
         self.refresh_disk();
+        self.guess_soon();
         // The obvious next step is to pick the target, so open that menu.
         if any && self.state.target.is_none() {
             self.show_menu(MenuKind::Target);
@@ -552,10 +726,18 @@ impl Ui {
         self.refresh_disk();
     }
 
-    fn hold_folder(&mut self, hit: Hit, lparam: LPARAM) -> bool {
+    fn hold(&mut self, hit: Hit, lparam: LPARAM) -> bool {
+        if let Hit::File(index) = hit {
+            self.hide_menu();
+            self.select_file(index);
+            if self.state.running.is_none() {
+                self.state.tile_drag = Some(Drag { index, from: self.point(lparam), moved: false });
+            }
+            return true;
+        }
         let Hit::Folder(index) = hit else { return false };
         self.hide_menu();
-        self.state.folder_drag = Some(FolderDrag { index, from: self.point(lparam), moved: false });
+        self.state.folder_drag = Some(Drag { index, from: self.point(lparam), moved: false });
         true
     }
 
@@ -583,7 +765,35 @@ impl Ui {
         redraw(self.main);
     }
 
-    fn drop_folder(&mut self) {
+    /// Moves the held file to the place under the mouse.
+    fn drag_tile(&mut self, lparam: LPARAM) {
+        let (x, y) = self.point(lparam);
+        let Some(drag) = &mut self.state.tile_drag else { return };
+        drag.moved |= (x - drag.from.0).abs() > 6.0 || (y - drag.from.1).abs() > 6.0;
+        if !drag.moved {
+            return;
+        }
+        let index = drag.index;
+        let place = |n: usize| self.areas[0].iter().find(|a| a.1 == Hit::File(n)).map(|a| a.0);
+        let over = (0..self.state.files.len()).filter_map(|n| Some((n, place(n)?))).find(|(_, r)| r.contains(x, y));
+        if let Some((to, r)) = over.filter(|o| o.0 != index) {
+            // In the same row the mouse must pass the middle. Otherwise two pictures swap forever.
+            let other_row = place(index).is_none_or(|own| (own.y - r.y).abs() > 2.0);
+            if other_row || (to > index) == (x > r.x + r.w / 2.0) {
+                self.state.move_file(index, to);
+                if let Some(drag) = &mut self.state.tile_drag {
+                    drag.index = to;
+                }
+                self.paint_main();
+            }
+        }
+        redraw(self.main);
+    }
+
+    fn drop_held(&mut self) {
+        if self.state.tile_drag.take().is_some() {
+            redraw(self.main);
+        }
         if let Some(drag) = self.state.folder_drag.take() {
             if drag.moved {
                 self.save_settings();
@@ -646,6 +856,10 @@ impl Ui {
 
     fn programs_changed(&mut self) {
         engine::refresh_engines();
+        // FFmpeg can show files that had no picture before.
+        self.state.facts.clear();
+        self.state.thumbs.clear();
+        self.guess_soon();
         if self.state.running.is_none() && self.state.target.is_some_and(|t| !self.state.fits(t)) {
             self.state.target = None;
         }
@@ -701,12 +915,14 @@ impl Ui {
     /// True while a thread works. The window closes after that, so that no half-finished files stay.
     fn busy(&self) -> bool {
         self.state.running.is_some()
+            || GUESSING.load(Ordering::Relaxed) > 0
             || self.state.tasks.iter().any(Task::working)
             || self.state.setup.as_ref().is_some_and(|s| matches!(s.phase, Phase::Working(..)))
     }
 
     fn stop_all(&mut self) {
         self.stop();
+        self.guess.1.store(true, Ordering::Relaxed);
         for task in &self.state.tasks {
             if let Task::Working { cancel, .. } = task {
                 cancel.store(true, Ordering::Relaxed);
@@ -721,8 +937,13 @@ impl Ui {
         if self.state.running.is_some() {
             return;
         }
+        if self.state.target != Some(fmt) {
+            // Choices for one format rarely fit another. The chosen part does.
+            self.state.options = Options { range: self.state.options.range, ..Default::default() };
+        }
         self.state.target = Some(fmt);
         self.state.status = Status::Idle;
+        self.options_changed();
         if self.state.settings.on(Flag::AutoStart) {
             self.start();
         }
@@ -757,10 +978,11 @@ impl Ui {
     }
 
     fn slide(&mut self, lparam: LPARAM) {
-        let Some((num, r)) = self.drag else { return };
+        let Some((knob, r)) = self.drag else { return };
         // The area is 8 wider than the track on both sides.
         let x = lparam.0 as i16 as f32 / scale(self.main);
         let part = ((x - r.x - 8.0) / (r.w - 16.0)).clamp(0.0, 1.0);
+        let Knob::Num(num) = knob else { return self.slide_option(knob, part as f64) };
         let range = num.range();
         let value = range.min + (part * (range.max - range.min) as f32).round() as i32;
         if value != self.state.settings.num(num) {
@@ -769,10 +991,55 @@ impl Ui {
         }
     }
 
-    fn end_slide(&mut self) {
-        if self.drag.take().is_some() {
-            self.save_settings();
+    /// Moves a slider of the right panel. `part` is between 0 and 1.
+    fn slide_option(&mut self, knob: Knob, part: f64) {
+        let s = &mut self.state;
+        let (first, last) = s.range_ends();
+        let pages = s.in_pages();
+        let value = first + part * (last - first);
+        let value = if pages { value.round() } else { (value * 10.0).round() / 10.0 };
+        match knob {
+            Knob::Quality => s.options.quality = 10 + (part * 90.0).round() as u32,
+            Knob::Place => s.chosen_place = Some(if pages { value - 1.0 } else { value.min((last - 0.1).max(0.0)) }),
+            Knob::Range => {
+                let (mut a, mut b) = s.options.range.unwrap_or((first, last));
+                let least = if pages { 0.0 } else { 0.1 };
+                if self.drag_end {
+                    b = value.max(a + least).min(last);
+                } else {
+                    a = value.min(b - least).max(first);
+                }
+                let now = if self.drag_end { b } else { a };
+                s.options.range = (a > first || b < last).then_some((a, b));
+                s.chosen_place = Some(if pages { now - 1.0 } else { now.min((last - 0.1).max(0.0)) });
+            }
+            Knob::Num(_) => {}
         }
+        redraw(self.main);
+    }
+
+    fn end_slide(&mut self) {
+        match self.drag.take() {
+            Some((Knob::Num(_), _)) => self.save_settings(),
+            Some((Knob::Quality | Knob::Range, _)) => self.options_changed(),
+            _ => {}
+        }
+    }
+
+    fn hold_slider(&mut self, knob: Knob, lparam: LPARAM) {
+        self.hide_menu();
+        if knob != Knob::Place && self.state.running.is_some() && !matches!(knob, Knob::Num(_)) {
+            return;
+        }
+        self.drag = self.areas[0].iter().rev().find(|a| a.1 == Hit::Slide(knob)).map(|a| (knob, a.0));
+        if let (Knob::Range, Some((_, r))) = (knob, self.drag) {
+            // The mouse takes the nearest handle.
+            let (first, last) = self.state.range_ends();
+            let (a, b) = self.state.options.range.unwrap_or((first, last));
+            let at = first + ((self.point(lparam).0 - r.x - 8.0) / (r.w - 16.0)) as f64 * (last - first);
+            self.drag_end = if a == b { at > a } else { (at - a).abs() > (at - b).abs() };
+        }
+        self.slide(lparam);
     }
 
     /// Posted, because Windows sends more messages that need the state.
@@ -796,6 +1063,9 @@ impl Ui {
                 self.window_command(if maximized { SC_RESTORE } else { SC_MAXIMIZE });
             }
             // A click on an open menu's button closes it.
+            Hit::Source if self.state.tool.is_some() => {
+                return self.state.running.is_none().then_some(Later::PickFiles(None));
+            }
             Hit::Source if open != Some(MenuKind::Source) => self.show_menu(MenuKind::Source),
             Hit::Target if open != Some(MenuKind::Target) => self.show_menu(MenuKind::Target),
             Hit::Fonts if open != Some(MenuKind::Font) => self.show_menu(MenuKind::Font),
@@ -804,6 +1074,24 @@ impl Ui {
             Hit::CloseSettings => self.state.page = None,
             Hit::Modal | Hit::File(_) => {}
             Hit::New => self.new_conversion(),
+            Hit::Tool(tool) => self.choose_tool(Some(tool).filter(|t| self.state.tool != Some(*t))),
+            Hit::Option(control, value) if self.state.running.is_none() => {
+                let o = &mut self.state.options;
+                match control {
+                    Control::Side => o.side = value,
+                    Control::Fps => o.fps = value,
+                    Control::Kbps => o.kbps = value,
+                    Control::Dpi => o.dpi = value,
+                    Control::Limit => o.limit = value,
+                    Control::Cut => o.cut = if value == 0 { Cut::Pages } else { Cut::Range },
+                    Control::Quality | Control::Range => {}
+                }
+                self.options_changed();
+            }
+            Hit::Option(..) => {}
+            Hit::After(on) => self.state.show_after = on,
+            Hit::Large(on) => self.state.large = on,
+            Hit::Step(step) => self.step_file(step),
             Hit::Quick(i) => {
                 if let Some(fmt) = self.state.favorites().get(i).copied().filter(|f| self.state.fits(f)) {
                     self.set_target(fmt);
@@ -825,11 +1113,13 @@ impl Ui {
             Hit::RemoveFile(i) => {
                 self.state.remove_file(i);
                 self.refresh_disk();
+                self.guess_soon();
             }
             Hit::AddFiles if self.state.running.is_none() => return Some(Later::PickFiles(None)),
             Hit::AddFiles => {}
             Hit::ClearFiles => {
                 self.state.set_files(vec![]);
+                self.guess_soon();
             }
             Hit::Start => self.start(),
             Hit::Stop => self.stop(),
@@ -859,6 +1149,9 @@ impl Ui {
                     save_recent(if on { &self.state.recent } else { &[] });
                 }
                 self.save_settings();
+                if matches!(flag, Flag::Strip | Flag::Panel) && self.state.last.is_none() {
+                    self.guess_soon();
+                }
             }
             Hit::Set(num, value) => {
                 self.state.settings.set_num(num, value);
@@ -956,8 +1249,7 @@ impl Ui {
     fn new_conversion(&mut self) {
         if self.state.running.is_none() {
             self.state.set_files(vec![]);
-            self.state.target = None;
-            self.refresh_disk();
+            self.choose_tool(None);
         }
     }
 
@@ -975,6 +1267,10 @@ impl Ui {
             VK_ESCAPE if in_menu => self.hide_menu(),
             VK_ESCAPE if self.state.page.is_some() => {
                 self.state.page = None;
+                self.redraw();
+            }
+            VK_ESCAPE if self.state.large => {
+                self.state.large = false;
                 self.redraw();
             }
             VK_ESCAPE => self.stop(),
@@ -1004,6 +1300,15 @@ impl Ui {
                 self.open_page((self.state.page.unwrap_or(0) + step) % count);
             }
             VK_RETURN if self.state.page.is_none() => self.start(),
+            VK_SPACE if self.state.page.is_none() && !self.state.files.is_empty() => {
+                self.state.large = !self.state.large;
+                self.redraw();
+            }
+            VK_LEFT if self.state.page.is_none() => self.step_file(-1),
+            VK_RIGHT if self.state.page.is_none() => self.step_file(1),
+            VK_DELETE if self.state.page.is_none() && self.state.running.is_none() => {
+                return self.click(0, Hit::RemoveFile(self.state.selected));
+            }
             _ => {}
         }
         None
@@ -1049,21 +1354,27 @@ impl Ui {
     }
 
     fn start(&mut self) {
-        let Some(to) = self.state.target.filter(|_| self.state.can_start()) else { return };
+        let Some(plan) = self.plan().filter(|_| self.state.can_start()) else { return };
+        self.guess.1.store(true, Ordering::Relaxed);
+        self.guess.0 += 1;
+        let same = plan.tool.is_none();
+        let to = plan.to;
         // Files of a mixed selection that already have the target format need no work.
         let state = &mut self.state;
-        state.batch = (0..state.files.len()).filter(|i| detect(&state.files[*i]) != Some(to)).collect();
+        state.batch = (0..state.files.len()).filter(|i| !same || detect(&state.files[*i]) != Some(to)).collect();
         state.marks.fill(Mark::Waiting);
         state.last = None;
+        state.made.fill(None);
+        state.after = None;
         let before = state.batch.iter().filter_map(|i| state.sizes.get(*i)).sum();
         let files: Vec<PathBuf> = state.batch.iter().map(|i| state.files[*i].clone()).collect();
-        let settings = self.state.settings.clone();
+        let total = if plan.tool.is_some_and(Tool::joins) { 1 } else { files.len() };
         let cancel = Arc::new(AtomicBool::new(false));
         self.state.running = Some(cancel.clone());
         self.state.results.clear();
         self.state.failures.clear();
         self.state.notes.clear();
-        self.state.status = Status::Working { done: 0, total: files.len(), progress: 0.0 };
+        self.state.status = Status::Working { done: 0, total, progress: 0.0 };
         self.started = std::time::Instant::now();
         self.before = before;
         let window = self.main.0 as usize;
@@ -1072,7 +1383,7 @@ impl Ui {
                 PostMessageW(Some(HWND(window as _)), m, WPARAM(w), LPARAM(l)).is_ok()
             };
             let shown = AtomicU32::new(0);
-            engine::run_batch(&files, to, &settings, &cancel, &|event| match event {
+            engine::run_batch(&files, &plan, &cancel, &|event| match event {
                 Event::Progress(p) => {
                     let p = (p * 200.0) as u32;
                     if shown.swap(p, Ordering::Relaxed) != p {
@@ -1100,8 +1411,13 @@ impl Ui {
     fn file_done(&mut self, event: Event) {
         let Event::Done(i, result) = event else { return };
         let i = self.state.batch.get(i).copied().unwrap_or(0);
-        if let Some(mark) = self.state.marks.get_mut(i) {
-            *mark = if result.is_ok() { Mark::Done } else { Mark::Failed };
+        let mark = if result.is_ok() { Mark::Done } else { Mark::Failed };
+        let made = result.as_ref().ok().and_then(|o| o.files.first().cloned());
+        let whole = self.state.tool.is_some_and(Tool::joins);
+        for n in if whole { 0..self.state.files.len() } else { i..i + 1 } {
+            if let (Some(m), Some(slot)) = (self.state.marks.get_mut(n), self.state.made.get_mut(n)) {
+                (*m, *slot) = (mark, made.clone());
+            }
         }
         match result {
             Ok(o) => {
@@ -1150,8 +1466,13 @@ fn finish(hwnd: HWND, later: Option<Option<Later>>) {
     match later.flatten() {
         None => {}
         Some(Later::PickFiles(fmt)) => {
+            let tool = with(|ui| ui.state.tool).flatten();
             let pattern = match fmt {
                 Some(f) => (f.name, f.exts.to_vec()),
+                None if tool.is_some() => {
+                    let fits = FORMATS.iter().filter(|f| tool.is_some_and(|t| t.accepts(f)));
+                    ("Files for this tool", fits.flat_map(|f| f.exts).copied().collect())
+                }
                 None => ("All formats", FORMATS.iter().flat_map(|f| f.exts).copied().collect()),
             };
             if let Ok(files) = pick(hwnd, Some(pattern), true) {
@@ -1399,6 +1720,8 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                         ui.slide(lparam);
                     } else if ui.state.folder_drag.is_some() {
                         ui.drag_folder(lparam);
+                    } else if ui.state.tile_drag.is_some() {
+                        ui.drag_tile(lparam);
                     } else {
                         ui.mouse_move(0, hwnd, ui.hit(0, lparam));
                     }
@@ -1415,10 +1738,8 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
             WM_LBUTTONDOWN => {
                 let held = with(|ui| {
                     let hit = ui.hit(0, lparam);
-                    let Hit::Slide(num) = hit else { return ui.hold_folder(hit, lparam) };
-                    ui.hide_menu();
-                    ui.drag = ui.areas[0].iter().rev().find(|a| a.1 == Hit::Slide(num)).map(|a| (num, a.0));
-                    ui.slide(lparam);
+                    let Hit::Slide(knob) = hit else { return ui.hold(hit, lparam) };
+                    ui.hold_slider(knob, lparam);
                     true
                 });
                 if held == Some(true) {
@@ -1433,7 +1754,7 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                 return LRESULT(0);
             }
             WM_LBUTTONUP => {
-                with(Ui::drop_folder);
+                with(Ui::drop_held);
                 let _ = ReleaseCapture();
                 return LRESULT(0);
             }
@@ -1441,6 +1762,7 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                 with(|ui| {
                     ui.end_slide();
                     ui.state.folder_drag = None;
+                    ui.state.tile_drag = None;
                 });
             }
             WM_MOUSEWHEEL => {
@@ -1450,8 +1772,16 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                         ui.state.edit_menu(|m| m.scroll -= delta * view::ROW * 2.0);
                     } else if ui.state.page.is_some() {
                         ui.state.page_scroll = (ui.state.page_scroll - delta * 90.0).clamp(0.0, ui.state.page_room);
-                    } else {
-                        ui.state.scroll_files(ui.state.files_scroll - delta * view::FILE_ROW * 2.0);
+                    } else if !ui.state.large {
+                        let mut p = POINT { x: lparam.0 as i16 as i32, y: (lparam.0 >> 16) as i16 as i32 };
+                        let _ = ScreenToClient(hwnd, &mut p);
+                        let k = scale(hwnd);
+                        let s = &mut ui.state;
+                        if s.panel_area.contains(p.x as f32 / k, p.y as f32 / k) {
+                            s.panel_scroll = (s.panel_scroll - delta * 70.0).clamp(0.0, s.panel_room);
+                        } else {
+                            s.files_scroll = (s.files_scroll - delta * 80.0).clamp(0.0, s.files_room);
+                        }
                     }
                     ui.redraw();
                 });
@@ -1472,6 +1802,20 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                     ui.state.caret = !ui.state.caret;
                     redraw(ui.popup);
                 });
+                return LRESULT(0);
+            }
+            WM_TIMER if wparam.0 == GUESS_TIMER => {
+                with(Ui::guess_now);
+                return LRESULT(0);
+            }
+            WM_LOADED => {
+                let (want, got) = *Box::from_raw(lparam.0 as *mut (Want, Got));
+                with(|ui| ui.loaded(want, got));
+                return LRESULT(0);
+            }
+            WM_GUESS => {
+                let guess = *Box::from_raw(lparam.0 as *mut Option<Guess>);
+                with(|ui| ui.guessed(wparam.0, guess));
                 return LRESULT(0);
             }
             WM_DROPFILES => {

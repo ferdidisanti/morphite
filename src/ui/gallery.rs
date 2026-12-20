@@ -1,0 +1,241 @@
+//! The files as pictures. Each one keeps its own shape, and the rows fill the width.
+
+use super::gfx::{Align::*, Canvas, Font::*, Rect, rect};
+use super::loader::Want;
+use super::state::{Hit, Mark, State, file_size};
+use super::view::*;
+use crate::engine::preview::clock;
+use crate::formats::{Cat, Family, Fmt, detect};
+
+const GAP: f32 = 12.0;
+/// The name and the size below a picture.
+const LABEL: f32 = 40.0;
+/// A smaller picture is hard to recognize, so more files scroll instead.
+const LOW: f32 = 104.0;
+const HIGH: f32 = 560.0;
+
+/// Places pictures in rows. `shapes` are width divided by height.
+/// The pictures are as large as possible. Returns their places and the height of everything.
+pub fn arrange(shapes: &[f32], w: f32, h: f32) -> (Vec<Rect>, f32) {
+    let height = |rows: &[(usize, usize, f32)]| rows.iter().map(|r| r.2 + LABEL).sum::<f32>() + GAP * (rows.len().max(1) - 1) as f32;
+    let mut size = (h - LABEL).clamp(LOW, HIGH);
+    let mut rows = break_rows(shapes, w, size);
+    while height(&rows) > h && size > LOW {
+        size = (size - 8.0).max(LOW);
+        rows = break_rows(shapes, w, size);
+    }
+    let total = height(&rows);
+    let fits = total <= h + 0.5;
+    let mut y = if fits { (h - total) / 2.0 } else { 0.0 };
+    let mut places = vec![];
+    for (from, to, tall) in rows {
+        let used = shapes[from..to].iter().sum::<f32>() * tall + GAP * (to - from - 1) as f32;
+        let mut x = if fits { (w - used) / 2.0 } else { 0.0 };
+        for shape in &shapes[from..to] {
+            places.push(rect(x, y, shape * tall, tall));
+            x += shape * tall + GAP;
+        }
+        y += tall + LABEL + GAP;
+    }
+    (places, total)
+}
+
+/// Splits the pictures into rows of about the height `size`. Each row is `(first, end, height)`.
+fn break_rows(shapes: &[f32], w: f32, size: f32) -> Vec<(usize, usize, f32)> {
+    let tall = |from: usize, to: usize| (w - GAP * (to - from - 1) as f32) / shapes[from..to].iter().sum::<f32>();
+    let mut rows = vec![];
+    let mut from = 0;
+    for i in 0..shapes.len() {
+        let with = tall(from, i + 1);
+        if with > size {
+            continue;
+        }
+        // The row is full. The last picture stays if that changes the height less than moving it down.
+        let without = if i > from { tall(from, i) } else { f32::MAX };
+        if size - with > without - size && without < size * 1.4 {
+            rows.push((from, i, without));
+            from = i;
+            if tall(from, i + 1) > size {
+                continue;
+            }
+        }
+        rows.push((from, i + 1, tall(from, i + 1)));
+        from = i + 1;
+    }
+    if from < shapes.len() {
+        rows.push((from, shapes.len(), size));
+    }
+    rows
+}
+
+/// The shape of a tile. Very long pictures get a frame that leaves room for the name.
+fn shape(s: &State, i: usize) -> f32 {
+    let file = &s.files[i];
+    let thumb = s.thumbs.get(file).and_then(|t| t.1.as_ref()).map(|b| b.w as f32 / b.h.max(1) as f32);
+    let known = thumb.or_else(|| s.facts.get(file).map(|f| f.ratio).filter(|r| *r > 0.0));
+    let usual = || match detect(file).map(|f| f.cat) {
+        Some(Cat::Image) => 1.3,
+        Some(Cat::Video) => 1.6,
+        Some(Cat::Audio | Cat::Archive) => 1.0,
+        _ => 0.8,
+    };
+    known.unwrap_or_else(usual).clamp(0.5, 3.4)
+}
+
+/// True if the file can have a picture.
+pub fn has_picture(f: Fmt) -> bool {
+    matches!(f.family, Family::Image | Family::Video | Family::Audio | Family::Pdf)
+}
+
+/// The sizes to load, so that small changes of the window load nothing.
+fn load_size(pixels: f32) -> u32 {
+    [160, 240, 360, 540, 810].into_iter().find(|s| *s as f32 >= pixels).unwrap_or(1215)
+}
+
+pub fn gallery(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
+    let shapes: Vec<f32> = (0..s.files.len()).map(|i| shape(s, i)).collect();
+    // Keeps the scroll bar away from the pictures.
+    let (places, total) = arrange(&shapes, area.w - 14.0, area.h - 6.0);
+    let total = total + 6.0;
+    s.files_room = (total - area.h).max(0.0);
+    s.files_scroll = s.files_scroll.clamp(0.0, s.files_room);
+    if s.show_selected {
+        s.show_selected = false;
+        if let Some(r) = places.get(s.selected) {
+            s.files_scroll = s.files_scroll.clamp((r.y + r.h + LABEL - area.h).max(0.0), r.y.max(0.0)).min(s.files_room);
+        }
+    }
+    c.clip(area);
+    hits.range = Some((area.y, area.y + area.h));
+    let mut visible = vec![];
+    for (i, place) in places.iter().enumerate() {
+        let r = rect(area.x + 7.0 + place.x, area.y + 3.0 + place.y - s.files_scroll, place.w, place.h);
+        if r.y + r.h + LABEL < area.y || r.y > area.y + area.h {
+            continue;
+        }
+        visible.push(i);
+        tile(c, s, hits, i, r);
+    }
+    hits.range = None;
+    c.unclip();
+    scroll_bar(c, area, total, s.files_scroll);
+
+    let k = c.scale();
+    for &i in &visible {
+        let file = &s.files[i];
+        let need = places[i].w.max(places[i].h) * k;
+        let have = s.thumbs.get(file).map(|t| t.0 as f32);
+        let good = have.is_some_and(|h| h >= need.min(1215.0) && h <= need * 3.0 || h == load_size(need) as f32);
+        if !good && detect(file).is_some_and(has_picture) {
+            s.wants.push(Want::Thumb(file.clone(), load_size(need)));
+        }
+    }
+    // Pictures out of sight only use memory.
+    if s.thumbs.len() > visible.len() + 120 {
+        let keep: Vec<_> = visible.iter().map(|i| s.files[*i].clone()).collect();
+        s.thumbs.retain(|p, _| keep.contains(p));
+    }
+}
+
+fn tile(c: &mut Canvas, s: &State, hits: &mut Hits, i: usize, r: Rect) {
+    let file = &s.files[i];
+    let format = detect(file);
+    let whole = rect(r.x, r.y, r.w, r.h + LABEL);
+    let hover = hits.add(whole, Hit::File(i));
+    let cross = rect(r.x + r.w - 28.0, r.y + 4.0, 24.0, 24.0);
+    let over_cross = s.running.is_none() && hits.add(cross, Hit::RemoveFile(i));
+    let radius = small_radius(c);
+    let held = s.tile_drag.as_ref().is_some_and(|d| d.moved && d.index == i);
+
+    let facts = s.facts.get(file);
+    if let Some(b) = s.thumbs.get(file).and_then(|t| t.1.as_ref()) {
+        let shown = c.rounded_picture(b, r, radius);
+        if shown.w < r.w - 1.0 || shown.h < r.h - 1.0 {
+            c.stroke(r, radius, c.t.ink(0.08));
+        }
+    } else {
+        c.fill(r, radius, c.t.ink(0.06));
+        if let Some(text) = facts.and_then(|f| f.text.as_ref()) {
+            let size = (r.h / 18.0).clamp(6.5, 12.0);
+            c.paragraph(text, rect(r.x + 10.0, r.y + 30.0, r.w - 14.0, r.h - 34.0), size, c.t.ink(DIM));
+        } else {
+            let icon = format.map_or('\u{E8A5}', |f| category_icon(f.cat));
+            c.icon(icon, r, (r.h * 0.26).clamp(22.0, 64.0), c.t.ink(FAINT));
+        }
+    }
+    if i == s.selected || held {
+        // Two lines, so that the mark shows on any picture.
+        c.stroke(rect(r.x - 2.0, r.y - 2.0, r.w + 4.0, r.h + 4.0), radius + 2.0, c.t.accent);
+        c.stroke(rect(r.x - 1.0, r.y - 1.0, r.w + 2.0, r.h + 2.0), radius + 1.0, c.t.accent);
+    }
+
+    let mut badge = format.map_or(String::new(), |f| f.name.to_string());
+    if s.tool.is_some_and(|t| t.joins()) {
+        badge = format!("{}   {badge}", i + 1);
+    }
+    let w = c.measure(&badge, Medium, 10.5) + 12.0;
+    if w < r.w - 8.0 {
+        let place = rect(r.x + 5.0, r.y + 5.0, w, 18.0);
+        c.fill(place, 4.0, BLACK.alpha(0.58));
+        c.text(&badge, place, Medium, 10.5, Center, WHITE.alpha(0.92));
+    }
+    if over_cross || hover && s.running.is_none() {
+        c.circle(cross.x + 12.0, cross.y + 12.0, 11.0, BLACK.alpha(if over_cross { 0.85 } else { 0.6 }));
+        c.icon(glyph::REMOVE, cross, 9.0, WHITE.alpha(0.95));
+    }
+    let (icon, color) = match s.marks.get(i) {
+        Some(Mark::Done) => (glyph::CHECK, GREEN),
+        Some(Mark::Failed) => (glyph::WARNING, WARM),
+        _ => (' ', WHITE),
+    };
+    if icon != ' ' {
+        let (x, y) = (r.x + r.w - 16.0, r.y + r.h - 16.0);
+        c.circle(x, y, 11.0, BLACK.alpha(0.75));
+        c.icon(icon, rect(x - 11.0, y - 11.0, 22.0, 22.0), 11.0, color);
+    }
+
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    let ink = c.t.ink(if hover || i == s.selected { TEXT } else { DIM + 0.16 });
+    c.text(&name, rect(r.x - 2.0, r.y + r.h + 3.0, r.w + 4.0, 18.0), Regular, 12.0, Center, ink);
+    let mut about = file_size(s.sizes.get(i).copied().unwrap_or(0));
+    if let Some(f) = facts {
+        if f.seconds > 0.0 {
+            about += &format!(", {}", clock(f.seconds));
+        } else if f.pages > 0 {
+            about += &format!(", {} page{}", f.pages, if f.pages == 1 { "" } else { "s" });
+        }
+    }
+    c.text(&about, rect(r.x - 2.0, r.y + r.h + 19.0, r.w + 4.0, 16.0), Regular, 11.0, Center, c.t.ink(FAINT + 0.05));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fewer_files_are_larger() {
+        let first = |n: usize| arrange(&vec![1.5; n], 550.0, 360.0).0[0].h;
+        assert!(first(1) > first(2) && first(2) > first(4) && first(4) >= first(8));
+        assert!(first(1) <= 360.0 - LABEL);
+    }
+
+    #[test]
+    fn many_files_scroll_and_stay_large_enough() {
+        let shapes: Vec<f32> = (0..300).map(|i| [0.5, 1.0, 1.5, 3.4][i % 4]).collect();
+        let (places, total) = arrange(&shapes, 550.0, 360.0);
+        assert!(total > 2000.0);
+        assert!(places.iter().all(|r| r.h >= LOW * 0.75 && r.x >= -0.1 && r.x + r.w <= 550.5), "{places:?}");
+    }
+
+    #[test]
+    fn pictures_never_overlap() {
+        for n in 1..40 {
+            let shapes: Vec<f32> = (0..n).map(|i| 0.5 + (i * 37 % 20) as f32 / 6.6).collect();
+            let (places, _) = arrange(&shapes, 400.0 + n as f32 * 9.0, 300.0);
+            assert_eq!(places.len(), n);
+            for p in places.windows(2) {
+                assert!(p[1].x >= p[0].x + p[0].w + GAP - 0.1 || p[1].y >= p[0].y + p[0].h + LABEL, "{p:?}");
+            }
+        }
+    }
+}
