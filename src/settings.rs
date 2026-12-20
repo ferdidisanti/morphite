@@ -26,9 +26,23 @@ pub enum Flag {
     ProgramsNote,
     /// Opens the format menu when files arrive.
     AskTarget,
+    /// Shows Compress in the sidebar.
+    Compress,
+    /// Compresses as soon as files are added.
+    CompressStart,
+    /// Adds "-small" to the name of a compressed file.
+    Suffix,
 }
 
-const FLAGS: [(&str, bool); 13] = [
+/// What the main window does with the files.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Tool {
+    Convert,
+    /// Makes files smaller and keeps their format.
+    Compress,
+}
+
+const FLAGS: [(&str, bool); 16] = [
     ("quiet", false),
     ("strip_metadata", false),
     ("lossless_only", false),
@@ -42,6 +56,9 @@ const FLAGS: [(&str, bool); 13] = [
     ("blur_menus", true),
     ("programs_note", true),
     ("ask_target", true),
+    ("compress", true),
+    ("compress_start", false),
+    ("compress_suffix", true),
 ];
 
 /// Settings that hold a number. Choices store the index of the option. The order matches `NUMS`.
@@ -67,6 +84,10 @@ pub enum Num {
     SideWidth,
     /// The width of the details sidebar.
     PanelWidth,
+    /// The quality of compressed files.
+    Quality,
+    /// Compresses to a quality (0) or to a size (1).
+    CompressBy,
 }
 
 pub struct Range {
@@ -94,7 +115,7 @@ const fn stepped(step: i32, range: Range) -> Range {
     Range { step, ..range }
 }
 
-const NUMS: [Range; 16] = [
+const NUMS: [Range; 18] = [
     range("background", 0, 2, 0, ""),
     range("image_fit", 0, 2, 0, ""),
     range("image_blur", 0, 60, 0, " px"),
@@ -111,6 +132,8 @@ const NUMS: [Range; 16] = [
     range("office", 0, 1, 0, ""),
     range("sidebar_width", 180, 420, 264, " px"),
     range("details_width", 248, 420, 264, " px"),
+    stepped(5, range("compress_quality", 10, 100, 75, "")),
+    range("compress_by", 0, 1, 0, ""),
 ];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -118,9 +141,11 @@ pub enum Paint {
     Background,
     Accent,
     Text,
+    /// The accent color of Compress.
+    Compress,
 }
 
-const PAINTS: [(&str, u32); 3] = [("background_color", 0x0B0A10), ("accent_color", 0x7C5CFF), ("text_color", AUTO)];
+const PAINTS: [(&str, u32); 4] = [("background_color", 0x0B0A10), ("accent_color", 0x7C5CFF), ("text_color", AUTO), ("compress_color", 0x14B8A6)];
 
 /// The text color that follows the background.
 pub const AUTO: u32 = 0xFF00_0000;
@@ -133,6 +158,8 @@ pub struct Settings {
     paints: [u32; PAINTS.len()],
     /// `None` saves next to the original file.
     pub out_dir: Option<PathBuf>,
+    /// The same for compressed files.
+    pub compress_dir: Option<PathBuf>,
     /// The folders below the drop area, in the order of the user.
     pub folders: Vec<PathBuf>,
     pub image: Option<PathBuf>,
@@ -149,6 +176,7 @@ impl Default for Settings {
             nums: std::array::from_fn(|i| NUMS[i].default),
             paints: PAINTS.map(|p| p.1),
             out_dir: None,
+            compress_dir: None,
             folders: vec![],
             image: None,
             font: String::new(),
@@ -220,6 +248,7 @@ impl Settings {
         for (key, value) in text.lines().filter_map(|l| l.split_once('=')) {
             match key {
                 "out_dir" => s.out_dir = path(value),
+                "compress_dir" => s.compress_dir = path(value),
                 "folder" => s.folders.extend(path(value)),
                 "image" => s.image = path(value),
                 "font" => s.font = value.into(),
@@ -241,23 +270,36 @@ impl Settings {
         }
         // Version 0.1.0 had one folder and no list.
         if let Some(dir) = s.out_dir.clone() {
-            s.add_folder(dir);
+            s.add_folder(Tool::Convert, dir);
         }
         s
     }
 
-    /// Adds a folder to the list, if it is new, and saves files there from now on.
-    pub fn add_folder(&mut self, folder: PathBuf) {
+    /// Adds a folder to the list, if it is new, and saves the files of this tool there from now on.
+    pub fn add_folder(&mut self, tool: Tool, folder: PathBuf) {
         if !self.folders.contains(&folder) {
             self.folders.push(folder.clone());
         }
-        self.out_dir = Some(folder);
+        *self.dir_mut(tool) = Some(folder);
+    }
+
+    /// Where a tool saves its files. `None` is next to the original file.
+    pub fn dir(&self, tool: Tool) -> &Option<PathBuf> {
+        if tool == Tool::Compress { &self.compress_dir } else { &self.out_dir }
+    }
+
+    pub fn dir_mut(&mut self, tool: Tool) -> &mut Option<PathBuf> {
+        if tool == Tool::Compress { &mut self.compress_dir } else { &mut self.out_dir }
     }
 
     /// Removes a folder from the list. The folder on the disk stays.
     pub fn remove_folder(&mut self, i: usize) {
-        if i < self.folders.len() && self.out_dir.as_ref() == Some(&self.folders.remove(i)) {
-            self.out_dir = None;
+        if i >= self.folders.len() {
+            return;
+        }
+        let folder = self.folders.remove(i);
+        for dir in [&mut self.out_dir, &mut self.compress_dir] {
+            dir.take_if(|d| *d == folder);
         }
     }
 
@@ -270,8 +312,9 @@ impl Settings {
 
     fn format(&self) -> String {
         let mut text = format!(
-            "out_dir={}\nimage={}\nfont={}\nfavorites={}\n",
+            "out_dir={}\ncompress_dir={}\nimage={}\nfont={}\nfavorites={}\n",
             path_text(&self.out_dir),
+            path_text(&self.compress_dir),
             path_text(&self.image),
             self.font,
             self.favorites.join(",")
@@ -358,15 +401,15 @@ mod tests {
     fn folders_keep_their_order() {
         let mut s = Settings::parse("out_dir=C:/old");
         assert_eq!(s.folders, [PathBuf::from("C:/old")]);
-        s.add_folder("C:/b".into());
-        s.add_folder("C:/c".into());
-        s.add_folder("C:/b".into());
+        s.add_folder(Tool::Convert, "C:/b".into());
+        s.add_folder(Tool::Compress, "C:/c".into());
+        s.add_folder(Tool::Convert, "C:/b".into());
         s.move_folder(2, 0);
         s.move_folder(0, 3);
         assert_eq!(s.folders, ["C:/c", "C:/old", "C:/b"].map(PathBuf::from));
         assert_eq!(Settings::parse(&s.format()), s);
         s.remove_folder(0);
-        assert_eq!(s.out_dir, Some("C:/b".into()));
+        assert_eq!((&s.out_dir, &s.compress_dir), (&Some("C:/b".into()), &None));
         s.remove_folder(1);
         assert_eq!((s.out_dir, s.folders.len()), (None, 1));
     }

@@ -1,14 +1,15 @@
 //! Draws the window and the menus. Each function also records which areas can be clicked.
 
 use super::gfx::{Align::*, Canvas, Color, Font::*, Rect, rect};
-use super::state::{Choice, FOLDER_ACTIONS, Hit, Knob, Menu, MenuKind, Phase, Setup, State, Status, Task, ago, file_size};
+use super::state::{Choice, Expected, FOLDER_ACTIONS, Hit, Knob, Menu, MenuKind, Phase, Setup, State, Status, Task, ago, file_size, folder_name, less};
 use super::{gallery, panel};
 use crate::engine::engines;
+use crate::engine::options::{self, goal_text, place_of};
 use crate::engine::parts::Part;
 use crate::engine::setup::app_dir;
 use crate::formats::{Cat, Fmt, Quality, detect, quality};
 use crate::keys::{ACTIONS, Action};
-use crate::settings::{Flag, Num, Paint};
+use crate::settings::{Flag, Num, Paint, Tool};
 
 /// Glyphs from the icon font that ships with Windows.
 pub mod glyph {
@@ -20,6 +21,7 @@ pub mod glyph {
     pub const CHEVRON: char = '\u{E70D}';
     pub const ADD: char = '\u{E710}';
     pub const CONVERT: char = '\u{E8AB}';
+    pub const COMPRESS: char = '\u{E73F}';
     pub const STOP: char = '\u{E71A}';
     pub const SEARCH: char = '\u{E721}';
     pub const CHECK: char = '\u{E73E}';
@@ -299,7 +301,7 @@ pub fn tip_text(s: &State, hit: Hit) -> Option<String> {
         Hit::Toggle(Flag::Panel) => ("Show the details", Some(Action::Details)),
         Hit::AddFolder => ("Add a folder for new files", None),
         Hit::Forget(_) | Hit::RemoveFile(_) => ("Take off the list", None),
-        Hit::Start if s.can_start() => ("Convert", Some(Action::Convert)),
+        Hit::Start if s.can_start() => (if s.compress() { "Compress" } else { "Convert" }, Some(Action::Convert)),
         Hit::Stop => ("Cancel", Some(Action::Cancel)),
         _ => return None,
     };
@@ -553,8 +555,8 @@ fn folder_chips(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, name
             continue;
         };
         let selected = match i {
-            0 => s.settings.out_dir.is_none(),
-            _ => s.settings.out_dir.as_ref() == s.settings.folders.get(i - 1),
+            0 => s.out_dir().is_none(),
+            _ => s.out_dir().as_ref() == s.settings.folders.get(i - 1),
         };
         let hover = hits.add(r, Hit::Folder(i));
         let held = s.folder_drag.as_ref().is_some_and(|d| d.moved && d.index == i);
@@ -578,7 +580,19 @@ fn sidebar(c: &mut Canvas, s: &mut State, hits: &mut Hits, width: f32) {
         c.text("Morphite", rect(48.0, 8.0, width - 56.0, 28.0), Medium, 14.0, Left, c.t.ink(TEXT));
 
         let mut y = 54.0;
-        side_row(c, hits, &mut y, width, glyph::ADD, "New conversion", "", TEXT, Hit::New);
+        if s.settings.on(Flag::Compress) || s.compress() {
+            for (tool, icon, name) in [(Tool::Convert, glyph::CONVERT, "Convert"), (Tool::Compress, glyph::COMPRESS, "Compress")] {
+                let chosen = s.tool == tool;
+                if chosen {
+                    c.fill(rect(8.0, y, width - 16.0, 30.0), small_radius(c), c.t.accent.alpha(0.26));
+                }
+                let strength = if chosen { TEXT } else if s.running.is_some() { FAINT } else { DIM + 0.1 };
+                side_row(c, hits, &mut y, width, icon, name, "", strength, Hit::Tool(tool));
+                y += 2.0;
+            }
+            y += 10.0;
+        }
+        side_row(c, hits, &mut y, width, glyph::ADD, if s.compress() { "New files" } else { "New conversion" }, "", TEXT, Hit::New);
 
         y += 12.0;
         recent_list(c, s, hits, y, width);
@@ -596,7 +610,7 @@ fn recent_list(c: &mut Canvas, s: &mut State, hits: &mut Hits, mut y: f32, width
     c.text("Recent", rect(16.0, y, width - 24.0, 24.0), Regular, 11.5, Left, c.t.ink(FAINT));
     if s.recent.is_empty() {
         let hint = rect(16.0, y + 26.0, width - 28.0, 24.0);
-        return c.text("Converted files appear here", hint, Regular, 12.0, Left, c.t.ink(FAINT));
+        return c.text("New files appear here", hint, Regular, 12.0, Left, c.t.ink(FAINT));
     }
     let w = c.measure("Clear all", Regular, 11.5) + 14.0;
     let clear = rect(width - 10.0 - w, y + 1.0, w, 22.0);
@@ -672,7 +686,9 @@ fn center(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
     names.extend(s.folder_names());
     let (places, chips_h) = place_chips(c, &names, w);
     // A low window gets a lower drop area.
-    let mut rest = 46.0 + 20.0 + 62.0 + 12.0 + 12.0 + chips_h + 32.0;
+    let compress = s.compress();
+    let bar_h = if compress { 110.0 } else { 62.0 };
+    let mut rest = 46.0 + 20.0 + bar_h + 12.0 + 12.0 + chips_h + 32.0;
     let mut room = c.h - TITLE_HEIGHT - rest - 8.0;
     // In a low window the files need the place of the title.
     let title = !some || room >= 250.0;
@@ -684,14 +700,15 @@ fn center(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
     let total = rest + drop_h;
     let mut y = ((c.h - total) / 2.0).max(TITLE_HEIGHT).round();
     if title {
-        c.text("What should we convert?", rect(x, y, w, 46.0), Regular, 28.0, Center, c.t.ink(TEXT));
+        let question = if compress { "What should we compress?" } else { "What should we convert?" };
+        c.text(question, rect(x, y, w, 46.0), Regular, 28.0, Center, c.t.ink(TEXT));
         y += 66.0;
     } else {
         y += 6.0;
     }
 
-    // The sentence: Convert [select] to [select].
-    let line = rect(x, y, w, 62.0);
+    // The sentence: Convert [select] to [select], or Compress [select].
+    let line = rect(x, y, w, bar_h);
     panel(c, line, 0.05);
     let word = |c: &mut Canvas, x: f32, text: &str| {
         let w = c.measure(text, Regular, 15.0);
@@ -700,12 +717,18 @@ fn center(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
     };
     let source = s.source_label();
     let menu_open = |s: &State, kind| s.menu.as_ref().is_some_and(|m| m.kind == kind);
-    let at = word(c, x + 18.0, "Convert");
+    let at = word(c, x + 18.0, if compress { "Compress" } else { "Convert" });
     let r = select_box(c, hits, at, y + 14.0, source.as_deref(), menu_open(s, MenuKind::Source), Hit::Source);
     s.anchors.0 = r;
-    let at = word(c, r.x + r.w + 10.0, "to");
-    let open = menu_open(s, MenuKind::Target);
-    s.anchors.1 = select_box(c, hits, at, y + 14.0, s.target.map(|t| t.name), open, Hit::Target);
+    if compress {
+        let from = r.x + r.w + 10.0;
+        shrunk_size(c, s, rect(from, y + 14.0, (x + w - 62.0 - from).max(0.0), 34.0));
+        shrink_options(c, s, hits, rect(x + 14.0, y + 62.0, w - 28.0, 34.0));
+    } else {
+        let at = word(c, r.x + r.w + 10.0, "to");
+        let open = menu_open(s, MenuKind::Target);
+        s.anchors.1 = select_box(c, hits, at, y + 14.0, s.target.map(|t| t.name), open, Hit::Target);
+    }
 
     let running = s.running.is_some();
     let ready = running || s.can_start();
@@ -717,12 +740,12 @@ fn center(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
         (c.t.ink(0.10), c.t.ink(FAINT))
     };
     c.circle(go.x + 17.0, go.y + 17.0, 17.0, fill);
-    c.icon(if running { glyph::STOP } else { glyph::CONVERT }, go, 15.0, ink);
+    c.icon(if running { glyph::STOP } else if compress { glyph::COMPRESS } else { glyph::CONVERT }, go, 15.0, ink);
     if let Status::Working { progress, .. } = &s.status {
-        let track = rect(x + 14.0, y + 59.5, w - 28.0, 2.0);
+        let track = rect(x + 14.0, y + bar_h - 2.5, w - 28.0, 2.0);
         c.fill(rect(track.x, track.y, track.w * progress, 2.0), 1.0, c.t.accent);
     }
-    y += 74.0;
+    y += bar_h + 12.0;
 
     // The drop area.
     let drop = rect(x, y, w, drop_h);
@@ -778,6 +801,51 @@ fn center(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
             c.text(text, status, Regular, 12.5, Center, ink);
         }
         Status::Failed(text) => c.text(text, status, Regular, 12.5, Center, c.t.status(WARM)),
+    }
+}
+
+/// The size of all files, and how small they get.
+fn shrunk_size(c: &mut Canvas, s: &State, r: Rect) {
+    let before: u64 = s.sizes.iter().sum();
+    let (after, about) = match (&s.last, s.expected) {
+        (Some(last), _) => (last.after, ""),
+        (_, Expected::About(bytes)) => (bytes, "about "),
+        _ => return,
+    };
+    if after * 100 >= before * 99 {
+        return;
+    }
+    let small = format!("{about}{} smaller", less(before, after));
+    let long = format!("{} to {}, {small}", file_size(before), file_size(after));
+    let text = if c.measure(&long, Regular, 13.0) < r.w { long } else { small };
+    if c.measure(&text, Regular, 13.0) < r.w {
+        c.text(&text, r, Regular, 13.0, Right, c.t.status(GREEN));
+    }
+}
+
+/// The second line of Compress: to a quality or to a size, with the slider for it.
+fn shrink_options(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect) {
+    let size = s.by_size();
+    let choices = [("Quality", !size, Hit::Set(Num::CompressBy, 0)), ("File size", size, Hit::Set(Num::CompressBy, 1))];
+    segmented(c, hits, r.x, r.y + 2.0, &choices);
+    let x = r.x + segments_width(c, &choices) + 22.0;
+    let right = r.x + r.w;
+    let track = rect(x, r.y + 15.0, (right - 84.0 - x).max(40.0), 4.0);
+    if size {
+        let goal = options::Control::Goal;
+        let stops = s.stops(goal);
+        if stops.is_empty() {
+            let hint = rect(x, r.y, right - x, r.h);
+            return c.text("Add a file to choose its size", hint, Regular, 12.5, Left, c.t.ink(FAINT));
+        }
+        panel::slider(c, hits, s, track, &[place_of(&stops, s.goal())], stops.len() as i32 - 1, Knob::Option(goal));
+        panel::number(c, hits, s, right, r.y + 5.0, &goal_text(s.goal()), Knob::Option(goal), false);
+    } else {
+        let (value, range, knob) = (s.settings.num(Num::Quality), Num::Quality.range(), Knob::Num(Num::Quality));
+        let text = if value == range.max { "Highest".into() } else { value.to_string() };
+        let part = (value - range.min) as f32 / (range.max - range.min) as f32;
+        panel::slider(c, hits, s, track, &[part], range.steps(), knob);
+        panel::number(c, hits, s, right, r.y + 5.0, &text, knob, false);
     }
 }
 
@@ -1014,7 +1082,7 @@ enum Control {
     Slider(Num),
     Key(Action),
     Colors(Paint, &'static [u32]),
-    Folder,
+    Folder(Tool),
     Button(String, Hit),
     Text(String),
     /// Text, then a button.
@@ -1032,13 +1100,14 @@ fn row(title: &'static str, about: &'static str, control: Control) -> Row {
 }
 
 /// The page that shows FFmpeg and LibreOffice.
-pub const PROGRAMS: usize = 3;
-const SHORTCUTS: usize = 4;
-const ABOUT: usize = 5;
-pub const PAGES: [(char, &str); 6] = [
+pub const PROGRAMS: usize = 4;
+const SHORTCUTS: usize = 5;
+const ABOUT: usize = 6;
+pub const PAGES: [(char, &str); 7] = [
     ('\u{E9E9}', "General"),
     ('\u{E790}', "Appearance"),
-    (glyph::CONVERT, "Conversion"),
+    (glyph::CONVERT, "Convert"),
+    (glyph::COMPRESS, "Compress"),
     (glyph::DOWNLOAD, "Programs"),
     (glyph::KEYBOARD, "Shortcuts"),
     (glyph::INFO, "About"),
@@ -1056,6 +1125,7 @@ fn page_rows(s: &State, page: usize) -> Vec<(&'static str, Vec<Row>)> {
             ("Layout", vec![
                 row("Sidebar", "New conversion and recent files", Toggle(Flag::Sidebar)),
                 row("Details panel", "Preview, options, expected size and file details", Toggle(Flag::Panel)),
+                row("Show Compress", "The tool that makes files smaller", Toggle(Flag::Compress)),
                 row("Sidebar width", "Or drag its edge. A double-click resets it", Slider(Num::SideWidth)),
                 row("Details width", "Or drag its edge. A double-click resets it", Slider(Num::PanelWidth)),
             ]),
@@ -1119,12 +1189,24 @@ fn page_rows(s: &State, page: usize) -> Vec<(&'static str, Vec<Row>)> {
         }
         2 => vec![
             ("Output", vec![
-                row("Save to", "", Folder),
+                row("Save to", "", Folder(Tool::Convert)),
                 row("Remove metadata", "Location, camera, author and tags", Toggle(Flag::Strip)),
                 row("Lossless formats only", "Hides formats that lose data", Toggle(Flag::Lossless)),
             ]),
             ("Documents", vec![row("Word, Excel and PowerPoint files", office_note(set), Choice(Num::Office, &["LibreOffice", "Microsoft Office"]))]),
             ("Speed", vec![row("Use less CPU", "Half of the threads, so other apps stay fast", Toggle(Flag::Quiet))]),
+        ],
+        3 => vec![
+            ("Compress to", vec![
+                row("Aim", "File size keeps each file under a limit", Choice(Num::CompressBy, &["Quality", "File size"])),
+                row("Compression quality", "Lower numbers make smaller files", Slider(Num::Quality)),
+            ]),
+            ("New files", vec![
+                row("Save compressed files to", "", Folder(Tool::Compress)),
+                row("Add \"-small\" to the name", "photo.jpg becomes photo-small.jpg", Toggle(Flag::Suffix)),
+                row("Compress at once", "Start as soon as you add files", Toggle(Flag::CompressStart)),
+            ]),
+            ("Look", vec![row("Compress accent", "The color of this tool", Colors(Paint::Compress, ACCENTS))]),
         ],
         PROGRAMS => {
             let e = engines();
@@ -1138,7 +1220,7 @@ fn page_rows(s: &State, page: usize) -> Vec<(&'static str, Vec<Row>)> {
                     if office.is_empty() {
                         row("Microsoft Office", "A paid program, so Morphite cannot install it", found(false))
                     } else {
-                        row("Microsoft Office", "It can replace LibreOffice, see Conversion", Text(office.join(", ")))
+                        row("Microsoft Office", "It can replace LibreOffice, see Convert", Text(office.join(", ")))
                     },
                     row("Microsoft Edge", "Web pages, Markdown and text to PDF", found(e.edge)),
                 ]),
@@ -1153,7 +1235,8 @@ fn page_rows(s: &State, page: usize) -> Vec<(&'static str, Vec<Row>)> {
             };
             let keys = |from: Action, to: Action| ACTIONS[from as usize..=to as usize].iter().map(|a| key(a.action)).collect();
             vec![
-                ("Conversion", keys(Action::ChooseFiles, Action::New)),
+                ("Tools", keys(Action::ToolConvert, Action::ToolCompress)),
+                ("Files", keys(Action::ChooseFiles, Action::New)),
                 ("Format menu", keys(Action::PickRow, Action::NextTab)),
                 ("Window", keys(Action::Settings, Action::ZoomReset)),
             ]
@@ -1229,6 +1312,10 @@ const ALSO: &[(&str, &str)] = &[
     ("Details panel", "hide show preview"),
     ("Remove metadata", "privacy exif gps"),
     ("Save to", "folder output location destination"),
+    ("Compress accent", "colour theme highlight"),
+    ("Compression quality", "smaller size"),
+    ("Save compressed files to", "folder output location destination"),
+    ("Show Compress", "hide tool sidebar"),
     ("Use less CPU", "quiet performance threads"),
     ("Play a sound", "notification"),
     ("Recent list", "history"),
@@ -1501,11 +1588,12 @@ fn setting(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect, item: &Row) 
             }
             edge = x - 13.0;
         }
-        Control::Folder => {
-            let own = s.settings.out_dir.is_some();
-            let label = if own { s.folder_label() } else { "Choose".into() };
+        Control::Folder(tool) => {
+            let dir = s.settings.dir(*tool);
+            let own = dir.is_some();
+            let label = dir.as_ref().map_or("Choose".into(), |d| folder_name(d));
             let label: String = if label.chars().count() > 22 { label.chars().take(20).chain("...".chars()).collect() } else { label };
-            let items = [("Original folder", !own, Hit::SaveBeside), (label.as_str(), own, Hit::SaveFolder)];
+            let items = [("Original folder", !own, Hit::SaveBeside(*tool)), (label.as_str(), own, Hit::SaveFolder(*tool))];
             edge = right - segments_width(c, &items);
             segmented(c, hits, edge, y, &items);
         }

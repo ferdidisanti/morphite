@@ -8,8 +8,8 @@ A file converter for Windows 11 that works offline. It is one 8 MB program writt
 
 The [latest release](https://github.com/ferdidisanti/morphite/releases/latest) has two versions of the same program:
 
-- `morphite-0.7.3-setup.exe` installs Morphite for your user account, without an administrator. It adds Morphite to the Start menu and to the list of installed apps.
-- `morphite-0.7.3-portable.zip` needs no installation. Unpack it and open `morphite.exe`.
+- `morphite-0.8.0-setup.exe` installs Morphite for your user account, without an administrator. It adds Morphite to the Start menu and to the list of installed apps.
+- `morphite-0.8.0-portable.zip` needs no installation. Unpack it and open `morphite.exe`.
 
 Images, PDF pages, tables and archives work right away. Other files need a free program:
 
@@ -43,6 +43,18 @@ The sidebar has the recent files. The cross on a row takes that file off the lis
 - Result: the effect on quality and the expected size. Morphite converts up to three files, or short samples of a video, to estimate the size.
 - Details: resolution, codec, length, and the metadata in the file, such as the GPS location or the author. Morphite reads EXIF, XMP and PNG text in pictures, the details of a camera in HEIC and RAW photos, the tags of video and sound, and the properties of PDF, Office, OpenDocument and RTF files.
 
+### Compress
+
+Compress in the sidebar makes files smaller and keeps their format. It works with JPG, PNG, WebP, AVIF and GIF pictures, with videos, and with MP3, M4A, AAC, OGG, Opus and WMA sound. Formats that always keep everything, such as BMP, WAV and FLAC, cannot get smaller this way. Convert can change them into a smaller format.
+
+1. Drop files on the window.
+2. Choose Quality or File size, and move the slider.
+3. Press Enter or click the button.
+
+Quality 75 is the first value. Lower numbers make smaller files. At the highest quality, a PNG keeps every pixel and only gets packed better. Below that, a PNG keeps up to 256 colors. File size keeps each file under a limit such as 500 KB or 8 MB. You can type the unit after the number: 300k or 2m.
+
+A new file gets "-small" in its name, such as photo-small.jpg. If the new file would not be smaller, Morphite keeps the original and saves nothing. The bar shows the size of all files before and after, and each file shows its own sizes. Compress has its own page in the settings: the first quality, the folder for new files, the name, its own accent color, and a switch to start as soon as you add files. "Show Compress" in Settings, General hides it from the sidebar.
+
 Each sidebar has its own width. Drag its inner edge to change it, and double-click the edge to reset it. Both can be hidden. Rest the mouse on an icon to see its name.
 
 The gear at the bottom left opens the settings: colors, background (a color, your own image, or see-through with blur), pattern, panel opacity, font, text size, zoom (100 to 200%), shortcuts, what happens after a conversion, and the program for Office files. Start typing there to search for a setting.
@@ -57,12 +69,13 @@ These are the first shortcuts. You can change all of them except the last one in
 | Ctrl+K | Open the target menu |
 | Ctrl+1 to Ctrl+9 | Pick a row in the menu |
 | Tab | Next category |
-| Enter | Convert |
+| Enter | Convert or compress |
 | Esc | Close the menu, or cancel |
 | Space | Large preview |
 | Left, Right | Select another file |
 | Delete | Take the selected file off the list |
 | Ctrl+N | New conversion |
+| Alt+1, Alt+2 | Open Convert, open Compress |
 | Ctrl+B | Show or hide the sidebar |
 | Ctrl+D | Show or hide the details sidebar |
 | Ctrl+, | Settings |
@@ -74,6 +87,14 @@ It also runs from a terminal:
 ```powershell
 morphite --to webp --out C:\pictures photo.png scan.tiff
 ```
+
+Or, to make files smaller:
+
+```powershell
+morphite --compress --under 500 photo.jpg clip.mp4
+```
+
+`--under` is the limit in KB. Without it, `--compress` uses quality 75, and `--quality` changes that.
 
 PowerShell does not wait for the program to finish. Add `| Out-Host` to make it wait.
 

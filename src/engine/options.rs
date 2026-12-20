@@ -14,19 +14,25 @@ pub struct Options {
     pub dpi: u32,
     /// The largest size of a new file, in millions of bytes.
     pub limit: u32,
+    /// The same limit in thousands of bytes, for files that keep their format.
+    pub goal: u32,
     /// The first and the last second, or the first and the last page.
     pub range: Option<(f64, f64)>,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { quality: 0, side: 0, fps: 0, kbps: 0, dpi: 300, limit: 0, range: None }
+        Options { quality: 0, side: 0, fps: 0, kbps: 0, dpi: 300, limit: 0, goal: 0, range: None }
     }
 }
 
 impl Options {
     pub fn limit_bytes(&self) -> u64 {
-        self.limit as u64 * 1_000_000
+        if self.goal > 0 { self.goal as u64 * 1000 } else { self.limit as u64 * 1_000_000 }
+    }
+
+    pub fn limit_text(&self) -> String {
+        if self.goal > 0 { goal_text(self.goal) } else { format!("{} MB", self.limit) }
     }
 
     pub fn get(&self, control: Control) -> u32 {
@@ -37,6 +43,7 @@ impl Options {
             Control::Kbps => self.kbps,
             Control::Dpi => self.dpi,
             Control::Limit => self.limit,
+            Control::Goal => self.goal,
             Control::Range => 0,
         }
     }
@@ -50,6 +57,7 @@ impl Options {
             Control::Kbps => self.kbps = value,
             Control::Dpi => self.dpi = value,
             Control::Limit => self.limit = value,
+            Control::Goal => self.goal = value,
             Control::Range => {}
         }
     }
@@ -64,6 +72,8 @@ pub enum Control {
     Kbps,
     Dpi,
     Limit,
+    /// The largest size of a compressed file.
+    Goal,
     Range,
 }
 
@@ -79,6 +89,8 @@ impl Control {
             Control::Dpi => &[72, 96, 150, 200, 300, 400, 600],
             Control::Limit if still(to) => &[1, 2, 3, 4, 5, 8, 10, 20, 0],
             Control::Limit => &[2, 5, 10, 25, 50, 100, 250, 500, 0],
+            Control::Goal if still(to) => &[50, 100, 200, 300, 500, 750, 1000, 2000, 3000, 5000, 10000],
+            Control::Goal => &[500, 1000, 2000, 5000, 8000, 10000, 16000, 25000, 50000, 100_000, 250_000, 500_000, 1_000_000],
             Control::Quality | Control::Range => &[],
         }
     }
@@ -108,8 +120,26 @@ impl Control {
             Control::Kbps => (32, 320),
             Control::Dpi => (36, 1200),
             Control::Limit => (1, 10000),
+            Control::Goal => (10, 10_000_000),
             Control::Range => (0, 0),
         }
+    }
+}
+
+/// A size such as "500 KB" or "2.5 MB". Counts in thousands, like the limits of web sites.
+pub fn goal_text(goal: u32) -> String {
+    if goal < 1000 { format!("{goal} KB") } else { format!("{} MB", goal as f64 / 1000.0) }
+}
+
+/// The bit rate of compressed sound for a quality. 0 is the highest quality.
+pub fn sound_rate(quality: u32) -> u32 {
+    match quality {
+        0 | 95.. => 256,
+        85.. => 192,
+        70.. => 128,
+        55.. => 96,
+        35.. => 64,
+        _ => 48,
     }
 }
 
@@ -203,6 +233,7 @@ pub fn only(options: &Options, shown: &[Control]) -> Options {
         kbps: if on(Control::Kbps) { options.kbps } else { first.kbps },
         dpi: if on(Control::Dpi) { options.dpi } else { first.dpi },
         limit: if on(Control::Limit) { options.limit } else { first.limit },
+        goal: if on(Control::Goal) { options.goal } else { first.goal },
         range: options.range.filter(|_| on(Control::Range)),
     }
 }
@@ -250,6 +281,14 @@ mod tests {
         assert_eq!(Control::Side.stops_below(jpg, true, 0).len(), 11);
         assert_eq!(Control::Side.stops_below(mp4, false, 720), [144, 240, 360, 480, 0]);
         assert_eq!(Control::Fps.stops_below(mp4, false, 25), [10, 12, 15, 20, 24, 0]);
+    }
+
+    #[test]
+    fn small_sizes_count_in_thousands() {
+        assert_eq!([500, 1000, 2500].map(goal_text), ["500 KB", "1 MB", "2.5 MB"]);
+        let o = Options { goal: 200, ..Default::default() };
+        assert_eq!((o.limit_bytes(), o.limit_text()), (200_000, "200 KB".into()));
+        assert!(sound_rate(0) > sound_rate(75) && sound_rate(75) > sound_rate(10));
     }
 
     #[test]

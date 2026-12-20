@@ -7,6 +7,7 @@ pub mod media;
 mod meta;
 mod office;
 pub mod options;
+mod palette;
 pub mod parts;
 mod pdf;
 pub mod preview;
@@ -28,12 +29,14 @@ pub const CANCELLED: &str = "Cancelled";
 /// What to do with the files.
 #[derive(Clone)]
 pub struct Plan {
-    pub to: Fmt,
+    /// `None` makes each file smaller and keeps its format.
+    pub to: Option<Fmt>,
     pub options: Options,
     pub settings: Settings,
 }
 
 pub struct Outcome {
+    /// Empty if the file cannot get smaller. The note then says why.
     pub files: Vec<PathBuf>,
     /// A short fact about the result, for example that a stream was re-encoded.
     pub note: Option<String>,
@@ -56,6 +59,20 @@ impl Job<'_> {
     /// The path for the only output file.
     pub fn out(&self) -> PathBuf {
         self.work.join("out").join(format!("{}.{}", self.stem, self.to.exts[0]))
+    }
+
+    /// True if the file only has to get smaller.
+    pub fn shrinks(&self) -> bool {
+        self.from == self.to
+    }
+
+    /// The quality for formats that lose data. 100 keeps everything that the format can keep.
+    pub fn quality(&self) -> u32 {
+        match self.options.quality {
+            0 if self.shrinks() => 95,
+            0 => 100,
+            q => q,
+        }
     }
 
     /// The path for one of several output files.
@@ -167,17 +184,36 @@ fn place(from: &Path, dir: &Path) -> Res<PathBuf> {
 
 /// Converts one file.
 fn convert(file: &Path, plan: &Plan, cancel: &AtomicBool, progress: &(dyn Fn(f32) + Sync)) -> Res<Outcome> {
-    let Plan { to, options, settings } = plan;
-    let to = *to;
+    let settings = &plan.settings;
     let src = &std::path::absolute(file).map_err(err("Bad path"))?;
     if !src.is_file() {
         return Err("File not found".into());
     }
-    let (stem, from) = formats::split_name(src);
+    let (mut stem, from) = formats::split_name(src);
     let from = from.ok_or("Unknown file type")?;
-    if !formats::can_convert(from, to, &engines_for(settings)) {
-        return Err(format!("{} cannot become {}", from.name, to.name));
+    let (to, mut options) = (plan.to.unwrap_or(from), plan.options);
+    let before = src.metadata().map_or(0, |m| m.len());
+    let kept = |note: String| Ok(Outcome { files: vec![], note: Some(note) });
+    if plan.to.is_some() {
+        if !formats::can_convert(from, to, &engines_for(settings)) {
+            return Err(format!("{} cannot become {}", from.name, to.name));
+        }
+    } else {
+        if !formats::can_shrink(from, &engines_for(settings)) {
+            return Err(format!("{} files cannot get smaller in their own format", from.name));
+        }
+        let limit = options.limit_bytes();
+        if limit > 0 && before <= limit && options.side == 0 && options.fps == 0 {
+            return kept(format!("Already under {}", options.limit_text()));
+        }
+        if from.family == Family::Audio {
+            options.kbps = if limit > 0 { 0 } else { options::sound_rate(options.quality) };
+        }
+        if settings.on(crate::settings::Flag::Suffix) {
+            stem += "-small";
+        }
     }
+    let options = &options;
     let out_dir = settings.out_dir.clone().unwrap_or_else(|| src.parent().unwrap_or(Path::new(".")).to_path_buf());
     let work = make_work_dir(&out_dir)?;
     let job = Job { src, from, to, stem, work: work.0.clone(), settings, options, cancel, progress };
@@ -192,6 +228,9 @@ fn convert(file: &Path, plan: &Plan, cancel: &AtomicBool, progress: &(dyn Fn(f32
     made.sort();
     if made.is_empty() || made.iter().any(|p| std::fs::metadata(p).map_or(true, |m| m.len() == 0)) {
         return Err("The converter wrote no data".into());
+    }
+    if job.shrinks() && made.iter().filter_map(|p| p.metadata().ok()).map(|m| m.len()).sum::<u64>() >= before {
+        return kept("Already small".into());
     }
     let files = made.iter().map(|p| place(p, &out_dir)).collect::<Res<Vec<_>>>()?;
     Ok(Outcome { files, note })
@@ -288,8 +327,10 @@ pub fn run_batch(
 ) {
     let count = files.len();
     let parallel = files.iter().all(|f| {
-        formats::detect(f).is_some_and(|f| f.family == Family::Image || f.family == Family::Table)
-    }) && plan.to.id != "avif";
+        formats::detect(f).is_some_and(|f| {
+            (f.family == Family::Image || f.family == Family::Table) && plan.to.unwrap_or(f).id != "avif"
+        })
+    });
     // Decoded photos are large, so the cap also limits memory.
     let workers = if parallel { threads(&plan.settings).min(count).clamp(1, 8) } else { 1 };
     let next = AtomicUsize::new(0);

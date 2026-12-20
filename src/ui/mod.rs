@@ -11,9 +11,9 @@ use crate::engine::options::{Control, Options};
 use crate::engine::parts::{self, Part};
 use crate::engine::preview::{self, Guess};
 use crate::engine::{self, Event, setup};
-use crate::formats::{FORMATS, Fmt, detect};
+use crate::formats::{FORMATS, Fmt, can_shrink, detect};
 use crate::keys::{Action, Combo};
-use crate::settings::{AUTO, Flag, Num, Paint, Settings, save_recent};
+use crate::settings::{AUTO, Flag, Num, Paint, Settings, Tool, save_recent};
 use gfx::{Backdrop, Color, Gfx, Look, Rect, Theme};
 use loader::{Got, Loader, Shot, Want};
 use state::{
@@ -121,7 +121,7 @@ struct Ui {
 /// Work that opens a dialog or sends messages. It runs after the state is free again.
 enum Later {
     PickFiles(Option<Fmt>),
-    PickFolder,
+    PickFolder(Tool),
     PickInstallFolder,
     /// Starts Morphite with an argument, then closes this window.
     Switch(PathBuf, &'static str),
@@ -355,7 +355,7 @@ impl Ui {
         let ink = set.paint(Paint::Text);
         Theme {
             base,
-            accent: Color::rgb(set.paint(Paint::Accent)),
+            accent: Color::rgb(set.paint(if self.state.compress() { Paint::Compress } else { Paint::Accent })),
             ink: if ink == AUTO { base.contrast() } else { Color::rgb(ink) },
             panel: set.part(Num::PanelOpacity),
             radius: set.num(Num::Radius) as f32,
@@ -492,7 +492,8 @@ impl Ui {
         self.guess.1.store(true, Ordering::Relaxed);
         self.guess.0 += 1;
         let s = &mut self.state;
-        let ready = s.target.is_some() && s.can_start() && s.setup.is_none() && s.settings.on(Flag::Panel);
+        // Compress shows the size in the middle too.
+        let ready = s.can_start() && s.setup.is_none() && (s.compress() || s.settings.on(Flag::Panel));
         // After a conversion the real size is known.
         if !ready || s.last.is_some() {
             s.expected = Expected::Unknown;
@@ -566,10 +567,13 @@ impl Ui {
         redraw(self.main);
     }
 
-    /// What the user chose, or nothing without a target.
+    /// What the user chose, or nothing if Convert has no target.
     fn plan(&self) -> Option<engine::Plan> {
         let s = &self.state;
-        Some(engine::Plan { to: s.target?, options: s.active_options(), settings: s.settings.clone() })
+        let to = if s.compress() { None } else { Some(s.target?) };
+        let mut settings = s.settings.clone();
+        settings.out_dir = s.out_dir().clone();
+        Some(engine::Plan { to, options: s.active_options(), settings })
     }
 
     /// Call this after a change of the options.
@@ -594,7 +598,7 @@ impl Ui {
             self.state.select(i);
             self.state.show_selected = true;
             let image = self.state.target.is_some_and(|t| t.family == crate::formats::Family::Image);
-            if image && self.state.last.is_none() {
+            if (image || self.state.compress()) && self.state.last.is_none() {
                 self.guess_soon();
             }
             self.redraw();
@@ -724,8 +728,12 @@ impl Ui {
         self.hide_menu();
         let any = self.state.add_files(files);
         self.guess_soon();
+        if self.state.compress() {
+            if any && self.state.settings.on(Flag::CompressStart) {
+                self.start();
+            }
         // The obvious next step is to pick the target, so open that menu.
-        if any && self.state.target.is_none() && self.state.settings.on(Flag::AskTarget) {
+        } else if any && self.state.target.is_none() && self.state.settings.on(Flag::AskTarget) {
             self.show_menu(MenuKind::Target);
         }
         self.redraw();
@@ -777,7 +785,8 @@ impl Ui {
     }
 
     fn select_folder(&mut self, i: usize) {
-        self.state.settings.out_dir = i.checked_sub(1).and_then(|i| self.state.settings.folders.get(i).cloned());
+        let dir = i.checked_sub(1).and_then(|i| self.state.settings.folders.get(i).cloned());
+        *self.state.settings.dir_mut(self.state.tool) = dir;
         self.save_settings();
     }
 
@@ -969,6 +978,17 @@ impl Ui {
         self.redraw();
     }
 
+    fn open_tool(&mut self, tool: Tool) {
+        if self.state.running.is_some() || self.state.tool == tool {
+            return;
+        }
+        self.hide_menu();
+        self.state.set_tool(tool);
+        self.state.how = None;
+        self.guess_soon();
+        self.apply();
+    }
+
     fn open_page(&mut self, page: usize) {
         self.hide_menu();
         self.state.confirm = None;
@@ -1052,7 +1072,7 @@ impl Ui {
     /// Opens the field next to a slider. The old number is selected, so the first key replaces it.
     fn start_edit(&mut self, knob: Knob, end: bool) {
         let s = &mut self.state;
-        if s.running.is_some() && matches!(knob, Knob::Option(_)) {
+        if s.running.is_some() && matches!(knob, Knob::Option(_) | Knob::Num(Num::Quality)) {
             return;
         }
         let (first, last) = s.range_ends();
@@ -1063,6 +1083,7 @@ impl Ui {
                 let v = if end { b } else { a };
                 if s.in_pages() { v.to_string() } else { panel::precise(v) }
             }
+            Knob::Option(Control::Goal) => panel::goal_number(s.goal()),
             Knob::Option(control) => Some(s.value(control)).filter(|v| *v > 0).map_or(String::new(), |v| v.to_string()),
             Knob::Place if s.in_pages() => (s.place() + 1.0).to_string(),
             Knob::Place => panel::precise(s.place()),
@@ -1081,7 +1102,10 @@ impl Ui {
     fn commit_edit(&mut self) {
         let Some(edit) = self.state.edit.take() else { return };
         redraw(self.main);
-        let Some(value) = parse_number(&edit.text).filter(|_| !edit.fresh) else { return };
+        // A size can end with its unit, such as 300k or 2mb.
+        let unit = edit.text.chars().find(|c| c.is_ascii_alphabetic()).map(|c| c.to_ascii_lowercase());
+        let digits: String = edit.text.chars().filter(|c| !c.is_ascii_alphabetic()).collect();
+        let Some(value) = parse_number(&digits).filter(|_| !edit.fresh) else { return };
         let s = &mut self.state;
         let whole = value.round().clamp(0.0, 1e6);
         let (first, last) = s.range_ends();
@@ -1091,9 +1115,23 @@ impl Ui {
             Knob::Num(num) => {
                 s.settings.set_num(num, whole as i32);
                 self.save_settings();
+                self.number_changed(num);
             }
             Knob::Option(Control::Range) => {
                 self.set_end(edit.end, if pages { whole } else { value });
+                self.options_changed();
+            }
+            Knob::Option(Control::Goal) => {
+                let (low, high) = Control::Goal.limits();
+                let largest = s.stops(Control::Goal).last().copied().unwrap_or(high) as f64;
+                let unit = match unit {
+                    Some('k') => 1.0,
+                    Some(_) => 1000.0,
+                    // Without a unit, the number has the unit that the field showed. A size far too large for this file means KB.
+                    None if s.goal() >= 1000 && value * 1000.0 <= largest => 1000.0,
+                    None => 1.0,
+                };
+                s.options.goal = ((value * unit).min(high as f64).round() as u32).clamp(low, high);
                 self.options_changed();
             }
             Knob::Option(control) => {
@@ -1108,6 +1146,13 @@ impl Ui {
             Knob::Place => s.chosen_place = Some(value.clamp(first, (last - 0.1).max(0.0))),
             Knob::Zoom => s.lens.zoom_to(value as f32 / 100.0, None),
             Knob::Split | Knob::Pan | Knob::Edge(_) => {}
+        }
+    }
+
+    /// The quality of Compress is a setting, and it changes the result too.
+    fn number_changed(&mut self, num: Num) {
+        if self.state.compress() && self.state.running.is_none() && matches!(num, Num::Quality | Num::CompressBy) {
+            self.options_changed();
         }
     }
 
@@ -1202,7 +1247,11 @@ impl Ui {
                     self.set_zoom(zoom);
                 }
             }
-            Knob::Num(_) | Knob::Edge(_) => self.save_settings(),
+            Knob::Num(num) => {
+                self.save_settings();
+                self.number_changed(num);
+            }
+            Knob::Edge(_) => self.save_settings(),
             Knob::Option(_) if self.state.options != self.old_options => self.options_changed(),
             _ => {}
         }
@@ -1210,7 +1259,7 @@ impl Ui {
 
     fn hold_slider(&mut self, knob: Knob, lparam: LPARAM) {
         self.hide_menu();
-        if matches!(knob, Knob::Option(_)) && self.state.running.is_some() {
+        if matches!(knob, Knob::Option(_) | Knob::Num(Num::Quality)) && self.state.running.is_some() {
             return;
         }
         if let Knob::Edge(right) = knob {
@@ -1268,6 +1317,7 @@ impl Ui {
             Hit::Target if open != Some(MenuKind::Target) => self.show_menu(MenuKind::Target),
             Hit::Fonts if open != Some(MenuKind::Font) => self.show_menu(MenuKind::Font),
             Hit::Source | Hit::Target | Hit::Fonts => {}
+            Hit::Tool(tool) => self.open_tool(tool),
             Hit::Settings(page) => self.open_page(page),
             Hit::CloseSettings => self.state.page = None,
             Hit::Modal | Hit::Look | Hit::Off(_) => {}
@@ -1347,12 +1397,14 @@ impl Ui {
                     self.guess_soon();
                 }
             }
+            Hit::Set(Num::CompressBy, _) if self.state.running.is_some() => {}
             Hit::Set(num, value) => {
                 self.state.settings.set_num(num, value);
                 if num == Num::Office && self.state.target.is_some_and(|t| !self.state.fits(t)) {
                     self.state.target = None;
                 }
                 self.save_settings();
+                self.number_changed(num);
                 if num == Num::Background && value == 1 && self.state.settings.image.is_none() {
                     return Some(Later::PickImage);
                 }
@@ -1365,11 +1417,12 @@ impl Ui {
             }
             Hit::PickPaint(paint) => return Some(Later::PickPaint(paint)),
             Hit::PickImage => return Some(Later::PickImage),
-            Hit::SaveBeside => {
-                self.state.settings.out_dir = None;
+            Hit::SaveBeside(tool) => {
+                *self.state.settings.dir_mut(tool) = None;
                 self.save_settings();
             }
-            Hit::SaveFolder | Hit::AddFolder => return Some(Later::PickFolder),
+            Hit::SaveFolder(tool) => return Some(Later::PickFolder(tool)),
+            Hit::AddFolder => return Some(Later::PickFolder(self.state.tool)),
             // The mouse handler picks and moves folders.
             Hit::Folder(_) => {}
             Hit::SkipPart(part) => {
@@ -1426,6 +1479,7 @@ impl Ui {
                     save_recent(&[]);
                 }
                 self.save_settings();
+                self.number_changed(Num::Quality);
             }
         }
         self.redraw();
@@ -1540,7 +1594,9 @@ impl Ui {
                 self.hide_menu();
                 return Some(Later::PickFiles(None));
             }
-            Action::ChooseTarget => self.show_menu(MenuKind::Target),
+            Action::ToolConvert => self.open_tool(Tool::Convert),
+            Action::ToolCompress => self.open_tool(Tool::Compress),
+            Action::ChooseTarget if !self.state.compress() => self.show_menu(MenuKind::Target),
             Action::Convert if free => self.start(),
             Action::Cancel => self.stop(),
             Action::Preview if free => self.show_large(!self.state.large),
@@ -1588,7 +1644,8 @@ impl Ui {
 
     fn type_char(&mut self, c: char) {
         if let Some(edit) = &mut self.state.edit {
-            if c != '\u{8}' && !(c.is_ascii_digit() || ".,:".contains(c)) {
+            let size = edit.knob == Knob::Option(Control::Goal) && "kKmMbB".contains(c);
+            if c != '\u{8}' && !(c.is_ascii_digit() || ".,:".contains(c) || size) {
                 return;
             }
             if std::mem::take(&mut edit.fresh) {
@@ -1639,10 +1696,11 @@ impl Ui {
         let to = plan.to;
         // Files of a mixed selection that already have the target format need no work.
         let state = &mut self.state;
-        state.batch = (0..state.files.len()).filter(|i| detect(&state.files[*i]) != Some(to)).collect();
+        state.batch = (0..state.files.len()).filter(|i| to.is_none() || detect(&state.files[*i]) != to).collect();
         state.marks.fill(Mark::Waiting);
         state.last = None;
         state.made.fill(None);
+        state.new_sizes.fill(0);
         state.after = None;
         state.full[1] = None;
         let before = state.batch.iter().filter_map(|i| state.sizes.get(*i)).sum();
@@ -1690,10 +1748,17 @@ impl Ui {
     fn file_done(&mut self, event: Event) {
         let Event::Done(i, result) = event else { return };
         let i = self.state.batch.get(i).copied().unwrap_or(0);
-        let mark = if result.is_ok() { Mark::Done } else { Mark::Failed };
+        let mark = match &result {
+            Ok(o) if o.files.is_empty() => Mark::Kept,
+            Ok(_) => Mark::Done,
+            Err(_) => Mark::Failed,
+        };
         let made = result.as_ref().ok().and_then(|o| o.files.first().cloned());
         if let (Some(m), Some(slot)) = (self.state.marks.get_mut(i), self.state.made.get_mut(i)) {
             (*m, *slot) = (mark, made);
+        }
+        if let (Some(size), Ok(o)) = (self.state.new_sizes.get_mut(i), &result) {
+            *size = o.files.iter().filter_map(|f| f.metadata().ok()).map(|m| m.len()).sum();
         }
         match result {
             Ok(o) => {
@@ -1718,7 +1783,9 @@ impl Ui {
             self.state.status = Status::Failed(engine::CANCELLED.into());
         }
         if !self.state.results.is_empty() {
-            let after = self.state.results.iter().filter_map(|f| f.metadata().ok()).map(|m| m.len()).sum();
+            let s = &self.state;
+            let kept: u64 = s.marks.iter().zip(&s.sizes).filter(|m| *m.0 == Mark::Kept).map(|m| m.1).sum();
+            let after = kept + s.new_sizes.iter().sum::<u64>();
             let seconds = self.started.elapsed().as_secs_f32();
             self.state.last = Some(Last { before: self.before, after, seconds });
         } else {
@@ -1761,16 +1828,21 @@ fn finish(hwnd: HWND, later: Option<Option<Later>>) {
         Some(Later::PickFiles(fmt)) => {
             let pattern = match fmt {
                 Some(f) => (f.name, f.exts.to_vec()),
-                None => ("All formats", FORMATS.iter().flat_map(|f| f.exts).copied().collect()),
+                None => {
+                    let compress = with(|ui| ui.state.compress()).unwrap_or(false);
+                    let e = engine::engines();
+                    let shown = FORMATS.iter().filter(|f| !compress || can_shrink(f, &e));
+                    ("All formats", shown.flat_map(|f| f.exts).copied().collect())
+                }
             };
             if let Ok(files) = pick(hwnd, Some(pattern), true) {
                 with(|ui| ui.set_files(files));
             }
         }
-        Some(Later::PickFolder) => {
+        Some(Later::PickFolder(tool)) => {
             if let Ok(folders) = pick(hwnd, None, true) {
                 with(|ui| {
-                    folders.into_iter().for_each(|f| ui.state.settings.add_folder(f));
+                    folders.into_iter().for_each(|f| ui.state.settings.add_folder(tool, f));
                     ui.save_settings();
                 });
             }
