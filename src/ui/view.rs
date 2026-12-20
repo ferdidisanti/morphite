@@ -968,8 +968,9 @@ fn details(c: &mut Canvas, menu: &Menu, fmt: Option<Fmt>, source: Option<Fmt>, r
     let mut y = HEADER + 10.0;
     let mut item = |c: &mut Canvas, label: &str, text: &str, color: Color| {
         c.text(label, rect(r.x, y, r.w, 18.0), Regular, 11.5, Left, c.t.ink(FAINT));
-        c.paragraph(text, rect(r.x, y + 19.0, r.w, 40.0), 13.0, color);
-        y += 62.0;
+        let height = c.paragraph_height(text, r.w, 13.0).ceil();
+        c.paragraph(text, rect(r.x, y + 19.0, r.w, height + 4.0), 13.0, color);
+        y += 19.0 + height + 14.0;
     };
     let ink = c.t.ink(TEXT);
     item(c, "Name", fmt.desc, ink);

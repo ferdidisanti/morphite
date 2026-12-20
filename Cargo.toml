@@ -1,6 +1,6 @@
 [package]
 name = "morphite"
-version = "0.6.2"
+version = "0.7.0"
 edition = "2024"
 license = "MIT"
 description = "Offline file converter for Windows"
@@ -55,6 +55,7 @@ features = [
   "Win32_UI_Input_KeyboardAndMouse",
   "Win32_UI_Shell",
   "Win32_UI_Shell_Common",
+  "Win32_UI_Shell_PropertiesSystem",
   "Win32_UI_WindowsAndMessaging",
 ]
 

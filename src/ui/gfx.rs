@@ -482,6 +482,19 @@ impl Canvas<'_> {
     }
 
     /// Draws text that breaks into lines, starting at the top of the area.
+    /// The height of a paragraph with this width.
+    pub fn paragraph_height(&mut self, text: &str, w: f32, size: f32) -> f32 {
+        let Ok(format) = self.gfx.format(Font::Regular, size, Align::Left, true) else { return 0.0 };
+        let wide: Vec<u16> = text.encode_utf16().collect();
+        let mut m = DWRITE_TEXT_METRICS::default();
+        unsafe {
+            if let Ok(layout) = self.gfx.write.CreateTextLayout(&wide, &format, w, 1000.0) {
+                let _ = layout.GetMetrics(&mut m);
+            }
+        }
+        m.height
+    }
+
     pub fn paragraph(&mut self, text: &str, r: Rect, size: f32, c: Color) {
         self.draw_text(text, r, Font::Regular, size, Align::Left, true, c);
     }

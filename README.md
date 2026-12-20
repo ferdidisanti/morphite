@@ -8,8 +8,8 @@ A file converter for Windows 11 that works offline. It is one 8 MB program writt
 
 The [latest release](https://github.com/ferdidisanti/morphite/releases/latest) has two versions of the same program:
 
-- `morphite-0.6.2-setup.exe` installs Morphite for your user account, without an administrator. It adds Morphite to the Start menu and to the list of installed apps.
-- `morphite-0.6.2-portable.zip` needs no installation. Unpack it and open `morphite.exe`.
+- `morphite-0.7.0-setup.exe` installs Morphite for your user account, without an administrator. It adds Morphite to the Start menu and to the list of installed apps.
+- `morphite-0.7.0-portable.zip` needs no installation. Unpack it and open `morphite.exe`.
 
 Images, PDF pages, tables and archives work right away. Other files need a free program:
 
@@ -41,7 +41,7 @@ The sidebar has the recent files. The cross on a row takes that file off the lis
 - Preview: the image, the PDF page or the video frame. Drag the line on the picture to compare before and after. For images this works before you convert. In the large preview, the mouse wheel zooms up to 1600%, and dragging moves the picture.
 - Options for the target: quality, size, frame rate, bit rate, part of a video, or pages of a PDF. The size and the frame rate stop at the values of the selected file. Every slider shows its value. Click the number to type another one. The marks under a slider show its steps. "Keep each file under" lowers the quality and the size until the file fits.
 - Result: the effect on quality and the expected size. Morphite converts up to three files, or short samples of a video, to estimate the size.
-- Details: resolution, codec, length, and the metadata in the file, such as the GPS location.
+- Details: resolution, codec, length, and the metadata in the file, such as the GPS location or the author. Morphite reads EXIF, XMP and PNG text in pictures, the details of a camera in HEIC and RAW photos, the tags of video and sound, and the properties of PDF, Office, OpenDocument and RTF files.
 
 Each sidebar has its own width. Drag its inner edge to change it, and double-click the edge to reset it. Both can be hidden. Rest the mouse on an icon to see its name.
 
@@ -139,7 +139,7 @@ The recent list stays in memory. It is saved to disk only if you turn that on in
 
 One limit applies if you choose Microsoft Office: a DOCX, XLSX or PPTX file can link to remote pictures or templates, and Office may load them or send its own telemetry. Turn off Wi-Fi or block Office in the firewall if that matters to you.
 
-"Remove metadata" drops EXIF, location and tags from images, video and audio, and the document properties from Word files.
+"Remove metadata" drops EXIF, location and tags from images, video and audio, and the document properties from Word files. A converted picture keeps only EXIF when the switch is off: XMP, PNG text and the details of RAW photos are always left out.
 
 ## What each conversion needs
 

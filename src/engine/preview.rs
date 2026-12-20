@@ -1,6 +1,6 @@
 //! What the window shows about a file before it is converted: pictures, facts and the expected size.
 
-use super::{Job, Plan, Res, convert, image, make_work_dir, media, pdf};
+use super::{Job, Plan, Res, convert, image, make_work_dir, media, meta, pdf};
 use crate::formats::{Cat, Family, Fmt, detect};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -50,8 +50,8 @@ pub struct Facts {
     /// The number of pages of a PDF.
     pub pages: u32,
     pub rows: Vec<(&'static str, String)>,
-    /// Personal details such as the location.
-    pub meta: Vec<String>,
+    /// Personal details such as the location, or nothing if Morphite cannot read them in this format.
+    pub meta: Option<Vec<String>>,
     pub text: Option<String>,
 }
 
@@ -64,6 +64,7 @@ pub fn clock(seconds: f64) -> String {
 pub fn facts(path: &Path) -> Facts {
     let mut f = Facts { text: text(path), ..Default::default() };
     let Some(format) = detect(path) else { return f };
+    let mut block = None;
     let size = |w: u32, h: u32| ("Resolution", format!("{w} x {h}"));
     match format.cat {
         Cat::Image => {
@@ -74,7 +75,7 @@ pub fn facts(path: &Path) -> Facts {
                 if bits > 0 {
                     f.rows.push(("Color", format!("{bits} bits per channel")));
                 }
-                f.meta = exif.map(|e| read_exif(&e)).unwrap_or_default();
+                block = exif;
             }
         }
         Cat::Video | Cat::Audio => {
@@ -88,7 +89,7 @@ pub fn facts(path: &Path) -> Facts {
                 }
                 f.rows.push(("Length", clock(m.seconds)));
                 f.rows.extend(m.rows);
-                f.meta = m.meta;
+                f.meta = Some(m.meta);
             }
         }
         _ if format.family == Family::Pdf => {
@@ -101,58 +102,10 @@ pub fn facts(path: &Path) -> Facts {
         }
         _ => {}
     }
+    if !matches!(format.cat, Cat::Video | Cat::Audio) {
+        f.meta = meta::read(path, format, block);
+    }
     f
-}
-
-/// Reads the personal details from an EXIF block.
-fn read_exif(data: &[u8]) -> Vec<String> {
-    let mut found = vec![];
-    // JPEG files put this name in front of the block.
-    let data = data.strip_prefix(b"Exif\0\0").unwrap_or(data);
-    let big = data.starts_with(b"MM");
-    let short = |at: usize| -> Option<usize> {
-        let b: [u8; 2] = data.get(at..at + 2)?.try_into().ok()?;
-        Some(if big { u16::from_be_bytes(b) } else { u16::from_le_bytes(b) } as usize)
-    };
-    let long = |at: usize| -> Option<usize> {
-        let b: [u8; 4] = data.get(at..at + 4)?.try_into().ok()?;
-        Some(if big { u32::from_be_bytes(b) } else { u32::from_le_bytes(b) } as usize)
-    };
-    // The place of a value in the directory at `dir`, with its number of parts.
-    let entry = |dir: usize, tag: usize| -> Option<(usize, usize)> {
-        let count = short(dir)?;
-        (0..count).map(|i| dir + 2 + i * 12).find(|at| short(*at) == Some(tag)).and_then(|at| Some((at + 8, long(at + 4)?)))
-    };
-    let words = |dir: usize, tag: usize| -> Option<String> {
-        let (at, count) = entry(dir, tag)?;
-        let at = if count > 4 { long(at)? } else { at };
-        let text = String::from_utf8_lossy(data.get(at..at.checked_add(count)?)?).trim_matches(['\0', ' ']).to_string();
-        (!text.is_empty()).then_some(text)
-    };
-    let Some(main) = long(4) else { return found };
-    let inner = |tag| entry(main, tag).and_then(|(at, _)| long(at));
-
-    if let Some(gps) = inner(0x8825) {
-        let degrees = |tag: usize, side: usize| -> Option<f64> {
-            let at = long(entry(gps, tag)?.0)?;
-            let part = |i: usize| Some(long(at + i * 8)? as f64 / long(at + i * 8 + 4)?.max(1) as f64);
-            let value = part(0)? + part(1)? / 60.0 + part(2)? / 3600.0;
-            Some(if matches!(words(gps, side)?.as_str(), "S" | "W") { -value } else { value })
-        };
-        if let (Some(a), Some(b)) = (degrees(2, 1), degrees(4, 3)) {
-            found.push(format!("Location: {a:.4}, {b:.4}"));
-        }
-    }
-    if let Some(camera) = words(main, 0x110).or_else(|| words(main, 0x10F)) {
-        found.push(format!("Camera: {camera}"));
-    }
-    if let Some(date) = inner(0x8769).and_then(|dir| words(dir, 0x9003)).or_else(|| words(main, 0x132)) {
-        // EXIF writes the day as 2024:05:31.
-        found.push(format!("Date: {}", date.replacen(':', "-", 2)));
-    }
-    found.extend(words(main, 0x13B).map(|a| format!("Author: {a}")));
-    found.extend(words(main, 0x131).map(|a| format!("Program: {a}")));
-    found
 }
 
 /// The expected result of a conversion.
@@ -272,38 +225,6 @@ fn sample(file: &Path, plan: &Plan, look: u32, cancel: &AtomicBool, how: &mut Op
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn reads_the_location_from_exif() {
-        // Little endian: one directory with the camera and the GPS directory.
-        let mut d = b"II*\0\x08\0\0\0".to_vec();
-        let entry = |d: &mut Vec<u8>, tag: u16, kind: u16, count: u32, value: [u8; 4]| {
-            d.extend(tag.to_le_bytes());
-            d.extend(kind.to_le_bytes());
-            d.extend(count.to_le_bytes());
-            d.extend(value);
-        };
-        d.extend(2u16.to_le_bytes());
-        entry(&mut d, 0x110, 2, 4, *b"X10\0");
-        entry(&mut d, 0x8825, 4, 1, 38u32.to_le_bytes());
-        d.extend([0; 4]);
-        assert_eq!(d.len(), 38);
-        d.extend(4u16.to_le_bytes());
-        entry(&mut d, 1, 2, 2, *b"N\0\0\0");
-        entry(&mut d, 2, 5, 3, 92u32.to_le_bytes());
-        entry(&mut d, 3, 2, 2, *b"W\0\0\0");
-        entry(&mut d, 4, 5, 3, 116u32.to_le_bytes());
-        d.extend([0; 4]);
-        for (a, b) in [(41, 1), (30, 1), (0, 1), (2, 1), (15, 1), (0, 1)] {
-            d.extend(u32::to_le_bytes(a));
-            d.extend(u32::to_le_bytes(b));
-        }
-        assert_eq!(read_exif(&d), ["Location: 41.5000, -2.2500", "Camera: X10"]);
-        // Broken data must not panic.
-        for n in 0..d.len() {
-            read_exif(&d[..n]);
-        }
-    }
 
     #[test]
     fn clocks_are_short() {
