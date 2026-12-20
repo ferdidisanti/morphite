@@ -3,7 +3,7 @@
 use super::gfx::{Backdrop, Rect};
 use super::loader::{Shot, Want};
 use super::view::{ROW, list_area};
-use crate::engine::options::{self, Control, Options};
+use crate::engine::options::{self, Axis, Control, Options, Sizes};
 use crate::engine::parts::Part;
 use crate::engine::preview::{Facts, Pixels};
 use crate::engine::{engines, engines_for, find_engines};
@@ -24,6 +24,10 @@ pub enum Hit {
     Minimize,
     Maximize,
     Tool(Tool),
+    /// Shows or hides the recent files of a tool.
+    Fold(Tool),
+    /// Takes the files of one tool off the recent list.
+    ClearTool(Tool),
     /// Opens a page of the settings.
     Settings(usize),
     /// The search field of the settings, its cross, and a result.
@@ -630,6 +634,19 @@ impl State {
         }
     }
 
+    /// The choices of method for the formats of the files. Formats with one method are left out.
+    pub fn methods(&self) -> Vec<&'static Method> {
+        let sources = self.sources();
+        let size = self.by_size();
+        METHODS.iter().filter(|m| (!size || m.num == Num::VideoCodec) && sources.iter().any(|f| m.fits(*f))).collect()
+    }
+
+    /// True if every file keeps every pixel, so that the quality has no effect.
+    pub fn all_lossless(&self) -> bool {
+        let sources = self.sources();
+        !sources.is_empty() && sources.iter().all(|f| crate::engine::lossless_method(&self.settings, *f))
+    }
+
     fn sources(&self) -> Vec<Fmt> {
         let mut list: Vec<Fmt> = vec![];
         for f in self.files.iter().filter_map(|f| detect(f)) {
@@ -845,10 +862,12 @@ impl State {
     /// The options that have an effect now.
     pub fn active_options(&self) -> Options {
         let mut o = options::only(&self.options, &self.controls());
+        o.axis = self.axis();
         if self.by_size() {
             o.goal = self.goal();
         } else if self.compress() {
-            o.set(Control::Quality, self.settings.num(Num::Quality) as u32);
+            // Here 100 means quality 100. The slider of Convert keeps the original instead.
+            o.quality = self.settings.num(Num::Quality) as u32;
         }
         o
     }
@@ -900,7 +919,21 @@ impl State {
         waits && self.expected != Expected::Unknown || done.is_some_and(|f| f.cat != Cat::Audio && super::gallery::has_picture(f))
     }
 
-    /// True if the size option means the longest side. For video it means the shortest one.
+    /// The side that the size slider limits.
+    pub fn axis(&self) -> Axis {
+        if self.settings.num(Num::SideBy) == 1 { Axis::Height } else { Axis::Width }
+    }
+
+    /// The sizes that the size slider offers.
+    pub fn sizes(&self) -> Sizes {
+        match self.axis() {
+            _ if self.by_longest() => Sizes::Picture,
+            Axis::Height => Sizes::VideoHeight,
+            _ => Sizes::VideoWidth,
+        }
+    }
+
+    /// True if the size slider offers the sizes of pictures. A video gets the sizes of screens.
     pub fn by_longest(&self) -> bool {
         let image = |f: Option<Fmt>| f.is_some_and(|f| f.family == Family::Image);
         if self.compress() {
@@ -913,8 +946,8 @@ impl State {
     fn full(&self, control: Control) -> u32 {
         let Some(f) = self.files.get(self.selected).and_then(|f| self.facts.get(f)) else { return 0 };
         match control {
-            Control::Side if self.by_longest() => f.size.0.max(f.size.1),
-            Control::Side => f.size.0.min(f.size.1),
+            Control::Side if self.axis() == Axis::Height => f.size.1,
+            Control::Side => f.size.0,
             Control::Fps => f.fps.ceil() as u32,
             _ => 0,
         }
@@ -922,7 +955,7 @@ impl State {
 
     /// The stops of an option for the selected file.
     pub fn stops(&self, control: Control) -> Vec<u32> {
-        self.to().map_or(vec![], |to| control.stops_below(to, self.by_longest(), self.full(control)))
+        self.to().map_or(vec![], |to| control.stops_below(to, self.sizes(), self.full(control)))
     }
 
     /// The value of an option for the selected file. A file never gets larger than it is.
@@ -938,13 +971,14 @@ impl State {
         let mut level = quality(self.source(), to).0;
         let mut parts = vec![];
         if self.compress() {
-            // Only a PNG can get smaller without any loss.
-            level = if o.quality == 0 && o.goal == 0 && to.id == "png" { Quality::Lossless } else { Quality::Lossy };
-            if o.quality == 0 && o.goal == 0 {
-                parts.push("Highest quality".into());
+            let lossless = o.goal == 0 && crate::engine::lossless_method(&self.settings, to);
+            level = if lossless { Quality::Lossless } else { Quality::Lossy };
+            if lossless {
+                parts.push(if to.id == "webp" { "Lossless WebP" } else { "Optimize" }.into());
             }
         }
         match &self.how {
+            _ if self.compress() && level == Quality::Lossless => {}
             _ if o.quality > 0 => parts.push(format!("Quality {}", o.quality)),
             _ if self.compress() => {}
             Some(how) if how == "Copied" => {
@@ -958,15 +992,20 @@ impl State {
             None if to.id == "jpg" => parts.push("Quality 100".into()),
             None => {}
         }
-        if o.quality > 0 {
+        if o.quality > 0 && level != Quality::Lossless {
             level = Quality::Lossy;
         }
         let goal = o.goal;
         let o = options::only(&Options { side: self.value(Control::Side), fps: self.value(Control::Fps), ..o }, &self.controls());
         let o = Options { goal, ..o };
+        // A JPG that changes its size is encoded again.
+        if level == Quality::Lossless && o.side > 0 && to.id == "jpg" {
+            level = Quality::Lossy;
+            parts.clear();
+        }
         let before = parts.len();
         if o.side > 0 {
-            parts.push(if self.by_longest() { format!("{} px", o.side) } else { format!("{}p", o.side) });
+            parts.push(format!("{} px {}", o.side, if o.axis == Axis::Height { "high" } else { "wide" }));
         }
         if o.fps > 0 {
             parts.push(format!("{} fps", o.fps));
@@ -1002,7 +1041,7 @@ impl State {
         let from = detect(source).map_or("", |f| f.name);
         for path in made.iter().take(1) {
             self.recent.retain(|r| r.path != *path);
-            self.recent.insert(0, Recent { time: now(), from: from.into(), path: path.clone() });
+            self.recent.insert(0, Recent { time: now(), tool: self.tool, from: from.into(), path: path.clone() });
         }
         self.recent.truncate(MAX_RECENT);
         self.save_recent();
@@ -1020,6 +1059,12 @@ impl State {
             self.recent.remove(i);
             self.save_recent();
         }
+    }
+
+    /// Takes the files of one tool off the recent list.
+    pub fn forget_tool(&mut self, tool: Tool) {
+        self.recent.retain(|r| r.tool != tool);
+        self.save_recent();
     }
 
     /// Sets the settings of one page back to their first values.
@@ -1051,7 +1096,7 @@ impl State {
                 &[Paint::Background, Paint::Accent, Paint::Text],
             ),
             2 => (&[Flag::Strip, Flag::Lossless, Flag::Quiet], &[Num::Office], &[]),
-            3 => (&[Flag::CompressStart, Flag::Suffix], &[Num::Quality, Num::CompressBy], &[Paint::Compress]),
+            3 => (&[Flag::CompressStart, Flag::Suffix], &[Num::Quality, Num::CompressBy, Num::JpgMethod, Num::PngMethod, Num::WebpMethod, Num::VideoCodec], &[Paint::Compress]),
             4 => (&[Flag::ProgramsNote], &[], &[]),
             _ => (&[], &[], &[]),
         };
@@ -1234,6 +1279,46 @@ pub fn less(before: u64, after: u64) -> String {
     // Nothing that gets smaller is 0% smaller, and no file gets 100% smaller.
     format!("{}%", part.round().clamp(1.0, 99.0))
 }
+
+/// A choice of how Compress makes one kind of file smaller.
+pub struct Method {
+    pub name: &'static str,
+    pub num: Num,
+    pub choices: &'static [&'static str],
+    /// What each choice does.
+    pub notes: &'static [&'static str],
+}
+
+impl Method {
+    pub fn fits(&self, f: Fmt) -> bool {
+        match self.num {
+            Num::JpgMethod => f.id == "jpg",
+            Num::PngMethod => f.id == "png",
+            Num::WebpMethod => f.id == "webp",
+            _ => f.family == Family::Video,
+        }
+    }
+
+    /// True if the choice keeps every pixel.
+    pub fn lossless(&self, choice: usize) -> bool {
+        self.num != Num::VideoCodec && choice == 1
+    }
+}
+
+const SAME: &str = "Lossless, every pixel stays";
+const USES_QUALITY: &str = "Lossy, follows the quality";
+
+pub const METHODS: [Method; 4] = [
+    Method { name: "JPG", num: Num::JpgMethod, choices: &["Re-encode", "Optimize"], notes: &[USES_QUALITY, SAME] },
+    Method { name: "PNG", num: Num::PngMethod, choices: &["Fewer colors", "Optimize"], notes: &[USES_QUALITY, SAME] },
+    Method { name: "WebP", num: Num::WebpMethod, choices: &["Lossy", "Lossless"], notes: &[USES_QUALITY, SAME] },
+    Method {
+        name: "Video",
+        num: Num::VideoCodec,
+        choices: &["Auto", "H.264", "H.265", "AV1"],
+        notes: &["Keeps H.265, else H.264", "Plays everywhere", "Smaller, for newer players", "Smallest, slow to make"],
+    },
+];
 
 #[cfg(test)]
 mod tests {

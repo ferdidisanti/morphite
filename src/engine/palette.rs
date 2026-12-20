@@ -88,7 +88,8 @@ fn middle(buckets: &[Bucket], group: &[usize]) -> [f32; 4] {
 }
 
 /// Keeps at most `colors` colors, from 2 to 256. Small errors go to the pixels next to them, so that soft areas stay soft.
-pub fn reduce(img: &mut RgbaImage, colors: usize) {
+/// `spread` is how much of each error moves on, from 0 to 1. Less of it makes a smaller file with harder steps.
+pub fn reduce(img: &mut RgbaImage, colors: usize, spread: f32) {
     let mut found: HashMap<u32, Bucket> = HashMap::new();
     for p in img.pixels_mut() {
         if p[3] == 0 {
@@ -144,7 +145,7 @@ pub fn reduce(img: &mut RgbaImage, colors: usize) {
             let i = *known.entry(key(exact)).or_insert_with(|| nearest(&palette, want) as u8);
             let got = palette[i as usize];
             for c in 0..3 {
-                let off = (want[c] - got[c]) * 0.85 / 16.0;
+                let off = (want[c] - got[c]) * spread / 16.0;
                 now[x + 2][c] += off * 7.0;
                 below[x][c] += off * 3.0;
                 below[x + 1][c] += off * 5.0;
@@ -175,7 +176,7 @@ mod tests {
             _ => Rgba([x as u8, y as u8 * 2, (x + y) as u8, 255]),
         });
         let before = img.clone();
-        reduce(&mut img, 64);
+        reduce(&mut img, 64, 0.85);
         assert!((32..=65).contains(&colors(&img)), "{}", colors(&img));
         assert!((0..60).all(|x| img.get_pixel(x, 50).0 == [254, 254, 251, 255]));
         assert_eq!(img.get_pixel(70, 5)[3], 0);
@@ -187,7 +188,7 @@ mod tests {
     fn a_drawing_with_few_colors_does_not_change() {
         let mut img = RgbaImage::from_fn(64, 64, |x, _| Rgba([x as u8 * 4, 10, 10, 255]));
         let before = img.clone();
-        reduce(&mut img, 64);
+        reduce(&mut img, 64, 0.85);
         assert!(img == before);
     }
 }

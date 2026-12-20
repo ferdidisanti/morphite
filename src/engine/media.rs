@@ -186,6 +186,19 @@ fn longest(side: u32) -> String {
     format!("scale='if(gt(iw,ih),min(iw,{side}),-1)':'if(gt(iw,ih),-1,min(ih,{side}))':flags=lanczos")
 }
 
+/// The filter for the size option, or nothing if the video is small enough. Both sides stay even.
+fn user_scale(o: &super::Options, size: Option<(u32, u32)>) -> Option<String> {
+    if o.side == 0 || size.is_some_and(|(w, h)| o.fit(w, h, true) == (w, h)) {
+        return None;
+    }
+    let side = (o.side / 2 * 2).max(2);
+    Some(match o.axis {
+        super::options::Axis::Auto => shortest(o.side),
+        super::options::Axis::Width => format!("scale='min(iw,{side})':-2:flags=lanczos"),
+        super::options::Axis::Height => format!("scale=-2:'min(ih,{side})':flags=lanczos"),
+    })
+}
+
 /// A filter that makes the shorter side at most `side` pixels. Both sides stay even.
 fn shortest(side: u32) -> String {
     let side = side / 2 * 2;
@@ -264,11 +277,8 @@ pub fn convert(job: &Job) -> Res<Option<String>> {
                 n => n,
             };
             let (w, h) = p.size().ok_or("The file has no video")?;
-            let full = w.min(h);
-            let side = match job.options.side {
-                0 => full,
-                n => n.min(full),
-            };
+            let (w, h) = job.options.fit(w, h, true);
+            let side = w.min(h);
             shrink_to_fit(job, side, &|side| {
                 let mut a = part_input(job, &p);
                 let filter = format!("fps={fps},{},{VIDEO_TO_GIF}", shortest(side));
@@ -360,6 +370,7 @@ fn rate_options(encoder: &str, rate: Rate) -> Vec<String> {
     let scaled = |option: &str, first: f32, step: f32| vec![option.to_string(), format!("{:.0}", first + q * step)];
     match encoder {
         "libvpx-vp9" => [scaled("-crf", 12.0, 0.4), strings(&["-b", "0"])].concat(),
+        "libaom-av1" => [scaled("-crf", 14.0, 0.45), strings(&["-b", "0"])].concat(),
         "wmv2" => scaled("-q", 2.0, 0.25),
         "mpeg2video" => [scaled("-q", 2.0, 0.25), strings(&["-maxrate", "80M", "-bufsize", "16M"])].concat(),
         "libtheora" => scaled("-q", 10.0, -0.1),
@@ -369,9 +380,26 @@ fn rate_options(encoder: &str, rate: Rate) -> Vec<String> {
 
 /// The encoder and its options, as `name, option, value, option, value`.
 /// `hevc` is true if an HEVC video must stay one. H.264 would need more space.
-fn video_encoder(container: &str, line: &str, rate: Rate, hevc: bool) -> Vec<String> {
+/// `pick` is the choice of Compress: 0 decides by itself, 1 is H.264, 2 is H.265 and 3 is AV1.
+fn video_encoder(container: &str, line: &str, rate: Rate, hevc: bool, pick: u32) -> Vec<String> {
     let deep = ["p10", "p12", "p16", "p010"].iter().any(|t| line.contains(t));
-    let v = match container {
+    let x265 = |pixels| vec!["libx265", "-preset", "fast", "-x265-params", "log-level=error", "-pix_fmt", pixels];
+    let v = match (container, pick) {
+        // Players support 10-bit HEVC but not 10-bit H.264.
+        ("mp4" | "mov" | "m4v" | "ts" | "mkv", 1) => vec!["libx264", "-preset", "fast", "-pix_fmt", "yuv420p"],
+        ("mp4" | "mov" | "m4v" | "ts" | "mkv", 2) => x265(if deep { "yuv420p10le" } else { "yuv420p" }),
+        ("mp4" | "mkv" | "webm", 3) => vec![
+            "libaom-av1", "-cpu-used", "6", "-row-mt", "1", "-tiles", "2x2",
+            "-pix_fmt", if deep { "yuv420p10le" } else { "yuv420p" },
+        ],
+        _ => video_default(container, line, deep, hevc),
+    };
+    [strings(&v), rate_options(v[0], rate)].concat()
+}
+
+/// The encoder that fits a container best.
+fn video_default(container: &str, line: &str, deep: bool, hevc: bool) -> Vec<&'static str> {
+    match container {
         "webm" => {
             let pix = match (deep, line.contains("yuva") || line.contains("bgra") || line.contains("rgba")) {
                 (true, _) => "yuv420p10le",
@@ -403,8 +431,7 @@ fn video_encoder(container: &str, line: &str, rate: Rate, hevc: bool) -> Vec<Str
             vec!["libx265", "-preset", "fast", "-x265-params", "log-level=error", "-pix_fmt", "yuv420p10le"]
         }
         _ => vec!["libx264", "-preset", "fast", "-pix_fmt", "yuv420p"],
-    };
-    [strings(&v), rate_options(v[0], rate)].concat()
+    }
 }
 
 fn is_lossless_audio(codec: &str) -> bool {
@@ -454,6 +481,8 @@ struct Wish {
     kbps: u32,
     /// The video keeps its format and gets smaller.
     shrinks: bool,
+    /// The video format that the user chose for Compress, or 0.
+    pick: u32,
     /// The part starts inside the video. A copy could only start at a key frame, which may be seconds away.
     inside: bool,
 }
@@ -465,8 +494,8 @@ impl Wish {
         if job.options.fps > 0 && fps.is_none_or(|f| f > job.options.fps as f64) {
             filter.push(format!("fps={}", job.options.fps));
         }
-        if job.options.side > 0 && size.is_none_or(|(w, h)| w.min(h) > job.options.side) {
-            filter.push(shortest(job.options.side));
+        if let Some(scale) = user_scale(job.options, size) {
+            filter.push(scale);
         }
         // The quality of these old formats falls much faster.
         let old = matches!(job.to.id, "wmv" | "mpg" | "ogv");
@@ -479,7 +508,8 @@ impl Wish {
             50.. => 160,
             _ => 96,
         };
-        Wish { rate, filter, kbps, shrinks: job.shrinks(), inside: job.options.range.is_some_and(|r| r.0 > 0.0) }
+        let pick = if job.shrinks() { job.settings.num(crate::settings::Num::VideoCodec) as u32 } else { 0 };
+        Wish { rate, filter, kbps, shrinks: job.shrinks(), pick, inside: job.options.range.is_some_and(|r| r.0 > 0.0) }
     }
 
     /// True if the streams can stay as they are.
@@ -498,8 +528,8 @@ impl Wish {
         let (w, h) = (size.0.max(1) as f64, size.1.max(1) as f64);
         let fps = if job.options.fps > 0 { fps.min(job.options.fps as f64) } else { fps };
         let side = ((bits / (fps * 0.05)).sqrt() * (w.min(h) / w.max(h)).sqrt()).max(144.0) as u32;
-        let now = w.min(h) as u32;
-        let now = if job.options.side > 0 { job.options.side.min(now) } else { now };
+        let (fw, fh) = job.options.fit(w as u32, h as u32, true);
+        let now = fw.min(fh);
         if side < now {
             self.filter.retain(|f| !f.starts_with("scale="));
             self.filter.push(shortest(side));
@@ -605,7 +635,7 @@ fn stream_plan(to: &str, p: &Probe, copy: &[Kind], wish: &Wish, cut: bool) -> (V
             Kind::Video | Kind::Audio if copies => strings(&["copy"]),
             Kind::Video => {
                 encoded.push("video");
-                [video_encoder(to, &s.line, wish.rate, wish.shrinks && s.codec == "hevc"), vec!["-filter".into(), wish.filters()]].concat()
+                [video_encoder(to, &s.line, wish.rate, wish.shrinks && s.codec == "hevc", wish.pick), vec!["-filter".into(), wish.filters()]].concat()
             }
             Kind::Audio => {
                 let e = audio_encoder(to, &s.codec, wish.kbps);
@@ -781,7 +811,8 @@ pub fn animation(job: &Job) -> Res<Option<String>> {
         a.extend(strings(&["-fps_mode", "passthrough"]));
         run(job, p.seconds, &a, &job.out())
     };
-    shrink_to_fit(job, if job.options.side == 0 { full } else { job.options.side.min(full) }, &write)?;
+    let (w, h) = job.options.fit(w, h, false);
+    shrink_to_fit(job, w.max(h).min(full), &write)?;
     Ok(Some("Animation kept".into()))
 }
 
@@ -790,9 +821,16 @@ pub fn smaller(quality: u32) -> u32 {
     (quality * 27 / 25).saturating_sub(28).max(5)
 }
 
-/// How many colors a PNG or GIF keeps.
+/// How many colors a PNG or GIF keeps: 16 at quality 10, 256 from quality 95.
 pub fn color_count(quality: u32) -> u32 {
-    (quality * 256 / 90).clamp(16, 256)
+    let steps = (quality.clamp(10, 95) - 10) as f32 / 85.0;
+    (2f32.powf(4.0 + 4.0 * steps).round() as u32).clamp(16, 256)
+}
+
+/// How much of the color error a PNG passes on to the next pixels. Fewer colors pass on less.
+/// Spread errors make noise, and noise takes space, so a lower quality would otherwise make a larger file.
+pub fn color_spread(quality: u32) -> f32 {
+    0.85 * (color_count(quality) as f32 / 256.0).powf(0.75)
 }
 
 /// AVIF stores transparency as a second, gray stream.
@@ -873,7 +911,7 @@ mod tests {
 
     #[test]
     fn copies_what_fits_and_encodes_the_rest() {
-        let wish = Wish { rate: Rate::Quality(100), filter: vec![], kbps: 0, shrinks: false, inside: false };
+        let wish = Wish { rate: Rate::Quality(100), filter: vec![], kbps: 0, shrinks: false, pick: 0, inside: false };
         let p = parse_probe("Stream #0:0: Video: h264 (High), yuv420p, 2x2, 25 fps\nStream #0:1: Audio: pcm_s16le, 8000 Hz, s16\n");
         let (args, encoded, _) = stream_plan("mp4", &p, &[Kind::Video, Kind::Audio], &wish, false);
         let line = args.join(" ");

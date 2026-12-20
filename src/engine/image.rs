@@ -427,6 +427,14 @@ fn to_8bit(img: DynamicImage, keep_gray: bool) -> DynamicImage {
     }
 }
 
+/// Makes a JPG smaller without changing a pixel. A file that this cannot help stays as it is.
+pub fn optimize_jpeg(job: &Job) -> Res<Option<String>> {
+    let data = std::fs::read(job.src).map_err(err("Cannot open the file"))?;
+    let bytes = super::jpegopt::optimize(&data, job.settings.on(crate::settings::Flag::Strip)).unwrap_or(data);
+    std::fs::write(job.out(), bytes).map_err(err("Cannot write the image"))?;
+    Ok(Some("Same pixels, smaller tables".into()))
+}
+
 /// Makes the picture smaller, so that its longer side has at most `side` pixels.
 pub fn shrink(img: DynamicImage, side: u32) -> DynamicImage {
     if side == 0 || img.width().max(img.height()) <= side {
@@ -437,7 +445,10 @@ pub fn shrink(img: DynamicImage, side: u32) -> DynamicImage {
 
 /// Writes one picture with the size and the limit from the options.
 pub fn save_fitted(job: &Job, pic: &mut Pic, out: &Path) -> Res<()> {
-    pic.img = shrink(std::mem::take(&mut pic.img), job.options.side);
+    let (w, h) = job.options.fit(pic.img.width(), pic.img.height(), false);
+    if (w, h) != (pic.img.width(), pic.img.height()) {
+        pic.img = pic.img.resize_exact(w, h, image::imageops::FilterType::Lanczos3);
+    }
     let limit = job.options.limit_bytes();
     let lossy = matches!(job.to.id, "jpg" | "webp" | "avif") || (job.shrinks() && job.to.id == "png");
     if limit == 0 {
@@ -527,7 +538,7 @@ fn save_as(job: &Job, pic: &mut Pic, out: &Path, quality: u32) -> Res<()> {
     }
     let img = if to == "png" && quality < 100 && job.shrinks() {
         let mut few = to_8bit(img, false).into_rgba8();
-        palette::reduce(&mut few, media::color_count(quality) as usize);
+        palette::reduce(&mut few, media::color_count(quality) as usize, media::color_spread(quality));
         few.into()
     } else {
         img

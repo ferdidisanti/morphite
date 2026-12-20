@@ -1151,7 +1151,8 @@ impl Ui {
 
     /// The quality of Compress is a setting, and it changes the result too.
     fn number_changed(&mut self, num: Num) {
-        if self.state.compress() && self.state.running.is_none() && matches!(num, Num::Quality | Num::CompressBy) {
+        let methods = matches!(num, Num::Quality | Num::CompressBy | Num::JpgMethod | Num::PngMethod | Num::WebpMethod | Num::VideoCodec);
+        if self.state.running.is_none() && (self.state.compress() && methods || num == Num::SideBy && self.state.options.side > 0) {
             self.options_changed();
         }
     }
@@ -1318,6 +1319,13 @@ impl Ui {
             Hit::Fonts if open != Some(MenuKind::Font) => self.show_menu(MenuKind::Font),
             Hit::Source | Hit::Target | Hit::Fonts => {}
             Hit::Tool(tool) => self.open_tool(tool),
+            Hit::Fold(tool) => {
+                let flag = if tool == Tool::Compress { Flag::FoldCompress } else { Flag::FoldConvert };
+                let on = self.state.settings.on(flag);
+                self.state.settings.set_flag(flag, !on);
+                self.save_settings();
+            }
+            Hit::ClearTool(tool) => self.state.forget_tool(tool),
             Hit::Settings(page) => self.open_page(page),
             Hit::CloseSettings => self.state.page = None,
             Hit::Modal | Hit::Look | Hit::Off(_) => {}
@@ -1397,7 +1405,8 @@ impl Ui {
                     self.guess_soon();
                 }
             }
-            Hit::Set(Num::CompressBy, _) if self.state.running.is_some() => {}
+            Hit::Set(Num::CompressBy | Num::SideBy | Num::JpgMethod | Num::PngMethod | Num::WebpMethod | Num::VideoCodec, _)
+                if self.state.running.is_some() => {}
             Hit::Set(num, value) => {
                 self.state.settings.set_num(num, value);
                 if num == Num::Office && self.state.target.is_some_and(|t| !self.state.fits(t)) {
