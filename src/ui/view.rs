@@ -66,12 +66,12 @@ pub const FONT_MENU_SIZE: (f32, f32) = (300.0, 380.0);
 pub const FOLDER_MENU_SIZE: (f32, f32) = (176.0, 4.0 * FOLDER_ROW + 12.0);
 const FOLDER_ROW: f32 = 32.0;
 pub const ROW: f32 = 38.0;
-const SIDEBAR: f32 = 216.0;
-const PANEL: f32 = 288.0;
 /// The sentence needs this much space between the two sides.
 const CENTER: f32 = 370.0;
-/// The width that shows both sides.
-pub const BOTH: f32 = SIDEBAR + PANEL + CENTER;
+/// The smallest width of a sidebar.
+const SIDE_MIN: f32 = 248.0;
+/// The width that has room for both sides.
+pub const BOTH: f32 = SIDE_MIN * 2.0 + CENTER;
 const RAIL: f32 = 50.0;
 const LIST: f32 = 340.0;
 const FOOTER: f32 = 50.0;
@@ -216,10 +216,16 @@ pub fn main_window(c: &mut Canvas, s: &mut State, maximized: bool, hits: &mut Hi
     background(c, s, all);
 
     // Without room for both sides, the details stay.
-    let details = s.settings.on(Flag::Panel) && c.w >= PANEL + CENTER;
-    let right = c.w - if details { PANEL } else { 0.0 };
-    let side = if s.settings.on(Flag::Sidebar) && right >= SIDEBAR + CENTER { SIDEBAR } else { 0.0 };
-    (s.side_w, s.details_shown) = (side, details);
+    let details = s.settings.on(Flag::Panel) && c.w >= SIDE_MIN + CENTER;
+    let used = if details { SIDE_MIN } else { 0.0 };
+    let left = s.settings.on(Flag::Sidebar) && c.w >= used + SIDE_MIN + CENTER;
+    // Both sides have the same width. In a small window they get thinner before one of them goes away.
+    let room = (c.w - CENTER) / if left && details { 2.0 } else { 1.0 };
+    let wide = (s.settings.num(Num::SideWidth) as f32).min(room).floor().max(SIDE_MIN);
+    let panel_w = if details { wide } else { 0.0 };
+    let side = if left { wide } else { 0.0 };
+    let right = c.w - panel_w;
+    (s.side_w, s.panel_w, s.details_shown) = (side, panel_w, details);
     let mut noted = s.noted();
     if !details {
         // The note covers other things here, so it shows one program at a time.
@@ -230,12 +236,23 @@ pub fn main_window(c: &mut Canvas, s: &mut State, maximized: bool, hits: &mut Hi
     s.panel_area = Rect::default();
     if details {
         let covered = if note_h > 0.0 { note_h + 20.0 } else { 0.0 };
-        panel::details_panel(c, s, hits, rect(c.w - PANEL, 0.0, PANEL, c.h), covered);
+        panel::details_panel(c, s, hits, rect(right, 0.0, panel_w, c.h), covered);
     }
     if note_h > 0.0 {
-        note(c, s, hits, &noted, rect(c.w - PANEL + 10.0, c.h - note_h - 10.0, PANEL - 20.0, note_h));
+        let w = panel_w.max(288.0) - 20.0;
+        note(c, s, hits, &noted, rect(c.w - w - 10.0, c.h - note_h - 10.0, w, note_h));
     }
     sidebar(c, s, hits, side);
+    if s.page.is_none() && !s.large {
+        for (shown, x, knob) in [(left, side, Knob::Edge(false)), (details, right, Knob::Edge(true))] {
+            if shown {
+                let hover = hits.add(rect(x - 4.0, TITLE_HEIGHT, 8.0, c.h - TITLE_HEIGHT), Hit::Slide(knob));
+                if hover || s.held.is_some_and(|h| h.0 == knob) {
+                    c.fill(rect(x - 1.0, 0.0, 2.0, c.h), 0.0, c.t.accent);
+                }
+            }
+        }
+    }
     if s.large && s.page.is_none() {
         panel::large_preview(c, s, hits);
     }
@@ -985,6 +1002,7 @@ fn page_rows(s: &State, page: usize) -> Vec<(&'static str, Vec<Row>)> {
             ("Layout", vec![
                 row("Sidebar", "New conversion and recent files", Toggle(Flag::Sidebar)),
                 row("Details panel", "Preview, options, expected size and file details", Toggle(Flag::Panel)),
+                row("Width of both", "Or drag an edge. A double-click resets it", Slider(Num::SideWidth)),
             ]),
             ("Conversions", vec![
                 row("Ask for the format", "Open the format menu when you add files", Toggle(Flag::AskTarget)),
@@ -1088,7 +1106,7 @@ fn page_rows(s: &State, page: usize) -> Vec<(&'static str, Vec<Row>)> {
         _ => {
             vec![("Morphite", vec![
                 row("Version", "MIT license", Text(env!("CARGO_PKG_VERSION").into())),
-                row("Design", "Inspired by T3 Code. The file view is inspired by Eagle", Text("".into())),
+                row("Design", "The format menus are inspired by T3 Code, the file view by Eagle", Text("".into())),
                 row("Privacy", "It goes online only when you click Install for a program", Text("Works offline".into())),
             ])]
         }
@@ -1134,8 +1152,8 @@ fn settings_window(c: &mut Canvas, s: &mut State, hits: &mut Hits) {
     let page = s.page.unwrap_or(0);
     let below = rect(0.0, TITLE_HEIGHT, c.w, c.h - TITLE_HEIGHT);
     hits.add(below, Hit::CloseSettings);
-    let (w, h) = ((c.w - 40.0).min(880.0), (below.h - 24.0).min(620.0));
-    let r = rect(((c.w - w) / 2.0).round(), (below.y + (below.h - 12.0 - h) / 2.0).round(), w, h);
+    let (w, h) = ((c.w - 40.0).min(880.0), (c.h - TITLE_HEIGHT * 2.0).min(620.0));
+    let r = rect(((c.w - w) / 2.0).round(), ((c.h - h) / 2.0).round(), w, h);
     hits.add(r, Hit::Modal);
     // Takes the text behind the pop-up away, and keeps the background.
     c.erase(r);

@@ -17,7 +17,7 @@ use crate::settings::{AUTO, Flag, Num, Paint, Settings, save_recent};
 use gfx::{Backdrop, Color, Gfx, Look, Rect, Theme};
 use loader::{Got, Loader, Shot, Want};
 use state::{
-    Choice, Drag, Edit, Expected, Hit, Knob, Last, MAX_LENS, Mark, MenuKind, Phase, Setup, State, Status, Task, parse_number,
+    Choice, Drag, Edit, Expected, Hit, Knob, Last, MAX_LENS, Mark, MenuKind, Phase, Setup, State, Status, Task, parse_number, quality_at,
 };
 use std::cell::RefCell;
 use std::os::windows::ffi::OsStringExt;
@@ -97,6 +97,8 @@ struct Ui {
     drag: Option<(Knob, Rect)>,
     /// The options from before the mouse took a slider.
     old_options: Options,
+    /// The last click on the edge of a sidebar, to find a double-click.
+    edge_click: Option<std::time::Instant>,
     /// Where the mouse took the enlarged picture, and the middle of the view at that time.
     pan: ((f32, f32), (f32, f32)),
     /// The estimate that made the last result at full size.
@@ -228,6 +230,7 @@ pub fn run(mode: Mode) -> Result<()> {
             hover: Default::default(),
             drag: None,
             old_options: Options::default(),
+            edge_click: None,
             pan: Default::default(),
             full_request: usize::MAX,
             loader: Loader::default(),
@@ -503,7 +506,7 @@ impl Ui {
         self.guess.1 = cancel.clone();
         let (window, request) = (self.main.0 as usize, self.guess.0);
         let mut files = self.state.files.clone();
-        // The right panel shows how the selected file will look.
+        // The right sidebar shows how the selected file will look.
         let last = files.len() - 1;
         files.swap(0, self.state.selected.min(last));
         make_guess(window, WM_GUESS, request, files, plan, loader::LARGE, cancel);
@@ -547,6 +550,7 @@ impl Ui {
         }
         let s = &mut self.state;
         s.expected = guess.as_ref().map_or(Expected::Unknown, |g| Expected::About(g.bytes));
+        s.how = guess.as_ref().and_then(|g| g.how.clone());
         s.after = guess.and_then(|g| g.after).map(|after| (PathBuf::new(), 0.0, Some(Shot::new(after))));
         redraw(self.main);
     }
@@ -569,6 +573,7 @@ impl Ui {
         }
         // The old estimate stays visible until the new one is ready.
         s.full[1] = None;
+        s.how = None;
         self.guess_soon();
         self.redraw();
     }
@@ -1014,11 +1019,11 @@ impl Ui {
                 let v = if end { b } else { a };
                 if s.in_pages() { v.to_string() } else { panel::precise(v) }
             }
-            Knob::Option(control) => Some(s.options.get(control)).filter(|v| *v > 0).map_or(String::new(), |v| v.to_string()),
+            Knob::Option(control) => Some(s.value(control)).filter(|v| *v > 0).map_or(String::new(), |v| v.to_string()),
             Knob::Place if s.in_pages() => (s.place() + 1.0).to_string(),
             Knob::Place => panel::precise(s.place()),
             Knob::Zoom => (s.lens.zoom * 100.0).round().to_string(),
-            Knob::Split | Knob::Pan => return,
+            Knob::Split | Knob::Pan | Knob::Edge(_) => return,
         };
         s.edit = Some(Edit { knob, end, text, fresh: true });
         s.caret = true;
@@ -1048,16 +1053,17 @@ impl Ui {
                 self.options_changed();
             }
             Knob::Option(control) => {
-                let Some(to) = s.target else { return };
                 let (low, high) = control.limits();
-                let zero = whole == 0.0 && control.stops(to).contains(&0);
+                let zero = whole == 0.0 && (control == Control::Quality || s.stops(control).contains(&0));
                 s.options.set(control, if zero { 0 } else { (whole as u32).clamp(low, high) });
+                // More than the file has means the original.
+                s.options.set(control, s.value(control));
                 self.options_changed();
             }
             Knob::Place if pages => s.chosen_place = Some(whole.clamp(1.0, last) - 1.0),
             Knob::Place => s.chosen_place = Some(value.clamp(first, (last - 0.1).max(0.0))),
             Knob::Zoom => s.lens.zoom_to(value as f32 / 100.0, None),
-            Knob::Split | Knob::Pan => {}
+            Knob::Split | Knob::Pan | Knob::Edge(_) => {}
         }
     }
 
@@ -1093,6 +1099,15 @@ impl Ui {
                 let p = s.lens.place;
                 return s.lens.center = (center.0 - (x - from.0) / p.w, center.1 - (y - from.1) / p.h);
             }
+            Knob::Edge(right) => {
+                let mut client = RECT::default();
+                unsafe {
+                    let _ = GetClientRect(self.main, &mut client);
+                }
+                let w = client.right as f32 / scale(self.main);
+                s.held = Some((knob, 0.0));
+                return s.settings.set_num(Num::SideWidth, (if right { w - x } else { x }).round() as i32);
+            }
             _ => {}
         }
         // The area is 8 wider than the track on both sides.
@@ -1118,14 +1133,17 @@ impl Ui {
                 let end = s.held_end;
                 self.set_end(end, place);
             }
-            Knob::Option(Control::Quality) => s.options.quality = 10 + (part * 90.0).round() as u32,
+            Knob::Option(Control::Quality) => s.options.quality = quality_at(part),
             Knob::Option(control) => {
-                let Some(stops) = s.target.map(|t| control.stops(t)).filter(|l| !l.is_empty()) else { return };
+                let stops = s.stops(control);
+                if stops.is_empty() {
+                    return;
+                }
                 s.options.set(control, stops[(part * (stops.len() - 1) as f32).round() as usize]);
             }
             Knob::Place => s.chosen_place = Some(if pages { place - 1.0 } else { place.min((last - 0.1).max(0.0)) }),
             Knob::Zoom => s.lens.zoom_to(MAX_LENS.powf(part), None),
-            Knob::Split | Knob::Pan => {}
+            Knob::Split | Knob::Pan | Knob::Edge(_) => {}
         }
     }
 
@@ -1139,7 +1157,7 @@ impl Ui {
                     self.set_zoom(zoom);
                 }
             }
-            Knob::Num(_) => self.save_settings(),
+            Knob::Num(_) | Knob::Edge(_) => self.save_settings(),
             Knob::Option(_) if self.state.options != self.old_options => self.options_changed(),
             _ => {}
         }
@@ -1149,6 +1167,16 @@ impl Ui {
         self.hide_menu();
         if matches!(knob, Knob::Option(_)) && self.state.running.is_some() {
             return;
+        }
+        if let Knob::Edge(_) = knob {
+            let now = std::time::Instant::now();
+            let wait = unsafe { GetDoubleClickTime() } as u128;
+            if self.edge_click.replace(now).is_some_and(|last| (now - last).as_millis() < wait) {
+                self.edge_click = None;
+                self.state.settings.set_num(Num::SideWidth, Settings::default().num(Num::SideWidth));
+                self.save_settings();
+                return self.redraw();
+            }
         }
         let hit = if knob == Knob::Pan { Hit::Look } else { Hit::Slide(knob) };
         self.drag = self.areas[0].iter().rev().find(|a| a.1 == hit).map(|a| (knob, a.0));
@@ -1904,6 +1932,13 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                     ui.hide_menu();
                     ui.redraw();
                 });
+            }
+            WM_SETCURSOR if lparam.0 as u16 as u32 == HTCLIENT => {
+                let edge = with(|ui| matches!(ui.hover[0], Hit::Slide(Knob::Edge(_))));
+                if edge == Some(true) && let Ok(cursor) = LoadCursorW(None, IDC_SIZEWE) {
+                    SetCursor(Some(cursor));
+                    return LRESULT(1);
+                }
             }
             WM_MOUSEMOVE => {
                 with(|ui| {

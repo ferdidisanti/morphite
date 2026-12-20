@@ -114,6 +114,11 @@ fn parse_probe(text: &str) -> Probe {
     p
 }
 
+/// Thousands of bits per second, if FFmpeg knows them.
+fn bit_rate(line: &str) -> Option<u32> {
+    line.split(", ").find_map(|part| part.split_once(" kb/s")?.0.trim().parse().ok())
+}
+
 fn clock(t: &str) -> f64 {
     t.trim().split(':').try_fold(0.0, |sum, part| part.parse::<f64>().map(|v| sum * 60.0 + v)).unwrap_or(0.0)
 }
@@ -122,6 +127,7 @@ fn clock(t: &str) -> f64 {
 pub struct Facts {
     pub seconds: f64,
     pub size: Option<(u32, u32)>,
+    pub fps: f64,
     pub rows: Vec<(&'static str, String)>,
     pub meta: Vec<String>,
 }
@@ -134,8 +140,7 @@ pub fn facts(path: &Path) -> Option<Facts> {
         rows.extend(v.fps().map(|f| ("Frame rate", format!("{f} per second"))));
     }
     if let Some(a) = p.streams.iter().find(|s| s.kind == Kind::Audio) {
-        let rate = a.line.split(", ").find_map(|part| part.split_once(" kb/s").map(|r| r.0));
-        let rate = rate.map(|r| format!(", {r} kbps")).unwrap_or_default();
+        let rate = bit_rate(&a.line).map(|r| format!(", {r} kbps")).unwrap_or_default();
         rows.push(("Audio", format!("{}{rate}", a.codec.to_uppercase())));
         if p.video().is_none() {
             rows.push(("Sample rate", format!("{} Hz", sample_rate(&a.line))));
@@ -165,7 +170,7 @@ pub fn facts(path: &Path) -> Option<Facts> {
     if p.streams.iter().any(|s| s.kind == Kind::Cover) {
         meta.push("Cover picture".into());
     }
-    Some(Facts { seconds: p.seconds, size: p.size(), rows, meta })
+    Some(Facts { seconds: p.seconds, size: p.size(), fps: p.video().and_then(Stream::fps).unwrap_or(0.0), rows, meta })
 }
 
 /// One picture of a video, or the cover of a song.
@@ -236,9 +241,11 @@ fn part_input(job: &Job, p: &Probe) -> Vec<String> {
 
 /// True if a conversion only moves the streams into another file.
 pub fn copies(job: &Job) -> bool {
-    let wish = Wish::new(job);
-    let plan = |p: Probe| video_plan(job, &p, &[Kind::Video, Kind::Audio], &wish).1.is_empty();
-    job.to.family == Family::Video && wish.plain() && probe(job).is_ok_and(plan)
+    let plan = |p: Probe| {
+        let wish = Wish::new(job, &p);
+        wish.plain() && video_plan(job, &p, &[Kind::Video, Kind::Audio], &wish).1.is_empty()
+    };
+    job.to.family == Family::Video && probe(job).is_ok_and(plan)
 }
 
 /// The length of a file in seconds.
@@ -326,6 +333,8 @@ const PAD_EVEN: &str = "pad=ceil(iw/2)*2:ceil(ih/2)*2";
 /// How much data the encoder may use.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Rate {
+    /// High quality, with at most this many bits per second, so that the file does not grow.
+    Auto(u64),
     /// 10 to 100. At 100 there is no visible difference.
     Quality(u32),
     /// Bits per second.
@@ -336,6 +345,17 @@ enum Rate {
 fn rate_options(encoder: &str, rate: Rate) -> Vec<String> {
     let q = match rate {
         Rate::Quality(q) => (100 - q.min(100)) as f32,
+        Rate::Auto(b) => {
+            let n = |v: u64| v.to_string();
+            return match encoder {
+                "libx264" | "libx265" => {
+                    vec!["-crf".into(), "14".into(), "-maxrate".into(), n(b), "-bufsize".into(), n(b * 2)]
+                }
+                "libvpx-vp9" => vec!["-crf".into(), "16".into(), "-b".into(), n(b)],
+                // These older encoders need more data for the same picture.
+                _ => rate_options(encoder, Rate::Bits(b * 3 / 2)),
+            };
+        }
         Rate::Bits(b) => {
             let mut v = vec!["-b".to_string(), b.to_string()];
             if encoder != "libtheora" && encoder != "wmv2" {
@@ -393,8 +413,18 @@ fn is_lossless_audio(codec: &str) -> bool {
     codec.starts_with("pcm_") || matches!(codec, "flac" | "alac" | "wavpack" | "ape" | "tta" | "truehd" | "wmalossless")
 }
 
-/// `kbps` is 0 for the highest bit rate.
-fn audio_encoder(container: &str, codec: &str, kbps: u32) -> Vec<String> {
+/// The bit rate for sound that already lost data. More bits than this do not bring anything back.
+/// Returns 0 if the highest bit rate makes sense.
+fn fitting_kbps(container: &str, codec: &str, line: &str) -> u32 {
+    let Some(rate) = bit_rate(line).filter(|_| !is_lossless_audio(codec)) else { return 0 };
+    // The encoder for WMA writes more than it is told to.
+    let spare = if matches!(container, "wma" | "wmv") { 1.0 } else { 1.3 };
+    [96, 128, 160, 192, 224, 256].into_iter().find(|k| *k as f32 >= rate as f32 * spare).unwrap_or(0)
+}
+
+/// `kbps` is 0 for the automatic bit rate.
+fn audio_encoder(container: &str, codec: &str, line: &str, kbps: u32) -> Vec<String> {
+    let kbps = if kbps == 0 { fitting_kbps(container, codec, line) } else { kbps };
     let mut v = strings(&best_audio_encoder(container, if kbps > 0 { "" } else { codec }));
     if kbps > 0 {
         // Vorbis has a quality setting in this place.
@@ -439,20 +469,33 @@ struct Wish {
 }
 
 impl Wish {
-    fn new(job: &Job) -> Wish {
+    fn new(job: &Job, p: &Probe) -> Wish {
         let mut filter = vec![];
-        if job.options.fps > 0 {
+        let (fps, size) = (p.video().and_then(Stream::fps), p.size());
+        if job.options.fps > 0 && fps.is_none_or(|f| f > job.options.fps as f64) {
             filter.push(format!("fps={}", job.options.fps));
         }
-        if job.options.side > 0 {
+        if job.options.side > 0 && size.is_none_or(|(w, h)| w.min(h) > job.options.side) {
             filter.push(shortest(job.options.side));
         }
-        Wish { rate: Rate::Quality(job.options.quality), filter, kbps: 0, inside: job.options.range.is_some_and(|r| r.0 > 0.0) }
+        let rate = match job.options.quality {
+            0 if job.from.family == Family::Video => {
+                let file = std::fs::metadata(job.src).map_or(0.0, |m| m.len() as f64) * 8.0 / p.seconds.max(0.1);
+                let known = p.video().and_then(|v| bit_rate(&v.line)).map(|k| k as f64 * 1000.0);
+                let modern = p.video().is_some_and(|v| matches!(v.codec.as_str(), "hevc" | "vp9" | "av1"));
+                // H.264 needs more data than the newer codecs.
+                let factor = if modern && job.to.id != "webm" { 1.5 } else { 1.0 };
+                Rate::Auto((known.unwrap_or(file) * factor).max(200_000.0) as u64)
+            }
+            0 => Rate::Quality(100),
+            q => Rate::Quality(q),
+        };
+        Wish { rate, filter, kbps: 0, inside: job.options.range.is_some_and(|r| r.0 > 0.0) }
     }
 
     /// True if the streams can stay as they are.
     fn plain(&self) -> bool {
-        self.rate == Rate::Quality(100) && self.filter.is_empty() && !self.inside
+        matches!(self.rate, Rate::Quality(100) | Rate::Auto(_)) && self.filter.is_empty() && !self.inside
     }
 
     /// Divides the size limit between picture and sound. `factor` makes room after a file that was too large.
@@ -483,7 +526,7 @@ impl Wish {
 fn encoded_note(encoded: &[&str], wish: &Wish) -> String {
     match (encoded, wish.rate) {
         ([], _) => "Streams copied, no quality loss".to_string(),
-        (list, Rate::Quality(100)) => format!("Re-encoded {}, high quality", list.join(" and ")),
+        (list, Rate::Quality(100) | Rate::Auto(_)) => format!("Re-encoded {}, high quality", list.join(" and ")),
         (list, _) => format!("Re-encoded {}", list.join(" and ")),
     }
 }
@@ -491,7 +534,7 @@ fn encoded_note(encoded: &[&str], wish: &Wish) -> String {
 fn video(job: &Job, p: &Probe) -> Res<Option<String>> {
     let Some(v) = p.video() else { return Err("The file has no video".into()) };
     let seconds = p.part(job).1;
-    let mut wish = Wish::new(job);
+    let mut wish = Wish::new(job, p);
     let limit = job.options.limit_bytes();
     let write = |wish: &Wish| -> Res<String> {
         let all = [Kind::Video, Kind::Audio];
@@ -575,7 +618,7 @@ fn stream_plan(to: &str, p: &Probe, copy: &[Kind], wish: &Wish, cut: bool) -> (V
                 [video_encoder(to, &s.line, wish.rate), vec!["-filter".into(), wish.filters()]].concat()
             }
             Kind::Audio => {
-                let e = audio_encoder(to, &s.codec, wish.kbps);
+                let e = audio_encoder(to, &s.codec, &s.line, wish.kbps);
                 if e[0] != "alac" {
                     encoded.push("audio");
                 }
@@ -677,7 +720,7 @@ fn audio(job: &Job, p: &Probe) -> Res<Option<String>> {
         ("m4a", _) if is_lossless_audio(from) => vec!["alac", "-sample_fmt", "s32p"],
         _ => vec![],
     };
-    let codec = if codec.is_empty() { audio_encoder(to, from, kbps) } else { strings(&codec) };
+    let codec = if codec.is_empty() { audio_encoder(to, from, &s.line, kbps) } else { strings(&codec) };
     let mut a = part_input(job, p);
     a.extend(["-map".into(), format!("0:{}", s.index)]);
     push_codec(&mut a, 0, &codec);
@@ -712,7 +755,7 @@ pub fn animation(job: &Job) -> Res<Option<String>> {
     let p = probe(job)?;
     let (w, h) = p.size().ok_or("The file has no pictures")?;
     let full = w.max(h);
-    let quality = job.options.quality;
+    let quality = if job.options.quality == 0 { 100 } else { job.options.quality };
     let write = |side: u32| {
         let scale = if side < full { format!("{},", longest(side)) } else { String::new() };
         let mut a = input(job.src);
@@ -761,10 +804,14 @@ fn avif_options(quality: u32) -> Vec<String> {
     v
 }
 
-/// Encodes one PNG as WebP with some loss.
+/// Encodes one PNG as WebP. Quality 100 is lossless.
 pub fn still_webp(job: &Job, png: &Path, has_alpha: bool, quality: u32, out: &Path) -> Res<()> {
     let (q, pixels) = (quality.to_string(), if has_alpha { "yuva420p" } else { "yuv420p" });
     let mut a = input(png);
+    if quality >= 100 {
+        a.extend(strings(&["-c:v", "libwebp", "-lossless", "1", "-compression_level", "4", "-pix_fmt", "bgra", "-frames:v", "1"]));
+        return run(job, 0.0, &a, out);
+    }
     a.extend(strings(&["-c:v", "libwebp", "-quality", &q, "-compression_level", "5", "-pix_fmt", pixels, "-frames:v", "1"]));
     run(job, 0.0, &a, out)
 }
