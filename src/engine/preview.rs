@@ -160,7 +160,7 @@ pub struct Guess {
     pub bytes: u64,
     /// The first file as it will look, for images.
     pub after: Option<Pixels>,
-    /// What Morphite chose for the first file: "Lossless", "Quality 86", "Copied" or "Encoded again".
+    /// What happens to the first video or sound file: "Copied" or "Encoded again".
     pub how: Option<String>,
 }
 
@@ -180,7 +180,8 @@ pub fn guess(files: &[PathBuf], plan: &Plan, look: u32, cancel: &AtomicBool) -> 
     }
     let mut bytes = made * all as f64 / seen.max(1) as f64;
     let limit = plan.options.limit_bytes() as f64;
-    if limit > 0.0 {
+    // The size of a PDF counts all its pages, and the limit is for each page.
+    if limit > 0.0 && detect(&files[0]).is_some_and(|f| f.family != Family::Pdf) {
         bytes = bytes.min(limit * files.len() as f64);
     }
     Some(Guess { bytes: bytes as u64, after, how })
@@ -190,7 +191,7 @@ fn media_or_pages(file: &Path, from: Fmt) -> Option<f64> {
     if from.family == Family::Pdf { pdf::size(file).map(|f| f.0 as f64) } else { media::length(file) }
 }
 
-/// The size of one converted file, and how it looks. Sets `how` once, if the quality was chosen here.
+/// The size of one converted file, and how it looks. Sets `how` once, for video and sound.
 fn sample(file: &Path, plan: &Plan, look: u32, cancel: &AtomicBool, how: &mut Option<String>) -> Option<(f64, Option<Pixels>)> {
     let from = detect(file)?;
     let size = file.metadata().ok()?.len() as f64;
@@ -204,7 +205,6 @@ fn sample(file: &Path, plan: &Plan, look: u32, cancel: &AtomicBool, how: &mut Op
         let super::Outcome { files: made, note } = convert(file, plan, cancel, &|_| {}).ok()?;
         if how.is_none() {
             *how = note.and_then(|n| match plan.to.family {
-                Family::Image => (n == "Lossless" || n.starts_with("Quality ")).then_some(n),
                 _ if n.contains("no quality loss") => Some("Copied".into()),
                 Family::Video => Some("Encoded again".into()),
                 _ => None,

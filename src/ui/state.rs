@@ -6,7 +6,7 @@ use super::view::{ROW, list_area};
 use crate::engine::options::{self, Control, Options};
 use crate::engine::parts::Part;
 use crate::engine::preview::{Facts, Pixels};
-use crate::engine::{media, engines, engines_for, find_engines};
+use crate::engine::{engines, engines_for, find_engines};
 use crate::formats::{Cat, FORMATS, Family, Fmt, Quality, can_convert, detect, quality};
 use crate::keys::Action;
 use crate::settings::{Flag, MAX_RECENT, Num, Paint, Recent, Settings, load_recent, save_recent};
@@ -84,8 +84,8 @@ pub enum Hit {
     Fonts,
     ClearRecent,
     Restore,
-    /// Moves a slider to its balanced stop.
-    Balance(Control),
+    /// A slider that cannot change anything.
+    Off(Control),
 }
 
 /// What a slider changes.
@@ -366,8 +366,6 @@ pub struct State {
     pub panel_w: f32,
     /// The automatic quality from the last estimate.
     pub how: Option<String>,
-    /// The measured balanced quality of each picture, by target and by the size option.
-    pub measured: HashMap<(PathBuf, &'static str, u32), u32>,
     pub details_shown: bool,
     pub expected: Expected,
     /// The first new file of each file in `files`.
@@ -595,7 +593,6 @@ impl State {
             side_w: 0.0,
             panel_w: 0.0,
             how: None,
-            measured: HashMap::new(),
             details_shown: false,
             expected: Expected::Unknown,
             made: vec![],
@@ -739,16 +736,23 @@ impl State {
         }
     }
 
-    /// The options that the right sidebar shows.
-    pub fn controls(&self) -> Vec<Control> {
+    /// The sliders of the right sidebar. One that cannot change anything comes with the reason.
+    pub fn sliders(&self) -> Vec<(Control, Option<String>)> {
         let Some(to) = self.target.filter(|_| !self.files.is_empty()) else { return vec![] };
         let from = self.files.first().and_then(|f| detect(f));
-        let mut list = options::controls(from, to, &engines_for(&self.settings));
+        let mut list = options::sliders(from, to, &engines_for(&self.settings));
         // A part has a meaning for one file only.
         if self.files.len() > 1 {
-            list.retain(|c| *c != Control::Range);
+            list.iter_mut().filter(|s| s.0 == Control::Range && s.1.is_none()).for_each(|s| {
+                s.1 = Some("A part can be chosen for one file at a time".into());
+            });
         }
         list
+    }
+
+    /// The options that change something.
+    pub fn controls(&self) -> Vec<Control> {
+        self.sliders().into_iter().filter(|s| s.1.is_none()).map(|s| s.0).collect()
     }
 
     /// The options that have an effect now.
@@ -831,64 +835,14 @@ impl State {
         if full > 0 && v >= full { 0 } else { v }
     }
 
-    /// The key of the selected picture in `measured`, if its quality can be measured.
-    pub fn measure_key(&self) -> Option<(PathBuf, &'static str, u32)> {
-        let file = self.files.get(self.selected)?;
-        let to = self.target?;
-        let image = to.family == Family::Image && detect(file)?.family == Family::Image;
-        (image && self.controls().contains(&Control::Quality)).then(|| (file.clone(), to.id, self.value(Control::Side)))
-    }
-
-    /// The number of the balanced choice on a slider, or nothing if the slider has none.
-    pub fn balanced(&self, control: Control) -> Option<u32> {
-        let to = self.target?;
-        let full = self.full(control);
-        match control {
-            Control::Quality if to.family == Family::Video => {
-                let (own, chosen) = (self.full(Control::Side), self.value(Control::Side));
-                let height = if chosen > 0 { chosen } else if own > 0 { own } else { 1080 };
-                Some(media::balanced_quality(to.id, height))
-            }
-            Control::Quality => {
-                let known = self.measure_key().and_then(|k| self.measured.get(&k).copied());
-                Some(known.unwrap_or_else(|| options::usual_quality(to.id)))
-            }
-            Control::Kbps => Some(media::usual_kbps(to.id, "")),
-            Control::Side | Control::Fps if to.id == "gif" && self.source().is_some_and(|f| f.family == Family::Video) => {
-                let usual = if control == Control::Fps { options::GIF_FPS } else { options::GIF_SIDE };
-                (full == 0 || full > usual).then_some(usual)
-            }
-            _ => None,
-        }
-    }
-
-    /// True if a slider is on its balanced stop.
-    pub fn is_balanced(&self, control: Control) -> bool {
-        match control {
-            Control::Quality | Control::Kbps => self.options.balanced,
-            _ => self.balanced(control).is_some_and(|b| b == self.value(control)),
-        }
-    }
-
-    /// Moves a slider to its balanced stop.
-    pub fn balance(&mut self, control: Control) {
-        match (control, self.balanced(control)) {
-            (Control::Quality | Control::Kbps, _) => self.options.balance(),
-            (_, Some(value)) => self.options.set(control, value),
-            _ => {}
-        }
-    }
-
     /// The effect on quality, and the settings that cause it. The text is empty if nothing is worth a mention.
     pub fn verdict(&self) -> Option<(Quality, String)> {
         let to = self.target?;
         let o = self.active_options();
         let mut level = quality(self.source(), to).0;
-        let can_keep_all = matches!(to.id, "webp" | "avif") && level != Quality::Layout;
         let mut parts = vec![];
         match &self.how {
             _ if o.quality > 0 => parts.push(format!("Quality {}", o.quality)),
-            Some(how) if how == "Lossless" => level = Quality::Lossless,
             Some(how) if how == "Copied" => {
                 level = Quality::Copied;
                 parts.push(how.clone());
@@ -897,8 +851,7 @@ impl State {
                 level = Quality::Lossy;
                 parts.push(how.clone());
             }
-            None if o.balanced && (can_keep_all || to.id == "m4a") => level = Quality::Lossy,
-            None if !o.balanced && to.id == "jpg" => parts.push("Quality 100".into()),
+            None if to.id == "jpg" => parts.push("Quality 100".into()),
             None => {}
         }
         if o.quality > 0 {
@@ -1279,30 +1232,6 @@ mod tests {
         s.forget(7);
         assert_eq!(s.recent.len(), 1);
         assert!(s.recent[0].path.ends_with("a.jpg"));
-    }
-
-    #[test]
-    fn balanced_is_a_stop_on_the_slider() {
-        let mut s = with(&["a.png"]);
-        s.target = by_name("jpg");
-        assert_eq!((s.options.balanced, s.balanced(Control::Quality)), (false, Some(90)));
-        let key = s.measure_key().unwrap();
-        s.measured.insert(key, 68);
-        assert_eq!((s.balanced(Control::Quality), s.balanced(Control::Side)), (Some(68), None));
-        s.balance(Control::Quality);
-        assert!(s.is_balanced(Control::Quality));
-        // The stops of these sliders contain the balanced value.
-        for (from, to, control) in [("a.mp4", "gif", Control::Side), ("a.mp4", "gif", Control::Fps), ("a.wav", "mp3", Control::Kbps),
-            ("a.wav", "opus", Control::Kbps), ("a.wav", "m4a", Control::Kbps), ("a.wav", "ogg", Control::Kbps)] {
-            let mut s = with(&[]);
-            // Without FFmpeg, `with` would leave these files out.
-            s.files = vec![from.into()];
-            s.target = by_name(to);
-            let value = s.balanced(control).unwrap();
-            assert!(s.stops(control).contains(&value), "{to} {value}");
-            s.balance(control);
-            assert!(s.is_balanced(control));
-        }
     }
 
     #[test]

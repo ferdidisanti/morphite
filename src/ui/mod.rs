@@ -62,8 +62,6 @@ const WM_LOADED: u32 = WM_APP + 7;
 const WM_GUESS: u32 = WM_APP + 8;
 /// Sent with the result at full size. `wparam` is the number of the request. `lparam` owns a boxed `Option<Guess>`.
 const WM_FULL: u32 = WM_APP + 9;
-/// Sent with the balanced quality of the selected picture. `wparam` and `lparam` are the same as for `WM_GUESS`.
-const WM_BALANCE: u32 = WM_APP + 10;
 
 /// What a thread that installs or deletes something reports.
 enum News {
@@ -560,35 +558,6 @@ impl Ui {
         s.how = guess.as_ref().and_then(|g| g.how.clone());
         s.after = guess.and_then(|g| g.after).map(|after| (PathBuf::new(), 0.0, Some(Shot::new(after))));
         redraw(self.main);
-        if s.options.balanced {
-            return self.keep_balance(self.state.how.clone());
-        }
-        // The balanced stop of the slider needs the quality of this picture. It is measured once.
-        let Some(key) = s.measure_key().filter(|k| !s.measured.contains_key(k)) else { return };
-        let Some(mut plan) = self.plan() else { return };
-        plan.options.balance();
-        plan.options.limit = 0;
-        make_guess(self.main.0 as usize, WM_BALANCE, request, vec![key.0], plan, 0, self.guess.1.clone());
-    }
-
-    fn got_balance(&mut self, request: usize, guess: Option<Guess>) {
-        // Another file or another option has its own request.
-        if request == self.guess.0 {
-            self.keep_balance(guess.and_then(|g| g.how));
-        }
-    }
-
-    /// Stores the measured quality of the selected picture.
-    fn keep_balance(&mut self, how: Option<String>) {
-        let quality = match how.as_deref() {
-            Some("Lossless") => Some(100),
-            Some(how) => how.strip_prefix("Quality ").and_then(|q| q.parse().ok()),
-            None => None,
-        };
-        if let (Some(q), Some(key)) = (quality, self.state.measure_key()) {
-            self.state.measured.insert(key, q);
-            redraw(self.main);
-        }
     }
 
     /// What the user chose, or nothing without a target.
@@ -1068,7 +1037,6 @@ impl Ui {
                 let v = if end { b } else { a };
                 if s.in_pages() { v.to_string() } else { panel::precise(v) }
             }
-            Knob::Option(control) if s.is_balanced(control) => s.balanced(control).map_or(String::new(), |v| v.to_string()),
             Knob::Option(control) => Some(s.value(control)).filter(|v| *v > 0).map_or(String::new(), |v| v.to_string()),
             Knob::Place if s.in_pages() => (s.place() + 1.0).to_string(),
             Knob::Place => panel::precise(s.place()),
@@ -1184,21 +1152,13 @@ impl Ui {
                 let end = s.held_end;
                 self.set_end(end, place);
             }
-            Knob::Option(Control::Quality) => {
-                // The handle snaps to the balanced stop when it is less than 6 pixels away.
-                let near = |q: u32| (state::quality_place(q) - part).abs() * (r.w - 16.0) < 6.0;
-                match s.balanced(Control::Quality) {
-                    Some(b) if quality_at(part) < 100 && near(b) => s.balance(Control::Quality),
-                    _ => s.options.set(Control::Quality, quality_at(part)),
-                }
-            }
+            Knob::Option(Control::Quality) => s.options.set(Control::Quality, quality_at(part)),
             Knob::Option(control) => {
                 let stops = s.stops(control);
                 if stops.is_empty() {
                     return;
                 }
-                let value = stops[(part * (stops.len() - 1) as f32).round() as usize];
-                if s.balanced(control) == Some(value) { s.balance(control) } else { s.options.set(control, value) }
+                s.options.set(control, stops[(part * (stops.len() - 1) as f32).round() as usize]);
             }
             Knob::Place => s.chosen_place = Some(if pages { place - 1.0 } else { place.min((last - 0.1).max(0.0)) }),
             Knob::Zoom => s.lens.zoom_to(MAX_LENS.powf(part), None),
@@ -1284,13 +1244,7 @@ impl Ui {
             Hit::Source | Hit::Target | Hit::Fonts => {}
             Hit::Settings(page) => self.open_page(page),
             Hit::CloseSettings => self.state.page = None,
-            Hit::Balance(control) => {
-                if self.state.running.is_none() && !self.state.is_balanced(control) {
-                    self.state.balance(control);
-                    self.options_changed();
-                }
-            }
-            Hit::Modal | Hit::Look => {}
+            Hit::Modal | Hit::Look | Hit::Off(_) => {}
             Hit::File(i) => self.select_file(i),
             Hit::Edit(knob, end) => self.start_edit(knob, end),
             Hit::Record(action) => self.state.recording = Some(action).filter(|a| self.state.recording != Some(*a)),
@@ -2159,11 +2113,6 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
             WM_FULL => {
                 let guess = *Box::from_raw(lparam.0 as *mut Option<Guess>);
                 with(|ui| ui.got_full_result(wparam.0, guess));
-                return LRESULT(0);
-            }
-            WM_BALANCE => {
-                let guess = *Box::from_raw(lparam.0 as *mut Option<Guess>);
-                with(|ui| ui.got_balance(wparam.0, guess));
                 return LRESULT(0);
             }
             WM_DROPFILES => {

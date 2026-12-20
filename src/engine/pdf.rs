@@ -50,11 +50,12 @@ pub fn render_pages(job: &Job, pdf: &Path) -> Res<Option<String>> {
         job.check()?;
         let png = render(&doc, i as u32, job.options.dpi as f64 / 96.0).map_err(&bad)?;
         let out = if total == 1 { job.out() } else { job.out_part(&image::number(i + 1, total)) };
-        if job.to.id == "png" {
+        let limit = job.options.limit_bytes();
+        if job.to.id == "png" && (limit == 0 || png.len() as u64 <= limit) {
             std::fs::write(&out, png).map_err(err("Cannot write the image"))?;
         } else {
             let img = ::image::load_from_memory(&png).map_err(err("Cannot draw the page"))?;
-            image::save(job, &mut Pic::new(img.to_rgb8().into()), &out)?;
+            image::save_fitted(job, &mut Pic::new(img.to_rgb8().into()), &out)?;
         }
         (job.progress)((done + 1) as f32 / count as f32);
     }

@@ -8,8 +8,8 @@ A file converter for Windows 11 that works offline. It is one 8 MB program writt
 
 The [latest release](https://github.com/ferdidisanti/morphite/releases/latest) has two versions of the same program:
 
-- `morphite-0.6.1-setup.exe` installs Morphite for your user account, without an administrator. It adds Morphite to the Start menu and to the list of installed apps.
-- `morphite-0.6.1-portable.zip` needs no installation. Unpack it and open `morphite.exe`.
+- `morphite-0.6.2-setup.exe` installs Morphite for your user account, without an administrator. It adds Morphite to the Start menu and to the list of installed apps.
+- `morphite-0.6.2-portable.zip` needs no installation. Unpack it and open `morphite.exe`.
 
 Images, PDF pages, tables and archives work right away. Other files need a free program:
 
@@ -82,7 +82,6 @@ The options of the details sidebar work here too:
 | Option | Example |
 |---|---|
 | `--quality` | `--quality 80`, from 10 to 100. Without it, Morphite uses the highest quality |
-| `--preset` | `--preset balanced` or `--preset best`. The second one is the default |
 | `--size` | `--size 1080`, the longest side of an image or the short side of a video |
 | `--fps`, `--kbps`, `--dpi` | `--fps 30` |
 | `--limit` | `--limit 10`, in MB |
@@ -107,33 +106,19 @@ The menu shows only targets that fit the selected files.
 
 Every slider starts at its right end. For quality and bit rate that end is called "Highest". Where the format can keep everything, the result is lossless. JPG, MP3 and similar formats always lose a little. "Highest" can make large files.
 
-The mark with the name "Balanced" is the stop for a smaller file without a visible or audible difference at normal use. For pictures, Morphite measures it for the selected file, which takes up to a few seconds. Until then the mark is at 90, or at 75 for AVIF. Options without a "Balanced" mark have no common advice, and formats such as PNG and FLAC need none.
+A slider that cannot change anything for a format is gray and says "Not available". Rest the mouse on it to see the reason. For example, PNG always keeps every pixel, so it has no quality setting.
 
-The details sidebar says when data is lost, and it shows the chosen quality before you convert.
-
-This is what "Balanced" does:
-
-| Target | Setting | Based on |
-|---|---|---|
-| JPG, WEBP, AVIF | Morphite encodes up to 16 pieces of the picture at several qualities, and takes the lowest one that scores 80 | [SSIMULACRA 2](https://github.com/cloudinary/ssimulacra2), where 70 is high, 80 very high and 90 visually lossless |
-| MP4, MOV, MKV, AVI, TS | Copies common video and sound. Encodes the rest with CRF 19 to 23, by resolution | [HandBrake](https://handbrake.fr/docs/en/latest/workflow/adjust-quality.html) |
-| WEBM | VP9 with CRF 15 to 37, by resolution | [Google](https://developers.google.com/media/vp9/settings/vod) |
-| MP3 | Variable bit rate V2, about 190 kbps | [LAME guide](https://wiki.hydrogenaudio.org/index.php/LAME) |
-| OPUS | 128 kbps for stereo | [Xiph](https://wiki.xiph.org/Opus_Recommended_Settings) |
-| AAC, M4A | 256 kbps for stereo | A common value for music stores |
-| OGG | Vorbis quality 6, about 192 kbps | Listening tests |
-| GIF from a video | 480 pixels on the short side, 15 frames per second | Own choice, for a file that loads fast |
+The details sidebar says when data is lost.
 
 Some details:
 
-- If a balanced picture is larger than its original, it may go down to a score of 70. WEBP stays lossless if that is smaller, which is common for drawings and screenshots.
 - A drawing with few colors or with dots is often smaller as PNG or WEBP than as JPG.
 - A photo that becomes a lossless WEBP or AVIF can get larger than the original.
 - PNG, WEBP, AVIF, TIFF, BMP, QOI and TGA can keep every pixel. WEBP, AVIF, BMP, QOI and TGA hold 8 bits per channel, so 16-bit images are reduced and the result says so. The color of fully transparent pixels is not kept in WEBP.
 - PNG files get a palette if they have few colors, and the best filter for each line. The pixels stay the same.
 - JPG to PDF stores the original JPEG bytes.
-- Balanced video does not use more data per second than the original, except for targets with an older codec (WMV, MPG, OGV) and for HEVC, VP9 or AV1 sources, which get up to 50% more. A part that starts inside a video is encoded again, because a copy can only start at a key frame.
-- Sound that already lost data gets a bit rate a little above its own, if that is lower than the balanced one. WAV to M4A uses Apple Lossless at "Highest".
+- A part that starts inside a video is encoded again, because a copy can only start at a key frame.
+- WAV to M4A uses Apple Lossless at "Highest".
 - The menu marks formats that always lose data, and the "Lossless" filter hides them.
 - Tables: CSV, TSV, JSON and new XLSX files treat each value as text, so leading zeros and long numbers survive.
 - Documents: LibreOffice does the conversion. You can choose Microsoft Office in Settings, Conversion. If the chosen program is missing, the other one is used. Layout can change when one program reads the files of the other. PDF to DOCX rebuilds the document and can change its layout.

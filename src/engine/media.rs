@@ -259,16 +259,13 @@ pub fn convert(job: &Job) -> Res<Option<String>> {
         Family::Video => video(job, &p),
         Family::Audio => audio(job, &p),
         Family::Image => {
-            let balanced = job.options.balanced;
             let fps = match job.options.fps {
-                0 if balanced => super::options::GIF_FPS,
                 0 => 25,
                 n => n,
             };
             let (w, h) = p.size().ok_or("The file has no video")?;
             let full = w.min(h);
             let side = match job.options.side {
-                0 if balanced => super::options::GIF_SIDE.min(full),
                 0 => full,
                 n => n.min(full),
             };
@@ -342,52 +339,16 @@ const PAD_EVEN: &str = "pad=ceil(iw/2)*2:ceil(ih/2)*2";
 /// How much data the encoder may use.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Rate {
-    /// The advice of the guides for a picture with this height. `most` is the largest number of bits per second, so
-    /// that the file does not grow, or 0.
-    Balanced { height: u32, most: u64 },
     /// 10 to 100. At 100 there is no visible difference.
     Quality(u32),
     /// Bits per second.
     Bits(u64),
 }
 
-/// The CRF value that the guides advise for a picture with this height. For VP9 it comes from Google, for the others
-/// from HandBrake, at the high quality side of its ranges.
-fn balanced_crf(vp9: bool, height: u32) -> u32 {
-    let google = [(240, 37), (360, 36), (480, 33), (720, 32), (1080, 31), (1440, 24), (u32::MAX, 15)];
-    let handbrake = [(576, 19), (720, 20), (1080, 21), (u32::MAX, 23)];
-    let table = if vp9 { &google[..] } else { &handbrake[..] };
-    table.iter().find(|t| height <= t.0).map_or(20, |t| t.1)
-}
-
-/// The place of the balanced choice on the quality slider for videos. It is the reverse of `rate_options`.
-pub fn balanced_quality(to: &str, height: u32) -> u32 {
-    let step = match to {
-        "webm" => 0.4,
-        "wmv" | "mpg" | "ogv" => return 90,
-        _ => 0.3,
-    };
-    100 - ((balanced_crf(to == "webm", height) - 12) as f32 / step).round() as u32
-}
-
 /// The rate options for an encoder, as `option, value, option, value`.
 fn rate_options(encoder: &str, rate: Rate) -> Vec<String> {
     let q = match rate {
         Rate::Quality(q) => (100 - q.min(100)) as f32,
-        Rate::Balanced { height, most } => {
-            let crf = balanced_crf(encoder == "libvpx-vp9", height).to_string();
-            return match encoder {
-                "libx264" | "libx265" if most == 0 => vec!["-crf".into(), crf],
-                "libx264" | "libx265" => {
-                    let (rate, buffer) = (most.to_string(), (most * 2).to_string());
-                    vec!["-crf".into(), crf, "-maxrate".into(), rate, "-bufsize".into(), buffer]
-                }
-                "libvpx-vp9" => vec!["-crf".into(), crf, "-b".into(), most.to_string()],
-                // These older encoders need more data for the same picture.
-                _ if most > 0 => rate_options(encoder, Rate::Bits(most * 3 / 2)),
-                _ => rate_options(encoder, Rate::Quality(90)),
-            };
-        }
         Rate::Bits(b) => {
             let mut v = vec!["-b".to_string(), b.to_string()];
             if encoder != "libtheora" && encoder != "wmv2" {
@@ -441,56 +402,13 @@ fn video_encoder(container: &str, line: &str, rate: Rate) -> Vec<String> {
     [strings(&v), rate_options(v[0], rate)].concat()
 }
 
-/// Large codecs for cameras and editing. Many players cannot open them.
-fn is_for_editing(codec: &str) -> bool {
-    codec.starts_with("pcm_")
-        || matches!(codec, "prores" | "dnxhd" | "mjpeg" | "cfhd" | "qtrle" | "png" | "v210" | "ffv1" | "huffyuv" | "rawvideo")
-}
-
 fn is_lossless_audio(codec: &str) -> bool {
     codec.starts_with("pcm_") || matches!(codec, "flac" | "alac" | "wavpack" | "ape" | "tta" | "truehd" | "wmalossless")
 }
 
-/// The bit rate for sound that already lost data. More bits than this do not bring anything back.
-/// Returns 0 if the highest bit rate makes sense.
-fn fitting_kbps(container: &str, codec: &str, line: &str) -> u32 {
-    let Some(rate) = bit_rate(line).filter(|_| !is_lossless_audio(codec)) else { return 0 };
-    // The encoder for WMA writes more than it is told to.
-    let spare = if matches!(container, "wma" | "wmv") { 1.0 } else { 1.3 };
-    [96, 128, 160, 192, 224, 256].into_iter().find(|k| *k as f32 >= rate as f32 * spare).unwrap_or(0)
-}
-
-/// The bit rate where most people hear no difference, in kbps. From the guides for Opus (Xiph), MP3 (LAME) and AAC.
-pub fn usual_kbps(container: &str, line: &str) -> u32 {
-    let place = if line.contains(" mono") { 0 } else if line.contains("7.1") { 3 } else if line.contains("5.1") { 2 } else { 1 };
-    let table = match container {
-        "webm" | "opus" => [64, 128, 256, 448],
-        "mp3" | "avi" | "ogv" | "ogg" | "wma" | "wmv" => [96, 192, 448, 448],
-        "mpg" => [128, 256, 384, 384],
-        _ => [128, 256, 512, 512],
-    };
-    table[place]
-}
-
-/// `kbps` is 0 if no number was chosen.
-fn audio_encoder(container: &str, codec: &str, line: &str, kbps: u32, best: bool) -> Vec<String> {
-    let mut v = strings(&best_audio_encoder(container, if kbps > 0 || !best { "" } else { codec }));
-    let mut kbps = kbps;
-    if kbps == 0 && !best {
-        let (usual, fitting) = (usual_kbps(container, line), fitting_kbps(container, codec, line));
-        kbps = if fitting > 0 { usual.min(fitting) } else { usual };
-        // These two have a setting for an even quality, which is better than an even bit rate.
-        let even = match v[0].as_str() {
-            "libmp3lame" => "2",
-            "libvorbis" => "6",
-            _ => "",
-        };
-        if kbps == usual && !even.is_empty() {
-            let at = v.iter().position(|o| o == "-b" || o == "-q").unwrap_or(1);
-            v.splice(at..at + 2, ["-q".to_string(), even.to_string()]);
-            return v;
-        }
-    }
+/// `kbps` is 0 for the highest bit rate.
+fn audio_encoder(container: &str, codec: &str, kbps: u32) -> Vec<String> {
+    let mut v = strings(&best_audio_encoder(container, if kbps > 0 { "" } else { codec }));
     if kbps > 0 {
         // Vorbis has a quality setting in this place.
         let at = v.iter().position(|o| o == "-b" || o == "-q").unwrap_or(1);
@@ -543,30 +461,13 @@ impl Wish {
         if job.options.side > 0 && size.is_none_or(|(w, h)| w.min(h) > job.options.side) {
             filter.push(shortest(job.options.side));
         }
-        let height = match (size, job.options.side) {
-            (Some((w, h)), 0) => w.min(h),
-            (Some((w, h)), side) => w.min(h).min(side),
-            _ => 1080,
-        };
-        let rate = match job.options.quality {
-            0 if !job.options.balanced => Rate::Quality(100),
-            0 if job.from.family == Family::Video => {
-                let file = std::fs::metadata(job.src).map_or(0.0, |m| m.len() as f64) * 8.0 / p.seconds.max(0.1);
-                let known = p.video().and_then(|v| bit_rate(&v.line)).map(|k| k as f64 * 1000.0);
-                let modern = p.video().is_some_and(|v| matches!(v.codec.as_str(), "hevc" | "vp9" | "av1"));
-                // H.264 needs more data than the newer codecs.
-                let factor = if modern && job.to.id != "webm" { 1.5 } else { 1.0 };
-                Rate::Balanced { height, most: (known.unwrap_or(file) * factor).max(200_000.0) as u64 }
-            }
-            0 => Rate::Balanced { height, most: 0 },
-            q => Rate::Quality(q),
-        };
+        let rate = Rate::Quality(if job.options.quality == 0 { 100 } else { job.options.quality });
         Wish { rate, filter, kbps: 0, inside: job.options.range.is_some_and(|r| r.0 > 0.0) }
     }
 
     /// True if the streams can stay as they are.
     fn plain(&self) -> bool {
-        matches!(self.rate, Rate::Quality(100) | Rate::Balanced { .. }) && self.filter.is_empty() && !self.inside
+        self.rate == Rate::Quality(100) && self.filter.is_empty() && !self.inside
     }
 
     /// Divides the size limit between picture and sound. `factor` makes room after a file that was too large.
@@ -597,7 +498,7 @@ impl Wish {
 fn encoded_note(encoded: &[&str], wish: &Wish) -> String {
     match (encoded, wish.rate) {
         ([], _) => "Streams copied, no quality loss".to_string(),
-        (list, Rate::Quality(100) | Rate::Balanced { .. }) => format!("Re-encoded {}, high quality", list.join(" and ")),
+        (list, Rate::Quality(100)) => format!("Re-encoded {}, high quality", list.join(" and ")),
         (list, _) => format!("Re-encoded {}", list.join(" and ")),
     }
 }
@@ -680,9 +581,8 @@ fn video_plan(job: &Job, p: &Probe, copy: &[Kind], wish: &Wish) -> (Vec<String>,
 fn stream_plan(to: &str, p: &Probe, copy: &[Kind], wish: &Wish, cut: bool) -> (Vec<String>, Vec<&'static str>, bool) {
     let (mut a, mut n, mut encoded, mut dropped) = (vec![], 0, vec![], p.other > 0);
     let mp4_like = matches!(to, "mp4" | "mov" | "m4v");
-    let balanced = matches!(wish.rate, Rate::Balanced { .. });
     for s in &p.streams {
-        let copies = copy.contains(&s.kind) && can_copy(s.kind, &s.codec, to) && !(balanced && is_for_editing(&s.codec));
+        let copies = copy.contains(&s.kind) && can_copy(s.kind, &s.codec, to);
         let text = matches!(s.codec.as_str(), "subrip" | "srt" | "ass" | "ssa" | "mov_text" | "webvtt" | "text");
         let codec = match s.kind {
             Kind::Video | Kind::Audio if copies => strings(&["copy"]),
@@ -691,7 +591,7 @@ fn stream_plan(to: &str, p: &Probe, copy: &[Kind], wish: &Wish, cut: bool) -> (V
                 [video_encoder(to, &s.line, wish.rate), vec!["-filter".into(), wish.filters()]].concat()
             }
             Kind::Audio => {
-                let e = audio_encoder(to, &s.codec, &s.line, wish.kbps, wish.rate == Rate::Quality(100));
+                let e = audio_encoder(to, &s.codec, wish.kbps);
                 if e[0] != "alac" {
                     encoded.push("audio");
                 }
@@ -756,10 +656,9 @@ fn audio(job: &Job, p: &Probe) -> Res<Option<String>> {
     let o = job.options;
     let seconds = p.part(job).1;
     let mut kbps = o.kbps;
-    let best = !job.options.balanced;
     let float_pcm = matches!(from, "pcm_f32le" | "pcm_f64le" | "pcm_f32be" | "pcm_f64be");
     let copy = match to {
-        "m4a" => from == "aac" || (from == "alac" && best),
+        "m4a" => from == "aac" || from == "alac",
         "ogg" => from == "vorbis",
         "wma" => matches!(from, "wmav2" | "wmapro" | "wmalossless"),
         "aac" | "mp3" | "flac" | "opus" => from == to,
@@ -790,11 +689,11 @@ fn audio(job: &Job, p: &Probe) -> Res<Option<String>> {
         // The experimental flag allows 32-bit FLAC.
         ("flac", 32) => vec!["flac", "-sample_fmt", "s32", "-bits_per_raw_sample", "32", "-strict", "experimental"],
         ("flac", _) => vec!["flac", "-sample_fmt", "s32", "-bits_per_raw_sample", "24"],
-        ("m4a", 16) if best && is_lossless_audio(from) => vec!["alac", "-sample_fmt", "s16p"],
-        ("m4a", _) if best && is_lossless_audio(from) => vec!["alac", "-sample_fmt", "s32p"],
+        ("m4a", 16) if is_lossless_audio(from) => vec!["alac", "-sample_fmt", "s16p"],
+        ("m4a", _) if is_lossless_audio(from) => vec!["alac", "-sample_fmt", "s32p"],
         _ => vec![],
     };
-    let codec = if codec.is_empty() { audio_encoder(to, from, &s.line, kbps, best) } else { strings(&codec) };
+    let codec = if codec.is_empty() { audio_encoder(to, from, kbps) } else { strings(&codec) };
     let mut a = part_input(job, p);
     a.extend(["-map".into(), format!("0:{}", s.index)]);
     push_codec(&mut a, 0, &codec);
@@ -830,8 +729,7 @@ pub fn animation(job: &Job) -> Res<Option<String>> {
     let (w, h) = p.size().ok_or("The file has no pictures")?;
     let full = w.max(h);
     let quality = match (job.options.quality, job.to.id) {
-        (0, _) if !job.options.balanced => 100,
-        (0, to) => super::options::usual_quality(to),
+        (0, _) => 100,
         (q, _) => q,
     };
     let write = |side: u32| {
@@ -889,13 +787,6 @@ fn avif_options(quality: u32) -> Vec<String> {
         v.extend(["-crf".into(), ((100 - quality) * 60 / 100 + 4).to_string(), "-b:v".into(), "0".into()]);
     }
     v
-}
-
-/// Decodes a picture.
-pub fn to_png(job: &Job, from: &Path, out: &Path) -> Res<()> {
-    let mut a = input(from);
-    a.extend(strings(&["-frames:v", "1", "-update", "1"]));
-    run(job, 0.0, &a, out)
 }
 
 /// Encodes one PNG as WebP. Quality 100 is lossless.
