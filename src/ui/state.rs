@@ -3,7 +3,7 @@
 use super::gfx::{Backdrop, Rect};
 use super::loader::{Shot, Want};
 use super::view::{ROW, list_area};
-use crate::engine::options::{self, Control, Options};
+use crate::engine::options::{self, Control, Options, Preset};
 use crate::engine::parts::Part;
 use crate::engine::preview::{Facts, Pixels};
 use crate::engine::{engines, engines_for, find_engines};
@@ -84,6 +84,7 @@ pub enum Hit {
     Fonts,
     ClearRecent,
     Restore,
+    Preset(Preset),
 }
 
 /// What a slider changes.
@@ -103,14 +104,14 @@ pub enum Knob {
     Edge(bool),
 }
 
-/// Where a quality is on its slider. Automatic (0) has a place of its own at the right end.
+/// Where a quality is on its slider.
 pub fn quality_place(quality: u32) -> f32 {
-    if quality == 0 { 1.0 } else { (quality.clamp(10, 100) - 10) as f32 / 90.0 * 0.92 }
+    (quality.clamp(10, 100) - 10) as f32 / 90.0
 }
 
 /// The quality at a place on the slider.
 pub fn quality_at(part: f32) -> u32 {
-    if part > 0.96 { 0 } else { (10 + (part / 0.92 * 90.0).round() as u32).min(100) }
+    10 + (part.clamp(0.0, 1.0) * 90.0).round() as u32
 }
 
 /// A number that the user types next to a slider.
@@ -288,6 +289,8 @@ pub struct State {
     /// Where the two select boxes are, so that menus open next to them.
     pub anchors: (Rect, Rect),
     pub caret: bool,
+    /// The mouse rests on a button, so its name appears.
+    pub tip: bool,
     /// Windows allows transparency.
     pub see_through: bool,
     /// The size of each file, in the order of `files`.
@@ -540,6 +543,7 @@ impl State {
             notes: vec![],
             anchors: Default::default(),
             caret: true,
+            tip: false,
             see_through: false,
             sizes: vec![],
             marks: vec![],
@@ -823,28 +827,56 @@ impl State {
         if full > 0 && v >= full { 0 } else { v }
     }
 
-    /// The effect on quality, with the options of the user.
+    /// The preset in use, or nothing if the user typed another number.
+    pub fn preset(&self) -> Option<Preset> {
+        let o = self.active_options();
+        (o.quality == 0 && o.kbps == 0).then_some(())?;
+        Some(o.preset_for(self.source(), self.target?))
+    }
+
+    /// What the preset does to the size and the frame rate. Only GIF files from videos need this.
+    pub fn preset_value(&self, control: Control) -> u32 {
+        let video = self.source().is_some_and(|f| f.family == Family::Video);
+        let gif = video && self.target.is_some_and(|t| t.id == "gif") && self.preset() == Some(Preset::Recommended);
+        let (usual, full) = match control {
+            Control::Side => (options::GIF_SIDE, self.full(control)),
+            Control::Fps => (options::GIF_FPS, self.full(control)),
+            _ => return 0,
+        };
+        if gif && (full == 0 || full > usual) { usual } else { 0 }
+    }
+
+    /// The effect on quality, and the settings that cause it. The text is empty if nothing is worth a mention.
     pub fn verdict(&self) -> Option<(Quality, String)> {
         let to = self.target?;
         let o = self.active_options();
-        let (mut level, how) = quality(self.source(), to);
-        let mut how = how.to_string();
+        let mut level = quality(self.source(), to).0;
+        let preset = self.preset();
+        let can_keep_all = matches!(to.id, "webp" | "avif") && level != Quality::Layout;
         let mut parts = vec![];
-        let keeps_all = matches!(to.id, "webp" | "avif");
-        match (o.quality, &self.how) {
-            (0, Some(how_much)) if how_much == "Lossless" => (level, how) = (Quality::Lossless, "8 bits per channel".into()),
-            (0, Some(how_much)) => (level, how) = (Quality::Lossy, format!("{how_much}, automatic")),
-            (100, _) if keeps_all => (level, how) = (Quality::Lossless, "8 bits per channel".into()),
-            (100, _) if to.id == "jpg" => how = "Quality 100, full color".into(),
-            _ => {}
+        match &self.how {
+            _ if o.quality > 0 => parts.push(format!("Quality {}", o.quality)),
+            Some(how) if how == "Lossless" => level = Quality::Lossless,
+            Some(how) if how == "Copied" => {
+                level = Quality::Copied;
+                parts.push(how.clone());
+            }
+            Some(how) => {
+                level = Quality::Lossy;
+                parts.push(how.clone());
+            }
+            None if preset == Some(Preset::Recommended) && (can_keep_all || to.id == "m4a") => level = Quality::Lossy,
+            None if preset == Some(Preset::Best) && to.id == "jpg" => parts.push("Quality 100".into()),
+            None => {}
         }
-        if (1..100).contains(&o.quality) {
-            parts.push(format!("Quality {}", o.quality));
+        if o.quality > 0 {
+            level = Quality::Lossy;
         }
-        let o = Options { side: self.value(Control::Side), fps: self.value(Control::Fps), ..o };
-        let o = options::only(&o, &self.controls());
+        let own = |c: Control| if self.value(c) > 0 { self.value(c) } else { self.preset_value(c) };
+        let o = options::only(&Options { side: own(Control::Side), fps: own(Control::Fps), ..o }, &self.controls());
+        let before = parts.len();
         if o.side > 0 {
-            parts.push(format!("{} px", o.side));
+            parts.push(if self.by_longest() { format!("{} px", o.side) } else { format!("{}p", o.side) });
         }
         if o.fps > 0 {
             parts.push(format!("{} fps", o.fps));
@@ -856,19 +888,15 @@ impl State {
             parts.push(format!("under {} MB", o.limit));
         }
         if to.family == Family::Video && o.range.is_some_and(|r| r.0 > 0.0) {
-            parts.push("exact cut, encoded again".into());
+            parts.push("exact cut".into());
         }
-        if o.dpi != 300 {
-            how = format!("One image per page, {} DPI", o.dpi);
-        }
-        if !parts.is_empty() {
-            if let Some(quality) = self.how.as_ref().filter(|h| o.quality == 0 && h.starts_with("Quality")) {
-                parts.insert(0, quality.clone());
-            }
+        if parts.len() > before {
             level = Quality::Lossy;
-            how = parts.join(", ");
         }
-        Some((level, how))
+        if self.controls().contains(&Control::Dpi) {
+            parts.push(format!("{} DPI", o.dpi));
+        }
+        Some((level, parts.join(", ")))
     }
 
     /// The folder that receives the files, if it is known.
@@ -910,7 +938,7 @@ impl State {
         let (flags, nums, paints): (&[Flag], &[Num], &[Paint]) = match page {
             0 => (
                 &[Flag::Sidebar, Flag::Panel, Flag::AskTarget, Flag::AutoStart, Flag::OpenWhenDone, Flag::Sound, Flag::Remember],
-                &[Num::SideWidth],
+                &[Num::SideWidth, Num::PanelWidth],
                 &[],
             ),
             1 => (
@@ -1015,6 +1043,7 @@ impl State {
             .filter(|f| {
                 f.name.to_lowercase().contains(&q)
                     || f.desc.to_lowercase().contains(&q)
+                    || f.best_for.to_lowercase().contains(&q)
                     || f.cat.name().to_lowercase().starts_with(&q)
                     || f.exts.iter().any(|e| e.starts_with(&q))
             })
@@ -1174,8 +1203,8 @@ mod tests {
     }
 
     #[test]
-    fn quality_slider_ends_with_automatic() {
-        assert_eq!((quality_at(0.0), quality_at(0.94), quality_at(1.0)), (10, 100, 0));
+    fn quality_slider_ends_at_100() {
+        assert_eq!((quality_at(0.0), quality_at(0.5), quality_at(1.0)), (10, 55, 100));
         assert!((10..=100).all(|q| quality_at(quality_place(q)) == q));
     }
 

@@ -1,6 +1,6 @@
 [package]
 name = "morphite"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 license = "MIT"
 description = "Offline file converter for Windows"
@@ -10,6 +10,7 @@ repository = "https://github.com/ferdidisanti/morphite"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "tiff", "bmp", "gif", "ico", "qoi", "tga", "pnm", "hdr", "exr"] }
 resvg = "0.45"
 jpeg-encoder = "0.7"
+ssimulacra2 = { version = "0.5", default-features = false }
 oxipng = { version = "10", default-features = false, features = ["parallel"] }
 rayon = "1"
 miniz_oxide = "0.8"

@@ -160,7 +160,7 @@ pub struct Guess {
     pub bytes: u64,
     /// The first file as it will look, for images.
     pub after: Option<Pixels>,
-    /// The automatic quality of the first file.
+    /// What Morphite chose for the first file: "Lossless", "Quality 86", "Copied" or "Encoded again".
     pub how: Option<String>,
 }
 
@@ -202,8 +202,13 @@ fn sample(file: &Path, plan: &Plan, look: u32, cancel: &AtomicBool, how: &mut Op
     plan.settings.out_dir = Some(work.0.clone());
     let mut run = |plan: &Plan| -> Option<(f64, Vec<PathBuf>)> {
         let super::Outcome { files: made, note } = convert(file, plan, cancel, &|_| {}).ok()?;
-        if how.is_none() && plan.to.family == Family::Image {
-            *how = note.filter(|n| n == "Lossless" || n.starts_with("Quality "));
+        if how.is_none() {
+            *how = note.and_then(|n| match plan.to.family {
+                Family::Image => (n == "Lossless" || n.starts_with("Quality ")).then_some(n),
+                _ if n.contains("no quality loss") => Some("Copied".into()),
+                Family::Video => Some("Encoded again".into()),
+                _ => None,
+            });
         }
         Some((made.iter().filter_map(|f| f.metadata().ok()).map(|m| m.len() as f64).sum(), made))
     };
@@ -241,6 +246,7 @@ fn sample(file: &Path, plan: &Plan, look: u32, cancel: &AtomicBool, how: &mut Op
                 Ok(media::copies(&job))
             };
             if job_copies().unwrap_or(false) {
+                how.get_or_insert("Copied".into());
                 return Some((size * seconds / length, None));
             }
             // The limit is applied to the total later.
