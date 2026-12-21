@@ -427,6 +427,35 @@ fn to_8bit(img: DynamicImage, keep_gray: bool) -> DynamicImage {
     }
 }
 
+/// The quality that made a JPG, as far as its tables tell.
+pub fn jpeg_quality(path: &Path) -> Option<u32> {
+    use std::io::Read;
+    let mut start = vec![];
+    File::open(path).ok()?.take(256 * 1024).read_to_end(&mut start).ok()?;
+    super::jpegopt::quality(&start)
+}
+
+/// True if a WebP keeps every pixel. Animations count as lossy.
+pub fn webp_lossless(path: &Path) -> bool {
+    use std::io::Read;
+    let mut start = vec![];
+    let Ok(file) = File::open(path) else { return false };
+    if file.take(64 * 1024).read_to_end(&mut start).is_err() || start.get(8..12) != Some(b"WEBP") {
+        return false;
+    }
+    let mut at = 12;
+    while let Some(head) = start.get(at..at + 8) {
+        match &head[..4] {
+            b"VP8L" => return true,
+            b"VP8 " | b"ANMF" => return false,
+            _ => {}
+        }
+        let len = u32::from_le_bytes([head[4], head[5], head[6], head[7]]) as usize;
+        at += 8 + len + len % 2;
+    }
+    false
+}
+
 /// Makes a JPG smaller without changing a pixel. A file that this cannot help stays as it is.
 pub fn optimize_jpeg(job: &Job) -> Res<Option<String>> {
     let data = std::fs::read(job.src).map_err(err("Cannot open the file"))?;

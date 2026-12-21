@@ -85,6 +85,38 @@ pub fn optimize(data: &[u8], strip: bool) -> Option<Vec<u8>> {
     }
 }
 
+/// Guesses the quality that made a JPG, from 1 to 100. It compares the first table of steps with the table of the JPG standard.
+pub fn quality(data: &[u8]) -> Option<u32> {
+    const STANDARD: [u32; 64] = [
+        16, 11, 10, 16, 24, 40, 51, 61, 12, 12, 14, 19, 26, 58, 60, 55, 14, 13, 16, 24, 40, 57, 69, 56, 14, 17, 22, 29, 51, 87, 80,
+        62, 18, 22, 37, 56, 68, 109, 103, 77, 24, 35, 55, 64, 81, 104, 113, 92, 49, 64, 78, 87, 103, 121, 120, 101, 72, 92, 95,
+        98, 112, 100, 103, 99,
+    ];
+    let mut at = 2;
+    while *data.get(at)? == 0xFF {
+        let marker = *data.get(at + 1)?;
+        let len = u16::from_be_bytes([*data.get(at + 2)?, *data.get(at + 3)?]) as usize;
+        if marker == 0xDB {
+            let body = data.get(at + 4..at + 2 + len)?;
+            let wide = body.first()? >> 4 == 1;
+            let steps: u32 = if wide {
+                body.get(1..129)?.chunks(2).map(|b| u16::from_be_bytes([b[0], b[1]]) as u32).sum()
+            } else {
+                body.get(1..65)?.iter().map(|b| *b as u32).sum()
+            };
+            // libjpeg multiplies the standard table by this scale, in percent.
+            let scale = steps as f64 * 100.0 / STANDARD.iter().sum::<u32>() as f64;
+            let q = if scale <= 100.0 { (200.0 - scale) / 2.0 } else { 5000.0 / scale };
+            return Some((q.round() as u32).clamp(1, 100));
+        }
+        if marker == 0xDA {
+            return None;
+        }
+        at += 2 + len;
+    }
+    None
+}
+
 /// The part of a block of extra data that stays, with its marker. Thumbnails and data of other programs go.
 fn keep(marker: u8, body: &[u8], strip: bool) -> Option<Vec<u8>> {
     let whole = || {
@@ -581,6 +613,16 @@ mod tests {
         let exif = stripped.windows(6).position(|w| w == b"Exif\0\0").unwrap();
         let turn = image::metadata::Orientation::from_exif_chunk(&stripped[exif + 6..]).unwrap();
         assert_eq!(turn.to_exif(), 6);
+    }
+
+    #[test]
+    fn the_quality_can_be_read_back() {
+        for q in [30u8, 75, 92] {
+            let mut out = vec![];
+            Encoder::new(&mut out, q).encode(&picture(16, 16), 16, 16, ColorType::Rgb).unwrap();
+            let found = quality(&out).unwrap() as i32;
+            assert!((found - q as i32).abs() <= 2, "{q} {found}");
+        }
     }
 
     #[test]

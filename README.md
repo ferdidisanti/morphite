@@ -36,12 +36,12 @@ The format menu opens when you add files. "Ask for the format" in Settings, Gene
 
 The drop area shows a picture of each file with its name and size. Every picture keeps its own shape. One file fills the area, and more files get smaller until you need to scroll. Click a file to select it. Press Space for a large preview.
 
-The sidebar lists the recent files under the tool that made them, Convert or Compress. The arrow on a tool row folds its list away. The cross on a file takes it off the list, and the cross on a tool row empties that list. The files stay on your disk. The details sidebar on the right is about the selected file:
+The sidebar lists the recent files under the tool that made them, Convert or Compress. A list opens with its first file, and the arrow on a tool row folds it away. The cross on a file takes it off the list, and the cross on a tool row empties that list. The files stay on your disk. The details sidebar on the right is about the selected file:
 
 - Preview: the image, the PDF page or the video frame. Drag the line on the picture to compare before and after. For images this works before you convert. In the large preview, the mouse wheel zooms up to 1600%, and dragging moves the picture.
 - Options for the target: quality, size, frame rate, bit rate, part of a video, or pages of a PDF. The size slider limits the width or the height, as you choose with Max width and Max height. The other side follows, so the picture keeps its shape. The size and the frame rate stop at the values of the selected file. Every slider shows its value. Click the number to type another one. The marks under a slider show its steps. "Keep each file under" lowers the quality and the size until the file fits.
-- Result: the effect on quality and the expected size. Morphite converts up to three files, or short samples of a video, to estimate the size.
-- Details: resolution, codec, length, and the metadata in the file, such as the GPS location or the author. Morphite reads EXIF, XMP and PNG text in pictures, the details of a camera in HEIC and RAW photos, the tags of video and sound, and the properties of PDF, Office, OpenDocument and RTF files.
+- Details and Result: the same facts about the selected file, before and after. Details shows the file as it is: type, quality, size, resolution, color, and for video and sound the length and the codecs. Result shows the same lines for the new file, with the change in percent: green if it helps, red if it loses something. Before you start, Result comes from the options and a test run of the file. After the work, Morphite reads the new file. Quality says Lossless or Lossy with its number. For a JPG, Morphite reads the number from the file.
+- Metadata: what the file says about itself, such as the GPS location or the author. Morphite reads EXIF, XMP and PNG text in pictures, the details of a camera in HEIC and RAW photos, the tags of video and sound, and the properties of PDF, Office, OpenDocument and RTF files.
 
 ### Compress
 

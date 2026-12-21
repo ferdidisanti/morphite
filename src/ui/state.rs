@@ -26,6 +26,8 @@ pub enum Hit {
     Tool(Tool),
     /// Shows or hides the recent files of a tool.
     Fold(Tool),
+    /// Shows the file as it is (false) or as it becomes (true).
+    ShowResult(bool),
     /// Takes the files of one tool off the recent list.
     ClearTool(Tool),
     /// Opens a page of the settings.
@@ -401,6 +403,10 @@ pub struct State {
     pub made: Vec<Option<PathBuf>>,
     /// The sizes of these new files.
     pub new_sizes: Vec<u64>,
+    /// The details sidebar shows the result of the selected file instead of the file itself.
+    pub show_result: bool,
+    /// The expected size of one file, from the last estimate.
+    pub guess_first: Option<(PathBuf, u64)>,
     pub setup: Option<Setup>,
 }
 
@@ -630,8 +636,33 @@ impl State {
             expected: Expected::Unknown,
             made: vec![],
             new_sizes: vec![],
+            show_result: false,
+            guess_first: None,
             setup: None,
         }
+    }
+
+    /// The quality of the selected file after the work, and true if nothing is lost.
+    pub fn after_quality(&self) -> Option<(String, bool)> {
+        if self.marks.get(self.selected) == Some(&Mark::Kept) {
+            let before = self.current_facts().and_then(|f| f.quality.clone());
+            return Some((before.unwrap_or_else(|| "Unchanged".into()), true));
+        }
+        let (level, _) = self.verdict()?;
+        let o = self.active_options();
+        Some(match level {
+            Quality::Lossless => ("Lossless (100)".into(), true),
+            Quality::Copied => ("Copied, no loss".into(), true),
+            Quality::Layout => ("Rebuilt".into(), false),
+            Quality::Lossy if o.quality > 0 => (format!("Lossy ({})", o.quality), false),
+            Quality::Lossy if self.to().is_some_and(|t| t.id == "jpg") && o.goal == 0 && o.limit == 0 => ("Lossy (100)".into(), false),
+            Quality::Lossy => ("Lossy".into(), false),
+        })
+    }
+
+    /// The facts of the new file of the selected file, once they are loaded.
+    pub fn made_facts(&self) -> Option<&Facts> {
+        self.facts.get(self.made.get(self.selected)?.as_ref()?)
     }
 
     /// The choices of method for the formats of the files. Formats with one method are left out.
@@ -689,7 +720,7 @@ impl State {
     }
 
     /// The format of the new file for the selected file.
-    fn to(&self) -> Option<Fmt> {
+    pub fn to(&self) -> Option<Fmt> {
         if self.compress() { self.files.get(self.selected).and_then(|f| detect(f)) } else { self.target }
     }
 
@@ -775,6 +806,8 @@ impl State {
         self.marks = vec![Mark::Waiting; self.files.len()];
         self.made = vec![None; self.files.len()];
         self.new_sizes = vec![0; self.files.len()];
+        self.show_result = false;
+        self.guess_first = None;
         self.facts.retain(|p, _| self.files.contains(p));
         self.thumbs.retain(|p, _| self.files.contains(p));
         self.files_scroll = 0.0;
@@ -872,7 +905,7 @@ impl State {
         o
     }
 
-    fn current_facts(&self) -> Option<&Facts> {
+    pub fn current_facts(&self) -> Option<&Facts> {
         self.facts.get(self.files.get(self.selected)?)
     }
 
@@ -1037,7 +1070,14 @@ impl State {
     }
 
     /// Adds finished files to the top of the recent list.
-    pub fn remember(&mut self, source: &Path, made: &[PathBuf]) {
+    /// The list of a tool opens with its first file. Returns true if that changed a setting.
+    pub fn remember(&mut self, source: &Path, made: &[PathBuf]) -> bool {
+        let first = !made.is_empty() && !self.recent.iter().any(|r| r.tool == self.tool);
+        let fold = if self.tool == Tool::Compress { Flag::FoldCompress } else { Flag::FoldConvert };
+        let unfolds = first && self.settings.on(fold);
+        if unfolds {
+            self.settings.set_flag(fold, false);
+        }
         let from = detect(source).map_or("", |f| f.name);
         for path in made.iter().take(1) {
             self.recent.retain(|r| r.path != *path);
@@ -1045,6 +1085,7 @@ impl State {
         }
         self.recent.truncate(MAX_RECENT);
         self.save_recent();
+        unfolds
     }
 
     fn save_recent(&self) {
