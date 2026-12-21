@@ -289,8 +289,11 @@ pub fn details_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect, 
         }
     }
 
-    // Options.
-    let sliders = s.sliders();
+    // Options. The bar holds the quality and the size of Convert.
+    let mut sliders = s.sliders();
+    if !s.compress() {
+        sliders.retain(|o| !matches!(o.0, Control::Quality | Control::Limit));
+    }
     if !sliders.is_empty() {
         divider(c, y);
         let name = if s.compress() { "More options".into() } else { format!("{} options", s.target.map_or("", |t| t.name)) };
@@ -381,13 +384,13 @@ fn finish_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect, top:
 #[allow(clippy::too_many_arguments)]
 fn fact(c: &mut Canvas, x: f32, w: f32, y: &mut f32, label: &str, value: &str, color: Color, extra: Option<(String, Color)>) {
     c.text(label, rect(x, *y, 92.0, 22.0), Regular, 12.5, Left, c.t.ink(FAINT + 0.06));
-    let mut right = x + w;
+    c.text(value, rect(x + 74.0, *y, w - 74.0, 22.0), Regular, 12.5, Right, color);
+    // The change goes before the value, such as "(-56%) 410 KB".
     if let Some((text, tint)) = &extra {
+        let right = x + w - c.measure(value, Regular, 12.5) - 5.0;
         let tw = c.measure(text, Regular, 12.5) + 2.0;
         c.text(text, rect(right - tw, *y, tw, 22.0), Regular, 12.5, Right, *tint);
-        right -= tw + 4.0;
     }
-    c.text(value, rect(x + 74.0, *y, right - x - 74.0, 22.0), Regular, 12.5, Right, color);
     *y += LINE;
 }
 
@@ -430,14 +433,14 @@ fn result_rows(c: &mut Canvas, s: &State, x: f32, mut y: f32, w: f32, from: Fmt,
     let before = s.sizes.get(s.selected).copied().unwrap_or(0);
     let made = s.made.get(s.selected).cloned().flatten();
     let after = match (mark, &made, &s.guess_first, s.expected) {
-        (Some(Mark::Kept), ..) => Some((before, "")),
-        (_, Some(_), ..) => s.new_sizes.get(s.selected).map(|n| (*n, "")),
-        (_, _, Some((path, bytes)), Expected::About(_)) if s.files.get(s.selected) == Some(path) => Some((*bytes, "About ")),
+        (Some(Mark::Kept), ..) => Some(before),
+        (_, Some(_), ..) => s.new_sizes.get(s.selected).copied(),
+        (_, _, Some((path, bytes)), Expected::About(_)) if s.files.get(s.selected) == Some(path) => Some(*bytes),
         _ => None,
     };
     match after {
-        Some((bytes, about)) => {
-            let text = format!("{about}{}", file_size(bytes));
+        Some(bytes) => {
+            let text = file_size(bytes);
             let extra = if mark == Some(Mark::Kept) {
                 Some(("(already small)".to_string(), c.t.ink(FAINT + 0.06)))
             } else {
@@ -474,13 +477,13 @@ fn result_rows(c: &mut Canvas, s: &State, x: f32, mut y: f32, w: f32, from: Fmt,
     if s.files.len() > 1 {
         let all = s.sizes.iter().sum::<u64>();
         let total = match (&s.last, s.expected) {
-            (Some(last), _) => Some((last.before, last.after, "")),
-            (_, Expected::About(bytes)) => Some((all, bytes, "About ")),
+            (Some(last), _) => Some((last.before, last.after)),
+            (_, Expected::About(bytes)) => Some((all, bytes)),
             _ => None,
         };
-        if let Some((all, bytes, about)) = total {
+        if let Some((all, bytes)) = total {
             let extra = change(c, all as f64, bytes as f64, true);
-            fact(c, x, w, &mut y, "All files", &format!("{about}{}", file_size(bytes)), ink, extra);
+            fact(c, x, w, &mut y, "All files", &file_size(bytes), ink, extra);
         }
     }
     y

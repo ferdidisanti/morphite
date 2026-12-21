@@ -1153,7 +1153,8 @@ impl Ui {
     /// The quality of Compress is a setting, and it changes the result too.
     fn number_changed(&mut self, num: Num) {
         let methods = matches!(num, Num::Quality | Num::CompressBy | Num::JpgMethod | Num::PngMethod | Num::WebpMethod | Num::VideoCodec);
-        if self.state.running.is_none() && (self.state.compress() && methods || num == Num::SideBy && self.state.options.side > 0) {
+        let s = &self.state;
+        if s.running.is_none() && (s.compress() && methods || num == Num::SideBy && s.options.side > 0 || num == Num::ConvertBy) {
             self.options_changed();
         }
     }
@@ -1407,7 +1408,7 @@ impl Ui {
                     self.guess_soon();
                 }
             }
-            Hit::Set(Num::CompressBy | Num::SideBy | Num::JpgMethod | Num::PngMethod | Num::WebpMethod | Num::VideoCodec, _)
+            Hit::Set(Num::CompressBy | Num::ConvertBy | Num::SideBy | Num::JpgMethod | Num::PngMethod | Num::WebpMethod | Num::VideoCodec, _)
                 if self.state.running.is_some() => {}
             Hit::Set(num, value) => {
                 self.state.settings.set_num(num, value);

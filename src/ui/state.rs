@@ -716,7 +716,25 @@ impl State {
 
     /// True if Compress aims at a file size, not at a quality.
     pub fn by_size(&self) -> bool {
-        self.compress() && self.settings.num(Num::CompressBy) == 1
+        if self.compress() {
+            return self.settings.num(Num::CompressBy) == 1;
+        }
+        self.settings.num(Num::ConvertBy) == 1 && self.bar_reason(Control::Limit).is_none()
+    }
+
+    /// Why the quality or the size in the bar of Convert has no effect, or nothing if it works.
+    pub fn bar_reason(&self, control: Control) -> Option<String> {
+        let sliders = self.sliders();
+        match sliders.iter().find(|s| s.0 == control) {
+            Some((_, reason)) => reason.clone(),
+            None if sliders.iter().any(|s| s.0 == Control::Kbps) => Some("Sound follows the bit rate in the options".into()),
+            None => Some("There is nothing to set for this format".into()),
+        }
+    }
+
+    /// True if Convert shows the quality and the size in a second line of the bar.
+    pub fn bar_options(&self) -> bool {
+        !self.compress() && self.sliders().iter().any(|s| matches!(s.0, Control::Quality | Control::Limit))
     }
 
     /// The format of the new file for the selected file.
@@ -896,8 +914,14 @@ impl State {
     pub fn active_options(&self) -> Options {
         let mut o = options::only(&self.options, &self.controls());
         o.axis = self.axis();
+        if !self.compress() {
+            // The bar of Convert sets either the quality or the size, never both.
+            o.limit = 0;
+            o.goal = 0;
+        }
         if self.by_size() {
             o.goal = self.goal();
+            o.quality = 0;
         } else if self.compress() {
             // Here 100 means quality 100. The slider of Convert keeps the original instead.
             o.quality = self.settings.num(Num::Quality) as u32;
@@ -1004,7 +1028,9 @@ impl State {
         let mut level = quality(self.source(), to).0;
         let mut parts = vec![];
         if self.compress() {
-            let lossless = o.goal == 0 && crate::engine::lossless_method(&self.settings, to);
+            // PNG and WebP at quality 100 keep every pixel, whatever the method.
+            let full = o.quality >= 100 && matches!(to.id, "png" | "webp");
+            let lossless = o.goal == 0 && (full || crate::engine::lossless_method(&self.settings, to));
             level = if lossless { Quality::Lossless } else { Quality::Lossy };
             if lossless {
                 parts.push(if to.id == "webp" { "Lossless WebP" } else { "Optimize" }.into());
@@ -1031,8 +1057,8 @@ impl State {
         let goal = o.goal;
         let o = options::only(&Options { side: self.value(Control::Side), fps: self.value(Control::Fps), ..o }, &self.controls());
         let o = Options { goal, ..o };
-        // A JPG that changes its size is encoded again.
-        if level == Quality::Lossless && o.side > 0 && to.id == "jpg" {
+        // A JPG that changes its size is encoded again, and so is a WebP at the highest quality.
+        if level == Quality::Lossless && o.side > 0 && (to.id == "jpg" || (to.id == "webp" && o.quality == 0)) {
             level = Quality::Lossy;
             parts.clear();
         }

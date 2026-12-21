@@ -863,14 +863,30 @@ fn avif_options(quality: u32) -> Vec<String> {
 
 /// Encodes one PNG as WebP. Quality 100 is lossless.
 pub fn still_webp(job: &Job, png: &Path, has_alpha: bool, quality: u32, out: &Path) -> Res<()> {
+    let lossless = |out: &Path| {
+        let mut a = input(png);
+        a.extend(strings(&["-c:v", "libwebp", "-lossless", "1", "-compression_level", "4", "-pix_fmt", "bgra", "-frames:v", "1"]));
+        run(job, 0.0, &a, out)
+    };
+    if quality >= 100 {
+        return lossless(out);
+    }
     let (q, pixels) = (quality.to_string(), if has_alpha { "yuva420p" } else { "yuv420p" });
     let mut a = input(png);
-    if quality >= 100 {
-        a.extend(strings(&["-c:v", "libwebp", "-lossless", "1", "-compression_level", "4", "-pix_fmt", "bgra", "-frames:v", "1"]));
-        return run(job, 0.0, &a, out);
-    }
     a.extend(strings(&["-c:v", "libwebp", "-quality", &q, "-compression_level", "5", "-pix_fmt", pixels, "-frames:v", "1"]));
-    run(job, 0.0, &a, out)
+    run(job, 0.0, &a, out)?;
+    // At high quality, lossy WebP of a screenshot or a drawing is often larger than lossless WebP.
+    // Lossless keeps every pixel, so the smaller lossless file wins.
+    if quality >= 80 {
+        let other = job.temp("lossless.webp");
+        lossless(&other)?;
+        let size = |p: &Path| std::fs::metadata(p).map_or(u64::MAX, |m| m.len());
+        if size(&other) < size(out) {
+            std::fs::copy(&other, out).map_err(|_| "Cannot write the image".to_string())?;
+        }
+        let _ = std::fs::remove_file(&other);
+    }
+    Ok(())
 }
 
 /// Encodes one PNG as AVIF.
