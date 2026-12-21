@@ -1202,7 +1202,7 @@ impl State {
         let first = Settings::default();
         let (flags, nums, paints): (&[Flag], &[Num], &[Paint]) = match page {
             0 => (
-                &[Flag::Sidebar, Flag::Panel, Flag::Compress, Flag::AskTarget, Flag::AutoStart, Flag::OpenWhenDone, Flag::Sound, Flag::Remember],
+                &[Flag::Sidebar, Flag::Panel, Flag::Compress, Flag::OpenWhenDone, Flag::Sound, Flag::Strip, Flag::Quiet, Flag::Remember],
                 &[Num::SideWidth, Num::PanelWidth],
                 &[],
             ),
@@ -1223,10 +1223,10 @@ impl State {
                     Num::Weight,
                     Num::Zoom,
                 ],
-                &[Paint::Background, Paint::Accent, Paint::Text],
+                &[Paint::Background, Paint::Accent, Paint::Compress, Paint::Text],
             ),
-            2 => (&[Flag::Strip, Flag::Lossless, Flag::Quiet], &[Num::Office], &[]),
-            3 => (&[Flag::CompressStart, Flag::Suffix], &[Num::Quality, Num::CompressBy, Num::JpgMethod, Num::PngMethod, Num::WebpMethod, Num::VideoCodec], &[Paint::Compress]),
+            2 => (&[Flag::AskTarget, Flag::AutoStart, Flag::Lossless], &[Num::Office], &[]),
+            3 => (&[Flag::CompressStart, Flag::Suffix], &[Num::Quality, Num::CompressBy, Num::JpgMethod, Num::PngMethod, Num::WebpMethod, Num::VideoCodec], &[]),
             4 => (&[Flag::ProgramsNote], &[], &[]),
             _ => (&[], &[], &[]),
         };

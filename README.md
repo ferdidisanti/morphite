@@ -32,7 +32,7 @@ Open Settings, Programs, Uninstall, or use the list of installed apps in Windows
 2. Pick the target format in the second box.
 3. Press Enter or click the arrow.
 
-The format menu opens when you add files. "Ask for the format" in Settings, General turns that off.
+The format menu opens when you add files. "Ask for the format" in Settings, Convert turns that off.
 
 The drop area shows a picture of each file with its name and size. Every picture keeps its own shape. One file fills the area, and more files get smaller until you need to scroll. Click a file to select it. Press Space for a large preview.
 
@@ -69,7 +69,7 @@ The recommended video format says "(Recommended)" and is chosen until you pick a
 
 A method that keeps every pixel ignores the quality. PNG and WebP at quality 100 keep every pixel with any method. Max size always loses detail, because a limit needs it. A JPG that gets a new size is encoded again. Theora at quality 100 makes a file larger than most OGV files, so Morphite keeps the original. A lower quality or a max size makes it smaller.
 
-A new file gets "-small" in its name, such as photo-small.jpg. If the new file would not be smaller, Morphite keeps the original and saves nothing. The bar shows the size of all files before and after, and each file shows its own sizes. Compress has its own page in the settings: the first quality, the folder for new files, the name, its own accent color, and a switch to start as soon as you add files. "Show Compress" in Settings, General hides it from the sidebar.
+A new file gets "-small" in its name, such as photo-small.jpg. If the new file would not be smaller, Morphite keeps the original and saves nothing. The bar shows the size of all files before and after, and each file shows its own sizes. Convert and Compress each have a page in the settings with the same groups: Start and New files. Compress also sets the first quality and the methods there. Settings, Appearance sets the accent color of each tool. "Show Compress" in Settings, General hides it from the sidebar.
 
 Each sidebar has its own width. Drag its inner edge to change it, and double-click the edge to reset it. Both can be hidden. Rest the mouse on an icon to see its name.
 
@@ -159,7 +159,7 @@ Some details:
 - WAV to M4A uses Apple Lossless at "Highest".
 - The menu marks formats that always lose data, and the "Lossless" filter hides them.
 - Tables: CSV, TSV, JSON and new XLSX files treat each value as text, so leading zeros and long numbers survive.
-- Documents: LibreOffice does the conversion. You can choose Microsoft Office in Settings, Conversion. If the chosen program is missing, the other one is used. Layout can change when one program reads the files of the other. PDF to DOCX rebuilds the document and can change its layout.
+- Documents: LibreOffice does the conversion. You can choose Microsoft Office in Settings, Convert. If the chosen program is missing, the other one is used. Layout can change when one program reads the files of the other. PDF to DOCX rebuilds the document and can change its layout.
 - Word normally asks before it opens a PDF. The app turns that question off during the conversion and then restores your setting.
 
 ## Privacy

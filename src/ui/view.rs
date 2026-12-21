@@ -1178,12 +1178,12 @@ fn page_rows(s: &State, page: usize) -> Vec<(&'static str, Vec<Row>)> {
                 row("Sidebar width", "Or drag its edge. A double-click resets it", Slider(Num::SideWidth)),
                 row("Details width", "Or drag its edge. A double-click resets it", Slider(Num::PanelWidth)),
             ]),
-            ("Conversions", vec![
-                row("Ask for the format", "Open the format menu when you add files", Toggle(Flag::AskTarget)),
-                row("Start at once", "Convert as soon as you choose the target", Toggle(Flag::AutoStart)),
-                row("Open the folder", "Show the new file in Explorer when it is ready", Toggle(Flag::OpenWhenDone)),
-                row("Play a sound", "When a conversion ends", Toggle(Flag::Sound)),
+            ("When files are ready", vec![
+                row("Open the folder", "Show the new file in Explorer", Toggle(Flag::OpenWhenDone)),
+                row("Play a sound", "When a conversion or compression ends", Toggle(Flag::Sound)),
             ]),
+            ("Privacy", vec![row("Remove metadata", "Location, camera, author and tags", Toggle(Flag::Strip))]),
+            ("Speed", vec![row("Use less CPU", "Half of the threads, so other apps stay fast", Toggle(Flag::Quiet))]),
             ("Recent files", vec![
                 row("Remember after closing", "Saves the names on this PC", Toggle(Flag::Remember)),
                 row("Recent list", "Removes the list, not the files", Button("Clear".into(), Hit::ClearRecent)),
@@ -1217,7 +1217,8 @@ fn page_rows(s: &State, page: usize) -> Vec<(&'static str, Vec<Row>)> {
             vec![
             ("Colors", vec![
                 row("Background", "", Colors(Paint::Background, BACKGROUNDS)),
-                row("Accent", "", Colors(Paint::Accent, ACCENTS)),
+                row("Convert accent", "The color of Convert", Colors(Paint::Accent, ACCENTS)),
+                row("Compress accent", "The color of Compress", Colors(Paint::Compress, ACCENTS)),
                 row("Text", "A is automatic", Colors(Paint::Text, INKS)),
             ]),
             ("Background", main),
@@ -1237,13 +1238,15 @@ fn page_rows(s: &State, page: usize) -> Vec<(&'static str, Vec<Row>)> {
             ]
         }
         2 => vec![
-            ("Output", vec![
-                row("Save to", "", Folder(Tool::Convert)),
-                row("Remove metadata", "Location, camera, author and tags", Toggle(Flag::Strip)),
+            ("Formats", vec![
                 row("Lossless formats only", "Hides formats that lose data", Toggle(Flag::Lossless)),
+                row("Word, Excel and PowerPoint files", office_note(set), Choice(Num::Office, &["LibreOffice", "Microsoft Office"])),
             ]),
-            ("Documents", vec![row("Word, Excel and PowerPoint files", office_note(set), Choice(Num::Office, &["LibreOffice", "Microsoft Office"]))]),
-            ("Speed", vec![row("Use less CPU", "Half of the threads, so other apps stay fast", Toggle(Flag::Quiet))]),
+            ("Start", vec![
+                row("Ask for the format", "Open the format menu when you add files", Toggle(Flag::AskTarget)),
+                row("Convert at once", "Start as soon as you choose the format", Toggle(Flag::AutoStart)),
+            ]),
+            ("New files", vec![row("Save converted files to", "", Folder(Tool::Convert))]),
         ],
         3 => vec![
             ("Compress to", vec![
@@ -1256,12 +1259,11 @@ fn page_rows(s: &State, page: usize) -> Vec<(&'static str, Vec<Row>)> {
                 row("WebP", "Lossless keeps every pixel", Choice(Num::WebpMethod, METHODS[2].choices)),
                 row("Video", "AV1 makes the smallest files and takes the longest", Choice(Num::VideoCodec, METHODS[3].choices)),
             ]),
+            ("Start", vec![row("Compress at once", "Start as soon as you add files", Toggle(Flag::CompressStart))]),
             ("New files", vec![
                 row("Save compressed files to", "", Folder(Tool::Compress)),
                 row("Add \"-small\" to the name", "photo.jpg becomes photo-small.jpg", Toggle(Flag::Suffix)),
-                row("Compress at once", "Start as soon as you add files", Toggle(Flag::CompressStart)),
             ]),
-            ("Look", vec![row("Compress accent", "The color of this tool", Colors(Paint::Compress, ACCENTS))]),
         ],
         PROGRAMS => {
             let e = engines();
@@ -1357,7 +1359,7 @@ pub struct Found {
 /// Other words that people may type for a row.
 const ALSO: &[(&str, &str)] = &[
     ("Background", "colour theme dark light"),
-    ("Accent", "colour theme highlight"),
+    ("Convert accent", "colour theme highlight"),
     ("Text", "colour"),
     ("Type", "colour wallpaper picture transparent blur mica"),
     ("Opacity", "transparency"),
@@ -1366,7 +1368,7 @@ const ALSO: &[(&str, &str)] = &[
     ("Sidebar", "hide show"),
     ("Details panel", "hide show preview"),
     ("Remove metadata", "privacy exif gps"),
-    ("Save to", "folder output location destination"),
+    ("Save converted files to", "folder output location destination"),
     ("Compress accent", "colour theme highlight"),
     ("Compression quality", "smaller size"),
     ("JPG", "method lossless optimize jpegtran"),
@@ -1704,7 +1706,7 @@ mod tests {
     fn settings_search() {
         assert!(found("").is_empty() && found("  ").is_empty() && found("qqq").is_empty());
         assert_eq!(found("remove meta"), ["Remove metadata"]);
-        assert_eq!(found("ACC")[0], "Accent");
+        assert_eq!(found("accent"), ["Convert accent", "Compress accent"]);
         // The words can be in the title, the group, the page or the choices.
         assert!(found("color").contains(&"Background"));
         assert!(found("appearance borders").contains(&"Borders"));
