@@ -636,7 +636,7 @@ impl State {
             expected: Expected::Unknown,
             made: vec![],
             new_sizes: vec![],
-            show_result: false,
+            show_result: true,
             guess_first: None,
             setup: None,
         }
@@ -824,7 +824,7 @@ impl State {
         self.marks = vec![Mark::Waiting; self.files.len()];
         self.made = vec![None; self.files.len()];
         self.new_sizes = vec![0; self.files.len()];
-        self.show_result = false;
+        self.show_result = true;
         self.guess_first = None;
         self.facts.retain(|p, _| self.files.contains(p));
         self.thumbs.retain(|p, _| self.files.contains(p));
@@ -1051,14 +1051,14 @@ impl State {
             None if to.id == "jpg" => parts.push("Quality 100".into()),
             None => {}
         }
-        if o.quality > 0 && level != Quality::Lossless {
+        if o.quality > 0 && !(self.compress() && level == Quality::Lossless) {
             level = Quality::Lossy;
         }
         let goal = o.goal;
         let o = options::only(&Options { side: self.value(Control::Side), fps: self.value(Control::Fps), ..o }, &self.controls());
         let o = Options { goal, ..o };
-        // A JPG that changes its size is encoded again, and so is a WebP at the highest quality.
-        if level == Quality::Lossless && o.side > 0 && (to.id == "jpg" || (to.id == "webp" && o.quality == 0)) {
+        // A JPG that changes its size is encoded again.
+        if level == Quality::Lossless && o.side > 0 && to.id == "jpg" {
             level = Quality::Lossy;
             parts.clear();
         }
