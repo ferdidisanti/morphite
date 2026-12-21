@@ -36,6 +36,10 @@ pub enum Flag {
     FoldConvert,
     /// Hides the recent files of Compress in the sidebar.
     FoldCompress,
+    /// Shows Merge in the sidebar.
+    Merge,
+    /// Hides the recent files of Merge in the sidebar.
+    FoldMerge,
 }
 
 /// What the main window does with the files.
@@ -44,9 +48,11 @@ pub enum Tool {
     Convert,
     /// Makes files smaller and keeps their format.
     Compress,
+    /// Joins several files into one.
+    Merge,
 }
 
-const FLAGS: [(&str, bool); 18] = [
+const FLAGS: [(&str, bool); 20] = [
     ("quiet", false),
     ("strip_metadata", false),
     ("lossless_only", false),
@@ -65,6 +71,8 @@ const FLAGS: [(&str, bool); 18] = [
     ("compress_suffix", true),
     ("fold_convert", false),
     ("fold_compress", false),
+    ("merge", true),
+    ("fold_merge", false),
 ];
 
 /// Settings that hold a number. Choices store the index of the option. The order matches `NUMS`.
@@ -167,9 +175,17 @@ pub enum Paint {
     Text,
     /// The accent color of Compress.
     Compress,
+    /// The accent color of Merge.
+    Merge,
 }
 
-const PAINTS: [(&str, u32); 4] = [("background_color", 0x0B0A10), ("accent_color", 0x7C5CFF), ("text_color", AUTO), ("compress_color", 0x14B8A6)];
+const PAINTS: [(&str, u32); 5] = [
+    ("background_color", 0x0B0A10),
+    ("accent_color", 0x7C5CFF),
+    ("text_color", AUTO),
+    ("compress_color", 0x14B8A6),
+    ("merge_color", 0xF97316),
+];
 
 /// The text color that follows the background.
 pub const AUTO: u32 = 0xFF00_0000;
@@ -184,6 +200,8 @@ pub struct Settings {
     pub out_dir: Option<PathBuf>,
     /// The same for compressed files.
     pub compress_dir: Option<PathBuf>,
+    /// The same for merged files.
+    pub merge_dir: Option<PathBuf>,
     /// The folders below the drop area, in the order of the user.
     pub folders: Vec<PathBuf>,
     pub image: Option<PathBuf>,
@@ -201,6 +219,7 @@ impl Default for Settings {
             paints: PAINTS.map(|p| p.1),
             out_dir: None,
             compress_dir: None,
+            merge_dir: None,
             folders: vec![],
             image: None,
             font: String::new(),
@@ -273,6 +292,7 @@ impl Settings {
             match key {
                 "out_dir" => s.out_dir = path(value),
                 "compress_dir" => s.compress_dir = path(value),
+                "merge_dir" => s.merge_dir = path(value),
                 "folder" => s.folders.extend(path(value)),
                 "image" => s.image = path(value),
                 "font" => s.font = value.into(),
@@ -309,11 +329,19 @@ impl Settings {
 
     /// Where a tool saves its files. `None` is next to the original file.
     pub fn dir(&self, tool: Tool) -> &Option<PathBuf> {
-        if tool == Tool::Compress { &self.compress_dir } else { &self.out_dir }
+        match tool {
+            Tool::Convert => &self.out_dir,
+            Tool::Compress => &self.compress_dir,
+            Tool::Merge => &self.merge_dir,
+        }
     }
 
     pub fn dir_mut(&mut self, tool: Tool) -> &mut Option<PathBuf> {
-        if tool == Tool::Compress { &mut self.compress_dir } else { &mut self.out_dir }
+        match tool {
+            Tool::Convert => &mut self.out_dir,
+            Tool::Compress => &mut self.compress_dir,
+            Tool::Merge => &mut self.merge_dir,
+        }
     }
 
     /// Removes a folder from the list. The folder on the disk stays.
@@ -322,7 +350,7 @@ impl Settings {
             return;
         }
         let folder = self.folders.remove(i);
-        for dir in [&mut self.out_dir, &mut self.compress_dir] {
+        for dir in [&mut self.out_dir, &mut self.compress_dir, &mut self.merge_dir] {
             dir.take_if(|d| *d == folder);
         }
     }
@@ -336,9 +364,10 @@ impl Settings {
 
     fn format(&self) -> String {
         let mut text = format!(
-            "out_dir={}\ncompress_dir={}\nimage={}\nfont={}\nfavorites={}\n",
+            "out_dir={}\ncompress_dir={}\nmerge_dir={}\nimage={}\nfont={}\nfavorites={}\n",
             path_text(&self.out_dir),
             path_text(&self.compress_dir),
+            path_text(&self.merge_dir),
             path_text(&self.image),
             self.font,
             self.favorites.join(",")
@@ -388,6 +417,7 @@ fn parse_recent(text: &str) -> Vec<Recent> {
         let parts: Vec<&str> = l.splitn(4, '|').collect();
         let (tool, rest) = match parts.as_slice() {
             [_, "compress", ..] if parts.len() == 4 => (Tool::Compress, &parts[2..]),
+            [_, "merge", ..] if parts.len() == 4 => (Tool::Merge, &parts[2..]),
             [_, "convert", ..] if parts.len() == 4 => (Tool::Convert, &parts[2..]),
             // A path cannot hold "|", so an old line splits into three parts.
             _ => (Tool::Convert, &parts[1..]),
@@ -399,7 +429,11 @@ fn parse_recent(text: &str) -> Vec<Recent> {
 }
 
 fn format_recent(list: &[Recent]) -> String {
-    let tool = |t: Tool| if t == Tool::Compress { "compress" } else { "convert" };
+    let tool = |t: Tool| match t {
+        Tool::Convert => "convert",
+        Tool::Compress => "compress",
+        Tool::Merge => "merge",
+    };
     list.iter().map(|r| format!("{}|{}|{}|{}\n", r.time, tool(r.tool), r.from, Path::display(&r.path))).collect()
 }
 

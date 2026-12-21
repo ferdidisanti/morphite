@@ -5,6 +5,7 @@ mod data;
 mod image;
 mod jpegopt;
 pub mod media;
+pub mod merge;
 mod meta;
 mod office;
 pub mod options;

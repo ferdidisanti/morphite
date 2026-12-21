@@ -1019,3 +1019,181 @@ mod tests {
         assert!(encoded.is_empty());
     }
 }
+
+/// The quality that Merge encodes at when the files differ. It has no visible loss and keeps the file smaller than 100.
+const MERGE_QUALITY: u32 = 90;
+
+/// A path in a list for the concat reader of FFmpeg.
+fn concat_line(path: &Path) -> String {
+    format!("file '{}'\n", path.to_string_lossy().replace('\\', "/").replace('\'', "'\\''"))
+}
+
+/// The options that read several files one after the other, as one input.
+fn concat_input(job: &Job, files: &[std::path::PathBuf]) -> Res<Vec<String>> {
+    let list = job.temp("list.txt");
+    std::fs::write(&list, files.iter().map(|f| concat_line(f)).collect::<String>()).map_err(super::err("Cannot write the list"))?;
+    Ok(strings(&["-f", "concat", "-safe", "0", "-protocol_whitelist", "file,pipe,crypto,data", "-i"])
+        .into_iter()
+        .chain([list.to_string_lossy().into_owned()])
+        .collect())
+}
+
+/// The part of a stream line that must match for copied streams to join, such as "yuv420p".
+fn pixel_format(line: &str) -> &str {
+    line.split(", ").nth(1).unwrap_or("").split([' ', '(']).next().unwrap_or("")
+}
+
+/// The channel layout of an audio stream, such as "stereo".
+fn channels(line: &str) -> &str {
+    line.split(", ").find(|p| matches!(*p, "mono" | "stereo") || p.contains("channels") || p.contains('.')).unwrap_or("")
+}
+
+/// Joins videos in the order given. The streams are copied if all files match, otherwise encoded again at the size of the first.
+pub fn merge_video(job: &Job, files: &[std::path::PathBuf]) -> Res<Option<String>> {
+    let probes = files.iter().map(|f| probe_file(f)).collect::<Res<Vec<_>>>()?;
+    let to = job.to.id;
+    for (f, p) in files.iter().zip(&probes) {
+        if p.video().is_none() {
+            return Err(format!("{} has no video", f.file_name().unwrap_or_default().to_string_lossy()));
+        }
+    }
+    let seconds: f64 = probes.iter().map(|p| p.seconds).sum();
+    let audio = |p: &Probe| p.streams.iter().find(|s| s.kind == Kind::Audio).map(|s| (s.codec.clone(), sample_rate(&s.line), channels(&s.line).to_string()));
+    let first = &probes[0];
+    let v0 = first.video().unwrap();
+    let same_video = probes.iter().all(|p| {
+        let v = p.video().unwrap();
+        v.codec == v0.codec && v.size() == v0.size() && v.fps() == v0.fps() && pixel_format(&v.line) == pixel_format(&v0.line) && p.turned == first.turned
+    });
+    let a0 = audio(first);
+    let same_audio = probes.iter().all(|p| audio(p) == a0);
+    let copy = same_video
+        && same_audio
+        && can_copy(Kind::Video, &v0.codec, to)
+        && a0.as_ref().is_none_or(|a| can_copy(Kind::Audio, &a.0, to));
+    let out = job.out();
+    if copy {
+        let mut a = concat_input(job, files)?;
+        a.extend(strings(&["-map", "0:v:0", "-map", "0:a:0?", "-c", "copy"]));
+        if matches!(to, "mp4" | "mov" | "m4v") {
+            a.extend(strings(&["-movflags", "+faststart"]));
+        }
+        run(job, seconds, &a, &out)?;
+        return Ok(Some("Streams copied, no quality loss".into()));
+    }
+    let (w, h) = first.size().unwrap_or((1280, 720));
+    let (w, h) = (w + w % 2, h + h % 2);
+    let fps = v0.fps().filter(|f| *f > 0.0 && *f <= 120.0).unwrap_or(30.0);
+    let any_audio = probes.iter().any(|p| audio(p).is_some());
+    let mut a = vec![];
+    for f in files {
+        a.extend(input(f));
+    }
+    let mut graph = String::new();
+    let mut joined = String::new();
+    for (i, p) in probes.iter().enumerate() {
+        graph += &format!(
+            "[{i}:v:0]scale={w}:{h}:force_original_aspect_ratio=decrease:flags=lanczos,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps},format=yuv420p[v{i}];"
+        );
+        joined += &format!("[v{i}]");
+        if any_audio {
+            if audio(p).is_some() {
+                graph += &format!("[{i}:a:0]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo[a{i}];");
+            } else {
+                graph += &format!("anullsrc=r=48000:cl=stereo,atrim=duration={:.3},aformat=sample_fmts=fltp[a{i}];", p.seconds.max(0.1));
+            }
+            joined += &format!("[a{i}]");
+        }
+    }
+    let n = files.len();
+    graph += &format!("{joined}concat=n={n}:v=1:a={}[v]{}", any_audio as u8, if any_audio { "[a]" } else { "" });
+    a.extend(["-filter_complex".into(), graph, "-map".into(), "[v]".into()]);
+    let codec = video_encoder(to, &v0.line, Rate::Quality(MERGE_QUALITY), v0.codec == "hevc", 0);
+    push_codec(&mut a, 0, &codec);
+    if any_audio {
+        a.extend(["-map".into(), "[a]".into()]);
+        push_codec(&mut a, 1, &strings(&best_audio_encoder(to, "")));
+    }
+    if matches!(to, "mp4" | "mov" | "m4v") {
+        a.extend(strings(&["-movflags", "+faststart"]));
+    }
+    run(job, seconds, &a, &out)?;
+    Ok(Some(format!("Encoded again at quality {MERGE_QUALITY} and {w}x{h}, because the files differ")))
+}
+
+/// Joins audio files in the order given. The sound is copied if all files match and the format can hold it.
+pub fn merge_audio(job: &Job, files: &[std::path::PathBuf]) -> Res<Option<String>> {
+    let probes = files.iter().map(|f| probe_file(f)).collect::<Res<Vec<_>>>()?;
+    let to = job.to.id;
+    let mut streams = vec![];
+    for (f, p) in files.iter().zip(&probes) {
+        let s = p.streams.iter().find(|s| s.kind == Kind::Audio);
+        streams.push(s.ok_or_else(|| format!("{} has no audio", f.file_name().unwrap_or_default().to_string_lossy()))?);
+    }
+    let seconds: f64 = probes.iter().map(|p| p.seconds).sum();
+    let s0 = streams[0];
+    let key = |s: &Stream| (s.codec.clone(), sample_rate(&s.line), channels(&s.line).to_string());
+    let same = streams.iter().all(|s| key(s) == key(s0));
+    let from = s0.codec.as_str();
+    let fits = match to {
+        "m4a" => from == "aac" || from == "alac",
+        "ogg" => from == "vorbis",
+        "wma" => matches!(from, "wmav2" | "wmapro" | "wmalossless"),
+        "aac" | "mp3" | "flac" | "opus" => from == to,
+        "wav" => from.starts_with("pcm_") && from.ends_with("le"),
+        "aiff" => from.starts_with("pcm_") && from.ends_with("be"),
+        _ => false,
+    };
+    let out = job.out();
+    let mut a;
+    let note;
+    if same && fits {
+        a = concat_input(job, files)?;
+        a.extend(strings(&["-map", "0:a:0", "-c", "copy"]));
+        note = "Audio copied, no quality loss".to_string();
+    } else {
+        let rate = streams.iter().map(|s| sample_rate(&s.line)).max().unwrap_or(48000).clamp(8000, 192_000);
+        let layout = if streams.iter().all(|s| channels(&s.line) == "mono") { "mono" } else { "stereo" };
+        let deep = streams.iter().map(|s| depth(&s.line)).max().unwrap_or(16);
+        let lossless = streams.iter().all(|s| is_lossless_audio(&s.codec));
+        a = vec![];
+        for f in files {
+            a.extend(input(f));
+        }
+        let mut graph = String::new();
+        for i in 0..files.len() {
+            graph += &format!("[{i}:a:0]aresample={rate},aformat=sample_fmts=fltp:channel_layouts={layout}[a{i}];");
+        }
+        graph += &(0..files.len()).map(|i| format!("[a{i}]")).collect::<String>();
+        graph += &format!("concat=n={}:v=0:a=1[a]", files.len());
+        a.extend(["-filter_complex".into(), graph, "-map".into(), "[a]".into()]);
+        let codec = match (to, deep) {
+            ("wav", 16) => vec!["pcm_s16le"],
+            ("wav", _) => vec!["pcm_s24le"],
+            ("aiff", 16) => vec!["pcm_s16be"],
+            ("aiff", _) => vec!["pcm_s24be"],
+            ("flac", 16) => vec!["flac", "-sample_fmt", "s16"],
+            ("flac", _) => vec!["flac", "-sample_fmt", "s32", "-bits_per_raw_sample", "24"],
+            ("m4a", 16) if lossless => vec!["alac", "-sample_fmt", "s16p"],
+            ("m4a", _) if lossless => vec!["alac", "-sample_fmt", "s32p"],
+            _ => vec![],
+        };
+        let codec = if codec.is_empty() { strings(&best_audio_encoder(to, "")) } else { strings(&codec) };
+        push_codec(&mut a, 0, &codec);
+        if to == "wma" && rate > 48000 {
+            a.extend(strings(&["-ar", "48000"]));
+        }
+        note = if is_lossless_audio(&codec[0]) || codec[0].starts_with("pcm_") {
+            "Joined without loss".to_string()
+        } else {
+            format!("Encoded again as {}, because the files differ", audio_codec_name(to))
+        };
+    }
+    match to {
+        "wav" => a.extend(strings(&["-rf64", "auto"])),
+        "mp3" => a.extend(strings(&["-id3v2_version", "3"])),
+        _ => {}
+    }
+    run(job, seconds, &a, &out)?;
+    Ok(Some(note))
+}

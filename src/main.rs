@@ -12,7 +12,7 @@ use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
 
-const USAGE: &str = "Usage: morphite --to FORMAT | --compress [--under KB] [--lossless] [--codec h264|h265|av1]
+const USAGE: &str = "Usage: morphite --to FORMAT [--merge] | --compress [--under KB] [--lossless] [--codec h264|h265|av1]
        [--out FOLDER] [--strip] [--quiet] [--office] [--quality 10-100] [--size PIXELS] [--width PIXELS]
        [--height PIXELS] [--fps N] [--kbps N] [--dpi N] [--limit MB] [--range FIRST-LAST] FILE...";
 
@@ -48,7 +48,7 @@ fn command_line(args: Vec<String>) -> ExitCode {
         let _ = AttachConsole(ATTACH_PARENT_PROCESS);
     }
     let mut settings = settings::Settings::default();
-    let (mut to, mut compress, mut files) = (None, false, vec![]);
+    let (mut to, mut compress, mut merge, mut files) = (None, false, false, vec![]);
     let mut options = Options::default();
     let mut args = args.into_iter();
     while let Some(a) = args.next() {
@@ -72,6 +72,7 @@ fn command_line(args: Vec<String>) -> ExitCode {
         match a.as_str() {
             "--quality" | "--size" | "--width" | "--height" | "--fps" | "--kbps" | "--dpi" | "--limit" | "--under" => {}
             "--compress" => compress = true,
+            "--merge" => merge = true,
             "--range" => {
                 let range = args.next();
                 let ends = range.as_deref().and_then(|r| r.split_once('-'));
@@ -103,7 +104,7 @@ fn command_line(args: Vec<String>) -> ExitCode {
         }
     }
     // One of the two, not both.
-    if files.is_empty() || to.is_some() == compress {
+    if files.is_empty() || to.is_some() == compress || merge && compress {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     }
@@ -112,6 +113,19 @@ fn command_line(args: Vec<String>) -> ExitCode {
     }
     let failed = AtomicBool::new(false);
     let plan = engine::Plan { to, options, settings };
+    if merge {
+        return match engine::merge::merge(&files, &plan, &AtomicBool::new(false), &|_| {}) {
+            Ok(o) => {
+                let names: Vec<String> = o.files.iter().map(|f| f.display().to_string()).collect();
+                println!("{}{}", names.join("\n"), o.note.map(|n| format!("\n  {n}")).unwrap_or_default());
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     engine::run_batch(&files, &plan, &AtomicBool::new(false), &|event| {
         let engine::Event::Done(i, result) = event else { return };
         match result {
