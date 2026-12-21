@@ -546,8 +546,15 @@ fn encoded_note(encoded: &[&str], wish: &Wish) -> String {
     match (encoded, wish.rate) {
         ([], _) => "Streams copied, no quality loss".to_string(),
         (list, Rate::Quality(100)) => format!("Re-encoded {}, high quality", list.join(" and ")),
+        // A size limit picks the bit rate, so the user learns which one.
+        (list, Rate::Bits(b)) => format!("Re-encoded {}, video at {}", list.join(" and "), bit_rate_text(b)),
         (list, _) => format!("Re-encoded {}", list.join(" and ")),
     }
+}
+
+/// Bits per second in words, such as "850 kbps" or "2.1 Mbps".
+fn bit_rate_text(bits: u64) -> String {
+    if bits >= 1_000_000 { format!("{:.1} Mbps", bits as f64 / 1e6) } else { format!("{} kbps", bits / 1000) }
 }
 
 fn video(job: &Job, p: &Probe) -> Res<Option<String>> {

@@ -43,7 +43,7 @@ pub fn convert(job: &Job) -> Res<Option<String>> {
         return to_pdf(job, job.src, &job.out());
     }
 
-    let mut note = None;
+    let (mut note, mut reached) = (None, None);
     let total = each_picture(job, job.src, kind, animated, &mut |i, total, pic| {
         let out = if total == 1 { job.out() } else { job.out_part(&number(i + 1, total)) };
         // Windows and FFmpeg return the pixels without the EXIF block. They have turned them already.
@@ -59,12 +59,15 @@ pub fn convert(job: &Job) -> Res<Option<String>> {
         if is_deep(&pic.img) && matches!(job.to.id, "webp" | "avif" | "bmp" | "tga" | "qoi" | "ico" | "gif" | "jpg") {
             note = Some("Reduced to 8 bits per channel".to_string());
         }
-        save_fitted(job, pic, &out)?;
+        reached = save_fitted(job, pic, &out)?;
         (job.progress)((i + 1) as f32 / total as f32);
         Ok(())
     })?;
     if total > 1 {
         note = Some(format!("{total} frames, one file each"));
+    } else if let Some(q) = reached {
+        // A size limit picks the quality, so the user learns which one.
+        note = Some(note.map_or(format!("Quality {q}"), |n| format!("Quality {q}. {n}")));
     }
     Ok(note)
 }
@@ -444,7 +447,8 @@ pub fn shrink(img: DynamicImage, side: u32) -> DynamicImage {
 }
 
 /// Writes one picture with the size and the limit from the options.
-pub fn save_fitted(job: &Job, pic: &mut Pic, out: &Path) -> Res<()> {
+/// Returns the quality that a size limit led to, for formats that have one.
+pub fn save_fitted(job: &Job, pic: &mut Pic, out: &Path) -> Res<Option<u32>> {
     let (w, h) = job.options.fit(pic.img.width(), pic.img.height(), false);
     if (w, h) != (pic.img.width(), pic.img.height()) {
         pic.img = pic.img.resize_exact(w, h, image::imageops::FilterType::Lanczos3);
@@ -452,8 +456,9 @@ pub fn save_fitted(job: &Job, pic: &mut Pic, out: &Path) -> Res<()> {
     let limit = job.options.limit_bytes();
     let lossy = matches!(job.to.id, "jpg" | "webp" | "avif") || (job.shrinks() && job.to.id == "png");
     if limit == 0 {
-        return save_as(job, pic, out, start_quality(job));
+        return save_as(job, pic, out, start_quality(job)).map(|_| None);
     }
+    let used = |q: u32| Ok(lossy.then_some(q));
     let first = Pic { img: pic.img.clone(), icc: pic.icc.clone(), exif: pic.exif.clone() };
     let write = |quality: u32, side: u32| -> Res<u64> {
         job.check()?;
@@ -466,16 +471,17 @@ pub fn save_fitted(job: &Job, pic: &mut Pic, out: &Path) -> Res<()> {
     let mut quality = best;
     let mut size = write(quality, 0)?;
     if size <= limit {
-        return Ok(());
+        return used(quality);
     }
     // The highest quality between `low`, which fits, and `best`.
-    let highest = |mut low: u32, side: u32| -> Res<()> {
+    let highest = |mut low: u32, side: u32| -> Res<Option<u32>> {
         let mut high = best.max(low + 1);
         while high - low > 2 {
             let middle = (low + high) / 2;
             if write(middle, side)? <= limit { low = middle } else { high = middle }
         }
-        write(low, side).map(|_| ())
+        write(low, side)?;
+        used(low)
     };
     // Lower quality comes first, down to a level that still looks fine. Then the picture gets smaller.
     if lossy {
@@ -491,7 +497,7 @@ pub fn save_fitted(job: &Job, pic: &mut Pic, out: &Path) -> Res<()> {
         size = write(quality, side.max(1))?;
         if size <= limit {
             // A file that is much smaller than the limit can keep more detail.
-            return if lossy && size < limit * 3 / 4 { highest(quality, side.max(1)) } else { Ok(()) };
+            return if lossy && size < limit * 3 / 4 { highest(quality, side.max(1)) } else { used(quality) };
         }
     }
     Err(format!("Cannot make this picture smaller than {}", job.options.limit_text()))

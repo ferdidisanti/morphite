@@ -11,7 +11,7 @@ use crate::engine::options::{Control, Options};
 use crate::engine::parts::{self, Part};
 use crate::engine::preview::{self, Guess};
 use crate::engine::{self, Event, setup};
-use crate::formats::{FORMATS, Fmt, can_shrink, detect};
+use crate::formats::{FORMATS, Family, Fmt, can_shrink, detect};
 use crate::keys::{Action, Combo};
 use crate::settings::{AUTO, Flag, Num, Paint, Settings, Tool, save_recent};
 use gfx::{Backdrop, Color, Gfx, Look, Rect, Theme};
@@ -63,6 +63,8 @@ const WM_LOADED: u32 = WM_APP + 7;
 const WM_GUESS: u32 = WM_APP + 8;
 /// Sent with the result at full size. `wparam` is the number of the request. `lparam` owns a boxed `Option<Guess>`.
 const WM_FULL: u32 = WM_APP + 9;
+/// Sent with a frame of a video as it will look. `wparam` is the number of the request. `lparam` owns a boxed `Option<Guess>`.
+const WM_FRAME: u32 = WM_APP + 10;
 
 /// What a thread that installs or deletes something reports.
 enum News {
@@ -106,6 +108,8 @@ struct Ui {
     pan: ((f32, f32), (f32, f32)),
     /// The estimate that made the last result at full size.
     full_request: usize,
+    /// The estimate and the second of the last frame that was asked for.
+    frame_request: (usize, f64),
     loader: Loader,
     /// The number of the last request for an expected size, and how to stop it.
     guess: (usize, Arc<AtomicBool>),
@@ -236,6 +240,7 @@ pub fn run(mode: Mode) -> Result<()> {
             edge_click: None,
             pan: Default::default(),
             full_request: usize::MAX,
+            frame_request: (usize::MAX, -1.0),
             loader: Loader::default(),
             guess: Default::default(),
             glass: None,
@@ -455,6 +460,7 @@ impl Ui {
         wants.splice(0..0, quick);
         let window = self.main.0 as usize;
         self.full_result();
+        self.video_after();
         self.loader.want(wants, move |want, got| unsafe {
             let raw = Box::into_raw(Box::new((want, got)));
             if PostMessageW(Some(HWND(window as _)), WM_LOADED, WPARAM(0), LPARAM(raw as isize)).is_err() {
@@ -521,7 +527,7 @@ impl Ui {
         // The right sidebar shows how the selected file will look.
         let last = files.len() - 1;
         files.swap(0, self.state.selected.min(last));
-        make_guess(window, WM_GUESS, request, files, plan, loader::LARGE, cancel);
+        make_guess(window, WM_GUESS, request, files, plan, loader::LARGE, cancel, false);
     }
 
     /// Converts the selected file again for the zoom, this time with all pixels of the result.
@@ -532,9 +538,53 @@ impl Ui {
             return;
         }
         let (Some(plan), Some(file)) = (self.plan(), s.files.get(s.selected).cloned()) else { return };
+        // A video has its own frame instead.
+        if detect(&file).is_some_and(|f| f.family == Family::Video) {
+            return;
+        }
         self.full_request = self.guess.0;
         let window = self.main.0 as usize;
-        make_guess(window, WM_FULL, self.guess.0, vec![file], plan, loader::FULL, self.guess.1.clone());
+        make_guess(window, WM_FULL, self.guess.0, vec![file], plan, loader::FULL, self.guess.1.clone(), false);
+    }
+
+    /// Converts a second of the selected video at the place of the preview, so that before and after can be compared.
+    fn video_after(&mut self) {
+        let s = &self.state;
+        let Some(file) = s.files.get(s.selected).cloned() else { return };
+        let video = |f: Option<Fmt>| f.is_some_and(|f| f.family == Family::Video);
+        let ready = matches!(s.expected, Expected::About(_)) && s.last.is_none() && s.running.is_none() && self.drag.is_none();
+        if !ready || !video(detect(&file)) || !s.can_compare() {
+            return;
+        }
+        let place = s.place();
+        if s.after.as_ref().is_some_and(|a| a.1 == place) || self.frame_request == (self.guess.0, place) {
+            return;
+        }
+        let Some(mut plan) = self.plan() else { return };
+        let length = s.current_facts().map_or(0.0, |f| f.seconds);
+        let clip = (length - place).min(1.0);
+        if clip < 0.2 {
+            return;
+        }
+        let o = &mut plan.options;
+        // A size limit is for the whole video, so the second gets its share.
+        if o.limit_bytes() > 0 {
+            let kb = (o.limit_bytes() as f64 / 1000.0 * clip / length).round() as u32;
+            (o.goal, o.limit) = (kb.max(1), 0);
+        }
+        o.range = Some((place, place + clip));
+        self.frame_request = (self.guess.0, place);
+        let window = self.main.0 as usize;
+        make_guess(window, WM_FRAME, self.guess.0, vec![file], plan, loader::LARGE, self.guess.1.clone(), true);
+    }
+
+    fn got_frame(&mut self, request: usize, guess: Option<Guess>) {
+        let s = &mut self.state;
+        if request != self.guess.0 || s.last.is_some() {
+            return;
+        }
+        s.after = Some((PathBuf::new(), self.frame_request.1, guess.and_then(|g| g.after).map(Shot::new)));
+        redraw(self.main);
     }
 
     fn got_full_result(&mut self, request: usize, guess: Option<Guess>) {
@@ -563,6 +613,7 @@ impl Ui {
         let s = &mut self.state;
         s.expected = guess.as_ref().map_or(Expected::Unknown, |g| Expected::About(g.bytes));
         s.guess_first = guess.as_ref().and_then(|g| Some((s.files.get(s.selected)?.clone(), g.first)));
+        s.guess_reached = guess.as_ref().and_then(|g| Some((s.files.get(s.selected)?.clone(), g.reached.clone()?)));
         s.how = guess.as_ref().and_then(|g| g.how.clone());
         s.after = guess.and_then(|g| g.after).map(|after| (PathBuf::new(), 0.0, Some(Shot::new(after))));
         redraw(self.main);
@@ -584,6 +635,7 @@ impl Ui {
         if s.last.take().is_some() {
             s.marks.fill(Mark::Waiting);
             s.made.fill(None);
+            s.reached.fill(None);
             s.results.clear();
             s.status = Status::Idle;
         }
@@ -1713,6 +1765,7 @@ impl Ui {
         state.last = None;
         state.made.fill(None);
         state.new_sizes.fill(0);
+        state.reached.fill(None);
         state.after = None;
         state.full[1] = None;
         let before = state.batch.iter().filter_map(|i| state.sizes.get(*i)).sum();
@@ -1769,6 +1822,9 @@ impl Ui {
         if let (Some(m), Some(slot)) = (self.state.marks.get_mut(i), self.state.made.get_mut(i)) {
             (*m, *slot) = (mark, made);
         }
+        if let (Some(slot), Ok(o)) = (self.state.reached.get_mut(i), &result) {
+            *slot = o.note.as_deref().and_then(engine::reached);
+        }
         if let (Some(size), Ok(o)) = (self.state.new_sizes.get_mut(i), &result) {
             *size = o.files.iter().filter_map(|f| f.metadata().ok()).map(|m| m.len()).sum();
         }
@@ -1822,11 +1878,22 @@ impl Ui {
 }
 
 /// Converts samples on another thread and sends what it learns to the window.
-fn make_guess(window: usize, message: u32, request: usize, files: Vec<PathBuf>, plan: engine::Plan, look: u32, cancel: Arc<AtomicBool>) {
+/// With `frame`, it converts a part of the first video and sends its first frame.
+#[allow(clippy::too_many_arguments)]
+fn make_guess(
+    window: usize,
+    message: u32,
+    request: usize,
+    files: Vec<PathBuf>,
+    plan: engine::Plan,
+    look: u32,
+    cancel: Arc<AtomicBool>,
+    frame: bool,
+) {
     GUESSING.fetch_add(1, Ordering::Relaxed);
     std::thread::spawn(move || unsafe {
         setup::enter_worker_thread();
-        let work = || preview::guess(&files, &plan, look, &cancel);
+        let work = || if frame { preview::video_frame(&files[0], &plan, look, &cancel) } else { preview::guess(&files, &plan, look, &cancel) };
         let guess = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or(None);
         GUESSING.fetch_sub(1, Ordering::Relaxed);
         let raw = Box::into_raw(Box::new(guess));
@@ -2258,6 +2325,11 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
             WM_FULL => {
                 let guess = *Box::from_raw(lparam.0 as *mut Option<Guess>);
                 with(|ui| ui.got_full_result(wparam.0, guess));
+                return LRESULT(0);
+            }
+            WM_FRAME => {
+                let guess = *Box::from_raw(lparam.0 as *mut Option<Guess>);
+                with(|ui| ui.got_frame(wparam.0, guess));
                 return LRESULT(0);
             }
             WM_DROPFILES => {

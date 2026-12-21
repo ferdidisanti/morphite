@@ -277,13 +277,20 @@ pub fn details_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect, 
         divider(c, y);
         title(c, "Method", y);
         y += 38.0;
+        let sources: Vec<Fmt> = s.files.iter().filter_map(|f| detect(f)).filter(|f| methods.iter().any(|m| m.fits(*f))).collect();
         for m in methods {
-            let now = (s.settings.num(m.num).max(0) as usize).min(m.choices.len() - 1);
+            let fits: Vec<Fmt> = sources.iter().copied().filter(|f| m.fits(*f)).collect();
+            let offered = |i: usize| fits.iter().any(|f| m.offers(i, *f));
+            let chosen = (s.settings.num(m.num).max(0) as usize).min(m.choices.len() - 1);
+            // A choice that the files cannot use works as the first one.
+            let now = if offered(chosen) { chosen } else { 0 };
             c.text(m.name, rect(x, y, 60.0, 22.0), Regular, 12.5, Left, c.t.ink(DIM + 0.15));
             let color = if m.lossless(now) { c.t.status(GREEN) } else { c.t.ink(FAINT + 0.06) };
-            c.text(m.notes[now], rect(x + 44.0, y, w - 44.0, 22.0), Regular, 12.0, Right, color);
+            let webm = !fits.is_empty() && fits.iter().all(|f| f.id == "webm");
+            let note = if m.num == Num::VideoCodec && now == 0 && webm { "VP9, plays in browsers" } else { m.notes[now] };
+            c.text(note, rect(x + 44.0, y, w - 44.0, 22.0), Regular, 12.0, Right, color);
             y += 26.0;
-            let items: Vec<_> = m.choices.iter().enumerate().map(|(i, n)| (*n, i == now, Hit::Set(m.num, i as i32))).collect();
+            let items: Vec<_> = m.choices.iter().enumerate().filter(|(i, _)| offered(*i)).map(|(i, n)| (*n, i == now, Hit::Set(m.num, i as i32))).collect();
             segmented(c, hits, x, y, &items);
             y += 42.0;
         }
