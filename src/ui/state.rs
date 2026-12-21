@@ -7,6 +7,7 @@ use crate::engine::options::{self, Axis, Control, Options, Sizes};
 use crate::engine::parts::Part;
 use crate::engine::preview::{Facts, Pixels};
 use crate::engine::merge::{self, Kind};
+use crate::engine::{media, pages};
 use crate::engine::{engines, engines_for, find_engines};
 use crate::formats::{Cat, FORMATS, Family, Fmt, Quality, can_convert, can_shrink, detect, quality};
 use crate::keys::Action;
@@ -50,6 +51,10 @@ pub enum Hit {
     RemoveFile(usize),
     /// Moves a file in Merge. True moves it later.
     MoveFile(usize, bool),
+    /// Turns the selected file of a merge. The number counts quarter turns to the right.
+    Turn(i32),
+    /// Sets the options of Merge back to their first values.
+    ResetMerge,
     Start,
     Stop,
     Reveal,
@@ -115,6 +120,10 @@ pub enum Knob {
     Split,
     /// The place of the enlarged picture.
     Pan,
+    /// The name of the merged file. This one and the next are text, not sliders.
+    Name,
+    /// The pages or the time that Merge takes from the selected file.
+    Part,
     /// The inner edge of a sidebar. True for the right one.
     Edge(bool),
 }
@@ -271,6 +280,55 @@ pub struct Drag {
     pub moved: bool,
 }
 
+/// A file of a merge that the mouse moves to another place.
+pub struct TileDrag {
+    pub index: usize,
+    pub from: (f32, f32),
+    pub at: (f32, f32),
+    pub moved: bool,
+    /// The file under the mouse, and true if the new place is after it.
+    pub over: Option<(usize, bool)>,
+}
+
+impl TileDrag {
+    /// The place in the list where the file lands, or nothing if it stays.
+    pub fn slot(&self) -> Option<usize> {
+        let (i, after) = self.over.filter(|_| self.moved)?;
+        let slot = i + after as usize;
+        (slot != self.index && slot != self.index + 1).then_some(slot)
+    }
+}
+
+/// The settings that only Merge uses.
+pub const MERGE_NUMS: [Num; 17] = [
+    Num::MergePaper,
+    Num::MergeTurn,
+    Num::MergeMargin,
+    Num::MergeSheet,
+    Num::MergeNumbers,
+    Num::MergeOrder,
+    Num::MergeFrame,
+    Num::MergeShape,
+    Num::MergeFill,
+    Num::MergeFps,
+    Num::MergeQuality,
+    Num::MergeJoin,
+    Num::MergeCross,
+    Num::MergeSoundJoin,
+    Num::MergeSoundCross,
+    Num::MergeFade,
+    Num::MergeSound,
+];
+pub const MERGE_FLAGS: [Flag; 7] = [
+    Flag::MergeBookmarks,
+    Flag::MergeContents,
+    Flag::MergeEven,
+    Flag::MergeChapters,
+    Flag::MergeLevel,
+    Flag::MergeMute,
+    Flag::MergeTrim,
+];
+
 /// The state of one file in the list.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Mark {
@@ -367,6 +425,13 @@ pub struct State {
     pub folder_menu: usize,
     pub folder_anchor: Rect,
     pub folder_drag: Option<Drag>,
+    pub tile_drag: Option<TileDrag>,
+    /// Where the pictures of the files are, from the last paint.
+    pub gallery_area: Rect,
+    /// The name that the user gave to the merged file. Empty takes the name of the first file.
+    pub name: String,
+    /// The part and the quarter turns of the files in a merge.
+    pub parts: HashMap<PathBuf, (String, i32)>,
     pub options: Options,
     /// The file that the right sidebar shows, as a position in `files`.
     pub selected: usize,
@@ -622,6 +687,10 @@ impl State {
             folder_menu: 0,
             folder_anchor: Rect::default(),
             folder_drag: None,
+            tile_drag: None,
+            gallery_area: Rect::default(),
+            name: String::new(),
+            parts: HashMap::new(),
             options: Options::default(),
             selected: 0,
             show_selected: false,
@@ -808,12 +877,34 @@ impl State {
     /// Moves a file one place earlier or later. Merge joins the files in this order.
     pub fn move_file(&mut self, i: usize, later: bool) -> bool {
         let j = if later { i + 1 } else { i.wrapping_sub(1) };
-        if self.running.is_some() || i >= self.files.len() || j >= self.files.len() {
+        if i >= self.files.len() || j >= self.files.len() {
             return false;
         }
-        self.files.swap(i, j);
-        self.sizes.swap(i, j);
-        // The old result had the old order.
+        self.move_to(i, if later { i + 2 } else { j })
+    }
+
+    /// Moves a file in front of the one at `slot`. The number of files as `slot` moves it to the end.
+    pub fn move_to(&mut self, i: usize, slot: usize) -> bool {
+        if self.running.is_some() || i >= self.files.len() || slot > self.files.len() || slot == i || slot == i + 1 {
+            return false;
+        }
+        let to = if slot > i { slot - 1 } else { slot };
+        let (file, size) = (self.files.remove(i), self.sizes.remove(i));
+        self.files.insert(to, file);
+        self.sizes.insert(to, size);
+        self.selected = match self.selected {
+            s if s == i => to,
+            s if i < s && s <= to => s - 1,
+            s if to <= s && s < i => s + 1,
+            s => s,
+        };
+        self.outdate();
+        self.show_selected = true;
+        true
+    }
+
+    /// Forgets the result of a merge, because the files or the options are not the same anymore.
+    pub fn outdate(&mut self) {
         if self.last.take().is_some() {
             self.results.clear();
             self.status = Status::Idle;
@@ -822,13 +913,70 @@ impl State {
         self.made.fill(None);
         self.new_sizes.fill(0);
         self.reached.fill(None);
-        if self.selected == i {
-            self.selected = j;
-        } else if self.selected == j {
-            self.selected = i;
+        self.after = None;
+        self.full[1] = None;
+    }
+
+    /// The part and the quarter turns of a file in a merge.
+    pub fn part(&self, i: usize) -> (&str, i32) {
+        self.files.get(i).and_then(|f| self.parts.get(f)).map_or(("", 0), |p| (p.0.as_str(), p.1))
+    }
+
+    /// The files of the merge with the wishes of the user.
+    pub fn merge_items(&self) -> Vec<merge::Item> {
+        let item = |(i, f): (usize, &PathBuf)| merge::Item { path: f.clone(), part: self.part(i).0.into(), turn: self.part(i).1 };
+        self.files.iter().enumerate().map(item).collect()
+    }
+
+    /// The name of the merged file without its ending.
+    pub fn merge_name(&self) -> String {
+        match (self.files.first(), self.target) {
+            (Some(first), Some(to)) => merge::stem(&self.name, first, to),
+            _ => self.name.clone(),
         }
-        self.show_selected = true;
-        true
+    }
+
+    /// Takes the typed part for the selected file, or says what is wrong with it.
+    pub fn set_part(&mut self, text: &str) -> Result<(), String> {
+        let Some(file) = self.files.get(self.selected).cloned() else { return Ok(()) };
+        let text = text.trim();
+        let facts = self.current_facts();
+        if self.merge_kind() == Some(Kind::Pages) {
+            // Without a known number of pages, only the form of the text can be checked.
+            pages::pick(text, facts.map(|f| f.pages as usize).filter(|p| *p > 0).unwrap_or(99_999))?;
+        } else {
+            media::time_part(text, facts.map_or(0.0, |f| f.seconds)).map(|_| ()).or_else(|e| if text.is_empty() { Ok(()) } else { Err(e) })?;
+        }
+        self.parts.entry(file).or_default().0 = text.into();
+        self.outdate();
+        Ok(())
+    }
+
+    /// The number of pages or the seconds of the new file, once all files are read.
+    pub fn merged_length(&self) -> Option<f64> {
+        let facts = self.files.iter().map(|f| self.facts.get(f)).collect::<Option<Vec<_>>>()?;
+        let set = &self.settings;
+        if self.merge_kind()? == Kind::Pages {
+            let count = |(i, f): (usize, &&Facts)| pages::pick(self.part(i).0, f.pages.max(1) as usize).map_or(0, |p| p.len());
+            let counts: Vec<usize> = facts.iter().enumerate().map(count).collect();
+            let layout = pages::Layout::new(set);
+            if !layout.even {
+                return Some(counts.iter().sum::<usize>().div_ceil(layout.sheet) as f64 + layout.contents as u8 as f64);
+            }
+            let sheets: Vec<usize> = counts.iter().map(|n| n.div_ceil(layout.sheet)).collect();
+            let backs: usize = sheets.iter().take(sheets.len() - 1).map(|n| n % 2).sum();
+            return Some((sheets.iter().sum::<usize>() + backs + if layout.contents { 2 } else { 0 }) as f64);
+        }
+        let length = |(i, f): (usize, &&Facts)| media::time_part(self.part(i).0, f.seconds).map_or(0.0, |(a, b)| b - a);
+        let sum: f64 = facts.iter().enumerate().map(length).sum();
+        let joins = facts.len().saturating_sub(1) as f64;
+        let change = match self.merge_kind()? {
+            Kind::Video if set.num(Num::MergeJoin) == 1 => -set.seconds(Num::MergeCross),
+            Kind::Audio if set.num(Num::MergeSoundJoin) == 1 => -set.seconds(Num::MergeSoundCross),
+            Kind::Audio if set.num(Num::MergeSoundJoin) == 2 => set.seconds(Num::MergeSoundCross),
+            _ => 0.0,
+        };
+        Some((sum + change * joins).max(0.0))
     }
 
     /// True if Compress aims at a file size, not at a quality.
@@ -967,6 +1115,10 @@ impl State {
         self.guess_first = None;
         self.guess_reached = None;
         self.facts.retain(|p, _| self.files.contains(p));
+        self.parts.retain(|p, _| self.files.contains(p));
+        if self.files.is_empty() {
+            self.name.clear();
+        }
         self.thumbs.retain(|p, _| self.files.contains(p));
         self.files_scroll = 0.0;
         self.options.range = None;
@@ -1317,6 +1469,7 @@ impl State {
             ),
             2 => (&[Flag::AskTarget, Flag::AutoStart, Flag::Lossless], &[Num::Office], &[]),
             3 => (&[Flag::CompressStart, Flag::Suffix], &[Num::Quality, Num::CompressBy, Num::JpgMethod, Num::PngMethod, Num::WebpMethod, Num::VideoCodec], &[]),
+            4 => (&MERGE_FLAGS, &MERGE_NUMS, &[]),
             5 => (&[Flag::ProgramsNote], &[], &[]),
             _ => (&[], &[], &[]),
         };
@@ -1642,6 +1795,16 @@ mod tests {
         assert_eq!(s.files, ["a.pdf", "d.png", "b.jpg"].map(PathBuf::from));
         assert_eq!(s.selected, 1);
         assert!(!s.move_file(0, false) && !s.move_file(2, true));
+        // The same with the mouse: the last file goes to the front, then behind the others.
+        assert!(s.move_to(2, 0) && s.files[0] == PathBuf::from("b.jpg") && s.selected == 2);
+        assert!(s.move_to(0, 3) && s.files[2] == PathBuf::from("b.jpg") && s.selected == 1);
+        assert!(!s.move_to(1, 1) && !s.move_to(1, 2) && !s.move_to(0, 4));
+        assert_eq!(s.merge_name(), "a-merged");
+        s.name = "Trip.pdf".into();
+        assert_eq!(s.merge_name(), "Trip");
+        s.select(0);
+        assert!(s.set_part("1-x").is_err() && s.set_part(" 2-3 ").is_ok());
+        assert_eq!((s.part(0), s.merge_items()[0].part.as_str()), (("2-3", 0), "2-3"));
         s.remove_file(0);
         s.remove_file(0);
         assert!(!s.can_start());

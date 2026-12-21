@@ -196,7 +196,7 @@ fn select_box(c: &mut Canvas, hits: &mut Hits, x: f32, y: f32, label: Option<&st
 }
 
 /// A button with text. Returns its width.
-fn button(c: &mut Canvas, hits: &mut Hits, right: f32, y: f32, text: &str, hit: Hit) -> f32 {
+pub fn button(c: &mut Canvas, hits: &mut Hits, right: f32, y: f32, text: &str, hit: Hit) -> f32 {
     let w = (c.measure(text, Regular, 12.5) + 26.0).min(240.0);
     let r = rect(right - w, y, w, 30.0);
     let hover = hits.add(r, hit);
@@ -260,6 +260,7 @@ pub fn main_window(c: &mut Canvas, s: &mut State, maximized: bool, hits: &mut Hi
     if s.large && s.page.is_none() {
         panel::large_preview(c, s, hits);
     }
+    super::gallery::held_tile(c, s);
     if details || s.large {
         panel::want_pictures(s);
     }
@@ -716,7 +717,7 @@ fn center(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
     let (places, chips_h) = place_chips(c, &names, w);
     // A low window gets a lower drop area.
     let compress = s.compress();
-    let bar_h = if compress || s.bar_options() { 110.0 } else { 62.0 };
+    let bar_h = if compress || s.merge() || s.bar_options() { 110.0 } else { 62.0 };
     let mut rest = 46.0 + 20.0 + bar_h + 12.0 + 12.0 + chips_h + 32.0;
     let mut room = c.h - TITLE_HEIGHT - rest - 8.0;
     // In a low window the files need the place of the title.
@@ -761,7 +762,9 @@ fn center(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
         let at = word(c, r.x + r.w + 10.0, if s.merge() { "into" } else { "to" });
         let open = menu_open(s, MenuKind::Target);
         s.anchors.1 = select_box(c, hits, at, y + 14.0, s.target.map(|t| t.name), open, Hit::Target);
-        if s.bar_options() {
+        if s.merge() {
+            super::merge::name_line(c, s, hits, rect(x + 14.0, y + 62.0, w - 28.0, 34.0));
+        } else if s.bar_options() {
             convert_options(c, s, hits, rect(x + 14.0, y + 62.0, w - 28.0, 34.0));
         }
     }
@@ -830,6 +833,8 @@ fn center(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
                     _ => s.settings.folders.get(i - 1).map(|f| f.display().to_string()).unwrap_or_default(),
                 };
                 c.text(&text, status, Regular, 12.5, Center, c.t.ink(FAINT));
+            } else if s.merge() && s.files.len() > 1 {
+                c.text("Drag the files to change their order", status, Regular, 12.5, Center, c.t.ink(FAINT));
             }
         }
         Status::Working { done, total, progress } => {
@@ -1308,11 +1313,11 @@ fn page_rows(s: &State, page: usize) -> Vec<(&'static str, Vec<Row>)> {
         4 => vec![
             ("What it joins", vec![
                 row("Pages", "PDFs, pictures and documents become one PDF", Text("PDF".into())),
-                row("Videos", "Copied if all videos match, otherwise encoded at the size of the first", Text("Same format".into())),
+                row("Videos", "Copied if all videos match, otherwise encoded once", Text("Same format".into())),
                 row("Audio", "Copied if all files match, otherwise encoded once", Text("Same format".into())),
             ]),
-            ("Order", vec![row("Left to right", "Alt+Left and Alt+Right move the selected file", Text("".into()))]),
-            ("New files", vec![row("Save merged files to", "photo.jpg becomes photo-merged.pdf", Folder(Tool::Merge))]),
+            ("Order", vec![row("Left to right", "Drag a file, or move the selected one with Alt+Left and Alt+Right", Text("".into()))]),
+            ("New files", vec![row("Save merged files to", "Without a name of your own, photo.jpg becomes photo-merged.pdf", Folder(Tool::Merge))]),
         ],
         PROGRAMS => {
             let e = engines();
@@ -1650,7 +1655,7 @@ fn setting(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect, item: &Row) 
             let part = (value - range.min) as f32 / (range.max - range.min) as f32;
             let steps = if range.step > 1 { range.steps() } else { 0 };
             panel::slider(c, hits, s, track, &[part], steps, Knob::Num(*num));
-            panel::number(c, hits, s, right, y + 3.0, &format!("{value}{}", range.unit), Knob::Num(*num), false);
+            panel::number(c, hits, s, right, y + 3.0, &range.show(value), Knob::Num(*num), false);
             edge = track.x - 8.0;
         }
         Control::Key(action) => {
