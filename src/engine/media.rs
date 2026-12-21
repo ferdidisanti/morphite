@@ -254,6 +254,11 @@ fn part_input(job: &Job, p: &Probe) -> Vec<String> {
 
 /// True if a conversion only moves the streams into another file.
 pub fn copies(job: &Job) -> bool {
+    // A file larger than the limit must be encoded again.
+    let limit = job.options.limit_bytes();
+    if limit > 0 && std::fs::metadata(job.src).is_ok_and(|m| m.len() > limit) {
+        return false;
+    }
     let plan = |p: Probe| {
         let wish = Wish::new(job, &p);
         wish.plain() && video_plan(job, &p, &[Kind::Video, Kind::Audio], &wish).1.is_empty()
@@ -449,6 +454,18 @@ fn audio_encoder(container: &str, codec: &str, kbps: u32) -> Vec<String> {
     v
 }
 
+/// The name of the sound format that Compress writes in a container, such as "AAC".
+pub fn audio_codec_name(container: &str) -> &'static str {
+    match best_audio_encoder(container, "")[0] {
+        "libopus" => "Opus",
+        "libvorbis" => "Vorbis",
+        "libmp3lame" => "MP3",
+        "wmav2" => "WMA",
+        "mp2" => "MP2",
+        _ => "AAC",
+    }
+}
+
 fn best_audio_encoder(container: &str, codec: &str) -> Vec<&'static str> {
     match container {
         "mp4" | "mov" | "m4v" if is_lossless_audio(codec) => vec!["alac"],
@@ -497,9 +514,7 @@ impl Wish {
         if let Some(scale) = user_scale(job.options, size) {
             filter.push(scale);
         }
-        // The quality of these old formats falls much faster.
-        let old = matches!(job.to.id, "wmv" | "mpg" | "ogv");
-        let rate = Rate::Quality(if job.shrinks() && !old { smaller(job.quality()) } else { job.quality() });
+        let rate = quality_rate(job, job.quality());
         let sounds = || p.streams.iter().filter(|s| s.kind == Kind::Audio);
         let large = |s: &Stream| is_lossless_audio(&s.codec) || bit_rate(&s.line).is_some_and(|r| r > 200);
         let kbps = match job.quality() {
@@ -557,6 +572,63 @@ fn bit_rate_text(bits: u64) -> String {
     if bits >= 1_000_000 { format!("{:.1} Mbps", bits as f64 / 1e6) } else { format!("{} kbps", bits / 1000) }
 }
 
+/// The quality of the slider as the rate of the encoder.
+fn quality_rate(job: &Job, quality: u32) -> Rate {
+    // The quality of these old formats falls much faster.
+    let old = matches!(job.to.id, "wmv" | "mpg" | "ogv");
+    Rate::Quality(if job.shrinks() && !old { smaller(quality) } else { quality })
+}
+
+/// The highest quality of the slider, from 10 to 100, whose file fits the size limit, and the size it is expected to have.
+/// Two short pieces stand for a long video. Nothing if quality 10 is still too large.
+pub fn quality_for_limit(job: &Job) -> Res<Option<(u32, f64)>> {
+    let p = probe(job)?;
+    let limit = job.options.limit_bytes() as f64;
+    let (start, seconds) = p.part(job);
+    let pieces: Vec<(f64, f64)> = if seconds <= 12.0 { vec![(start, seconds)] } else { vec![(start + seconds * 0.25, 3.0), (start + seconds * 0.7, 3.0)] };
+    let measured: f64 = pieces.iter().map(|x| x.1).sum();
+    let quiet = |_: f32| {};
+    let size_at = |quality: u32| -> Res<f64> {
+        let mut total = 0.0;
+        for (at, length) in &pieces {
+            job.check()?;
+            let mut options = *job.options;
+            options.range = Some((*at, at + length));
+            let piece = Job { stem: "piece".into(), work: job.work.clone(), options: &options, progress: &quiet, ..*job };
+            let mut wish = Wish::new(&piece, &p);
+            wish.rate = quality_rate(job, quality);
+            let out = piece.out();
+            let copy: &[Kind] = if wish.kbps == 0 { &[Kind::Audio] } else { &[] };
+            let (args, _, _) = video_plan(&piece, &p, copy, &wish);
+            if run(&piece, *length, &args, &out).is_err() {
+                let (args, _, _) = video_plan(&piece, &p, &[], &wish);
+                run(&piece, *length, &args, &out)?;
+            }
+            total += std::fs::metadata(&out).map_or(0, |m| m.len()) as f64;
+            let _ = std::fs::remove_file(&out);
+        }
+        Ok(total * seconds / measured)
+    };
+    // The pieces only estimate the size, so the file needs some room.
+    let fits = |size: f64| size <= limit * 0.93;
+    let best = job.quality().clamp(10, 100);
+    let top = size_at(best)?;
+    if fits(top) {
+        return Ok(Some((best, top)));
+    }
+    let bottom = size_at(10)?;
+    if !fits(bottom) {
+        return Ok(None);
+    }
+    let (mut low, mut high, mut size) = (10, best, bottom);
+    while high - low > 4 {
+        let middle = (low + high) / 2;
+        let s = size_at(middle)?;
+        if fits(s) { (low, size) = (middle, s) } else { high = middle }
+    }
+    Ok(Some((low, size)))
+}
+
 fn video(job: &Job, p: &Probe) -> Res<Option<String>> {
     let Some(v) = p.video() else { return Err("The file has no video".into()) };
     let seconds = p.part(job).1;
@@ -590,10 +662,30 @@ fn video(job: &Job, p: &Probe) -> Res<Option<String>> {
     let original = std::fs::metadata(job.src).map_or(0, |m| m.len()) as f64 * share;
     if limit == 0 || original < limit as f64 * 0.98 {
         let note = write(&wish)?;
-        if limit == 0 || made(job) <= limit {
+        if limit == 0 {
             return Ok(Some(note));
         }
+        if made(job) <= limit {
+            return Ok(Some(format!("Quality {}. {note}", job.quality())));
+        }
     }
+    // A size limit picks the highest quality that fits, so the user learns the number of the slider.
+    if let Some((quality, _)) = quality_for_limit(job)? {
+        let mut tried = vec![];
+        for q in [quality, quality.saturating_sub(10).max(10), 10] {
+            if tried.contains(&q) {
+                continue;
+            }
+            tried.push(q);
+            job.check()?;
+            wish.rate = quality_rate(job, q);
+            let note = write(&wish)?;
+            if made(job) <= limit {
+                return Ok(Some(format!("Quality {q}. {note}")));
+            }
+        }
+    }
+    // Even quality 10 is too large, so the bit rate goes down and the picture gets smaller.
     let sounds = p.streams.iter().filter(|s| s.kind == Kind::Audio).count();
     let size = v.size().unwrap_or((1920, 1080));
     fit(job, &mut |factor| {

@@ -142,7 +142,8 @@ pub fn guess(files: &[PathBuf], plan: &Plan, look: u32, cancel: &AtomicBool) -> 
         seen += sizes[i];
         made += bytes;
         if i == 0 {
-            first = bytes as u64;
+            let limit = plan.options.limit_bytes();
+            first = if limit > 0 { (bytes as u64).min(limit) } else { bytes as u64 };
         }
         after = after.or(picture);
     }
@@ -237,6 +238,32 @@ fn sample(
                 };
                 Ok(media::copies(&job))
             };
+            // A size limit picks a quality, found from pieces of the video.
+            if plan.options.limit_bytes() > 0 {
+                let (nothing, options) = (|_| {}, plan.options);
+                let job = Job {
+                    src: file,
+                    from,
+                    to,
+                    stem: String::new(),
+                    work: work.0.clone(),
+                    settings: &plan.settings,
+                    options: &options,
+                    cancel,
+                    progress: &nothing,
+                };
+                let limit = plan.options.limit_bytes() as f64;
+                return match media::quality_for_limit(&job).ok()? {
+                    Some((q, bytes)) => {
+                        *last = Some(format!("Quality {q}"));
+                        Some((bytes.min(limit), None))
+                    }
+                    None => {
+                        *last = Some("video at".into());
+                        Some((limit, None))
+                    }
+                };
+            }
             if job_copies().unwrap_or(false) {
                 how.get_or_insert("Copied".into());
                 return Some((size * seconds / length, None));

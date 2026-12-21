@@ -40,7 +40,7 @@ The sidebar lists the recent files under the tool that made them, Convert or Com
 
 - Preview: the image, the PDF page or the video frame. Drag the line on the picture to compare before and after. For images and videos this works before you convert. For a video, Morphite converts one second at the time of the slider and shows its first frame. In the large preview, the mouse wheel zooms up to 1600%, and dragging moves the picture.
 - Options for the target: size, frame rate, bit rate, part of a video, or pages of a PDF. The size slider limits the width or the height, as you choose with Max width and Max height. The other side follows, so the picture keeps its shape. The size and the frame rate stop at the values of the selected file. Every slider shows its value. Click the number to type another one. The marks under a slider show its steps.
-- Details and Result: the same facts about the selected file, before and after. Result shows first. Details shows the file as it is: type, quality (Original), size, resolution, color, and for video and sound the length and the codecs. Result shows the same lines for the new file, with the change in percent before the value, such as "(-56%) 410 KB": green if it helps, red if it loses something. Before you start, Result comes from the options and a test run of the file. After the work, Morphite reads the new file. Quality says Lossless, or Lossy with its number. With File size, the number is the quality that the limit leads to, such as "Lossy (83)", or for a video the bit rate, such as "Lossy (1.1 Mbps)". A video shows its bit rate after the work.
+- Details and Result: the same facts about the selected file, before and after. Result shows first. Details shows the file as it is: type, quality (Original), size, resolution, color, and for video and sound the length and the codecs. Result shows the same lines for the new file, with the change in percent before the value, such as "(-56%) 410 KB": green if it helps, red if it loses something. Before you start, Result comes from the options and a test run of the file. After the work, Morphite reads the new file. Quality says Lossless, or Lossy with its number. With Max size, the number is the quality of the slider that the limit leads to, such as "Lossy (83)". For a video, Morphite finds it from two short pieces. If even quality 10 is too large, the bit rate and the picture size go down, and Result says "Lossy (below 10)".
 - Metadata: what the file says about itself, such as the GPS location or the author. Morphite reads EXIF, XMP and PNG text in pictures, the details of a camera in HEIC and RAW photos, the tags of video and sound, and the properties of PDF, Office, OpenDocument and RTF files.
 
 ### Compress
@@ -48,10 +48,10 @@ The sidebar lists the recent files under the tool that made them, Convert or Com
 Compress in the sidebar makes files smaller and keeps their format. It works with JPG, PNG, WebP, AVIF and GIF pictures, with videos, and with MP3, M4A, AAC, OGG, Opus and WMA sound. Formats that always keep everything, such as BMP, WAV and FLAC, cannot get smaller this way. Convert can change them into a smaller format.
 
 1. Drop files on the window.
-2. Choose Quality or File size, and move the slider.
+2. Choose Quality or Max size, and move the slider.
 3. Press Enter or click the button.
 
-Quality 75 is the first value. Lower numbers make smaller files. File size keeps each file under a limit such as 500 KB or 8 MB. You can type the unit after the number: 300k or 2m.
+Quality 75 is the first value. Lower numbers make smaller files. Max size keeps each file under a limit such as 500 KB or 8 MB. You can type the unit after the number: 300k or 2m.
 
 The Method section of the details sidebar sets how each kind of file gets smaller. It shows the kinds that you added. Settings, Compress sets the same choices.
 
@@ -60,9 +60,14 @@ The Method section of the details sidebar sets how each kind of file gets smalle
 | JPG | Re-encode follows the quality. Optimize keeps every pixel: it drops thumbnails and data of other programs, and writes Huffman tables made for the file, like jpegtran. It saves about 10 to 20% |
 | PNG | Fewer colors follows the quality: from 256 colors at 95 down to 16 at 10. Optimize keeps every pixel and only packs the file better |
 | WebP | Lossy follows the quality. Lossless keeps every pixel |
-| Video | For MP4, MOV, M4V, TS and MKV: Auto keeps H.265 videos as H.265 and makes the rest H.264, the format that plays almost everywhere. H.265 makes smaller files for newer players. AV1 makes the smallest files and takes the longest. MOV and TS have no AV1. For WebM: Auto is VP9, or AV1 |
+| GIF | Fewer colors follows the quality |
+| AVIF | AV1 follows the quality |
+| Video | MP4 and MKV: H.264 plays almost everywhere, H.265 makes smaller files for newer players, and AV1 makes the smallest files and takes the longest. MOV, M4V and TS: H.264 or H.265. WebM: VP9 or AV1. OGV uses Theora, WMV uses WMV, MPG uses MPEG-2, and AVI, FLV and 3GP use H.264 |
+| Audio | The sound format of the file: MP3, AAC, Vorbis, Opus or WMA |
 
-A method that keeps every pixel ignores the quality. PNG and WebP at quality 100 keep every pixel with any method. File size always loses detail, because a limit needs it. A JPG that gets a new size is encoded again. GIF, AVIF, sound and the other video formats have one method each. OGV always uses Theora, for example. Theora at quality 100 makes a file larger than most OGV files, so Morphite keeps the original. A lower quality or a file size makes it smaller.
+The recommended video format says "(Recommended)" and is chosen until you pick another. It is H.265 for an H.265 video and H.264 for the rest, because turning H.265 into H.264 makes the file larger. For WebM it is VP9. A format with one method shows it without a choice.
+
+A method that keeps every pixel ignores the quality. PNG and WebP at quality 100 keep every pixel with any method. Max size always loses detail, because a limit needs it. A JPG that gets a new size is encoded again. Theora at quality 100 makes a file larger than most OGV files, so Morphite keeps the original. A lower quality or a max size makes it smaller.
 
 A new file gets "-small" in its name, such as photo-small.jpg. If the new file would not be smaller, Morphite keeps the original and saves nothing. The bar shows the size of all files before and after, and each file shows its own sizes. Compress has its own page in the settings: the first quality, the folder for new files, the name, its own accent color, and a switch to start as soon as you add files. "Show Compress" in Settings, General hides it from the sidebar.
 
@@ -137,7 +142,7 @@ The menu shows only targets that fit the selected files.
 
 ## Quality
 
-When you choose a target, a second line of the bar sets Quality or File size, as in Compress. File size lowers the quality and the size until each file fits under the limit, such as 500 KB or 8 MB. Every slider starts at its right end. For quality and bit rate that end is called "Highest". Where the format can keep everything, the result is lossless. JPG, MP3 and similar formats always lose a little. "Highest" can make large files.
+When you choose a target, a second line of the bar sets Quality or Max size, as in Compress. Max size lowers the quality and the size until each file fits under the limit, such as 500 KB or 8 MB. Every slider starts at its right end. For quality and bit rate that end is called "Highest". Where the format can keep everything, the result is lossless. JPG, MP3 and similar formats always lose a little. "Highest" can make large files.
 
 A slider that cannot change anything for a format is gray and says "Not available". Rest the mouse on it to see the reason. In the bar, the reason takes the place of the slider. For example, PNG always keeps every pixel, so it has no quality setting.
 

@@ -844,7 +844,7 @@ fn shrunk_size(c: &mut Canvas, s: &State, r: Rect) {
 /// The second line of Compress: to a quality or to a size, with the slider for it.
 fn shrink_options(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect) {
     let size = s.by_size();
-    let choices = [("Quality", !size, Hit::Set(Num::CompressBy, 0)), ("File size", size, Hit::Set(Num::CompressBy, 1))];
+    let choices = [("Quality", !size, Hit::Set(Num::CompressBy, 0)), ("Max size", size, Hit::Set(Num::CompressBy, 1))];
     segmented(c, hits, r.x, r.y + 2.0, &choices);
     let x = r.x + segments_width(c, &choices) + 22.0;
     let right = r.x + r.w;
@@ -874,7 +874,7 @@ fn shrink_options(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect) {
 /// The second line of Convert: the quality or the size of the new files, with the slider for it.
 fn convert_options(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect) {
     let size = s.settings.num(Num::ConvertBy) == 1;
-    let choices = [("Quality", !size, Hit::Set(Num::ConvertBy, 0)), ("File size", size, Hit::Set(Num::ConvertBy, 1))];
+    let choices = [("Quality", !size, Hit::Set(Num::ConvertBy, 0)), ("Max size", size, Hit::Set(Num::ConvertBy, 1))];
     segmented(c, hits, r.x, r.y + 2.0, &choices);
     let x = r.x + segments_width(c, &choices) + 22.0;
     let right = r.x + r.w;
@@ -1247,7 +1247,7 @@ fn page_rows(s: &State, page: usize) -> Vec<(&'static str, Vec<Row>)> {
         ],
         3 => vec![
             ("Compress to", vec![
-                row("Aim", "File size keeps each file under a limit", Choice(Num::CompressBy, &["Quality", "File size"])),
+                row("Aim", "Max size keeps each file under a limit", Choice(Num::CompressBy, &["Quality", "Max size"])),
                 row("Compression quality", "Lower numbers make smaller files", Slider(Num::Quality)),
             ]),
             ("Method", vec![
