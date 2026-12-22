@@ -52,6 +52,8 @@ pub enum Flag {
     EditorPages,
     /// Shows the options of the drawings next to the large preview.
     EditorOptions,
+    /// The tools are at the top of the large preview, not at the bottom.
+    EditorTop,
 }
 
 /// What the main window does with the files.
@@ -64,7 +66,7 @@ pub enum Tool {
     Merge,
 }
 
-const FLAGS: [(&str, bool); 26] = [
+const FLAGS: [(&str, bool); 27] = [
     ("quiet", false),
     ("strip_metadata", false),
     ("lossless_only", false),
@@ -91,6 +93,7 @@ const FLAGS: [(&str, bool); 26] = [
     ("merge_trim", false),
     ("editor_pages", true),
     ("editor_panel", true),
+    ("editor_bar_top", true),
 ];
 
 /// Settings that hold a number. Choices store the index of the option. The order matches `NUMS`.
@@ -286,7 +289,7 @@ const PAINTS: [(&str, u32); 6] = [
 ];
 
 /// How many mixed colors stay.
-const MIXED: usize = 4;
+const MIXED: usize = 9;
 
 /// A color that follows the background.
 pub const AUTO: u32 = 0xFF00_0000;
@@ -309,8 +312,9 @@ pub struct Settings {
     /// Empty for the Windows font.
     pub font: String,
     pub favorites: Vec<String>,
-    /// The last colors that the user mixed for drawings, the newest first.
+    /// The colors that the user mixed for drawings and for the background of the large preview, the newest last.
     pub mixed: Vec<u32>,
+    pub backdrops: Vec<u32>,
     pub keys: Keys,
 }
 
@@ -328,6 +332,7 @@ impl Default for Settings {
             font: String::new(),
             favorites: ["png", "jpg", "pdf", "mp4", "mp3", "docx"].map(String::from).to_vec(),
             mixed: vec![],
+            backdrops: vec![],
             keys: Keys::default(),
         }
     }
@@ -398,11 +403,19 @@ impl Settings {
         self.paints[paint as usize] = color;
     }
 
-    /// Keeps a color that the user mixed.
-    pub fn add_mixed(&mut self, color: u32) {
-        if !self.mixed.contains(&color) {
-            self.mixed.insert(0, color);
-            self.mixed.truncate(MIXED);
+    /// The colors that the user mixed, for the background or for drawings.
+    pub fn own_colors(&mut self, back: bool) -> &mut Vec<u32> {
+        if back { &mut self.backdrops } else { &mut self.mixed }
+    }
+
+    /// Keeps a color that the user mixed. A full list drops its oldest one.
+    pub fn add_color(&mut self, color: u32, back: bool) {
+        let own = self.own_colors(back);
+        if !own.contains(&color) {
+            own.push(color);
+            if own.len() > MIXED {
+                own.remove(0);
+            }
         }
     }
 
@@ -427,9 +440,9 @@ impl Settings {
                 // Until 0.16.0 this was a choice between 1, 2 and 4.
                 "merge_sheet" => s.set_num(Num::MergeSheet, match value { "1" => 2, "2" => 4, _ => 1 }),
                 "font" => s.font = value.into(),
-                "mixed_colors" => {
+                "mixed_colors" | "mixed_backgrounds" => {
                     let colors = value.split(',').filter_map(|v| u32::from_str_radix(v, 16).ok());
-                    s.mixed = colors.filter(|c| *c <= 0xFF_FFFF).take(MIXED).collect();
+                    *s.own_colors(key == "mixed_backgrounds") = colors.filter(|c| *c <= 0xFF_FFFF).take(MIXED).collect();
                 }
                 "favorites" => s.favorites = value.split(',').filter(|v| !v.is_empty()).map(String::from).collect(),
                 _ => s.keys.parse_line(key, value),
@@ -502,15 +515,17 @@ impl Settings {
     }
 
     fn format(&self) -> String {
+        let colors = |own: &[u32]| own.iter().map(|c| format!("{c:06X}")).collect::<Vec<_>>().join(",");
         let mut text = format!(
-            "out_dir={}\ncompress_dir={}\nmerge_dir={}\nimage={}\nfont={}\nfavorites={}\nmixed_colors={}\n",
+            "out_dir={}\ncompress_dir={}\nmerge_dir={}\nimage={}\nfont={}\nfavorites={}\nmixed_colors={}\nmixed_backgrounds={}\n",
             path_text(&self.out_dir),
             path_text(&self.compress_dir),
             path_text(&self.merge_dir),
             path_text(&self.image),
             self.font,
             self.favorites.join(","),
-            self.mixed.iter().map(|c| format!("{c:06X}")).collect::<Vec<_>>().join(",")
+            colors(&self.mixed),
+            colors(&self.backdrops)
         );
         for folder in &self.folders {
             text += &format!("folder={}\n", folder.display());
@@ -597,7 +612,7 @@ mod tests {
 
     #[test]
     fn round_trips() {
-        let mut s = Settings { out_dir: Some("C:/a=b".into()), folders: vec!["C:/a=b".into()], font: "Arial".into(), favorites: vec![], mixed: vec![0x00FF10, 0xABCDEF], ..Default::default() };
+        let mut s = Settings { out_dir: Some("C:/a=b".into()), folders: vec!["C:/a=b".into()], font: "Arial".into(), favorites: vec![], mixed: vec![0x00FF10, 0xABCDEF], backdrops: vec![0x102030], ..Default::default() };
         s.set_flag(Flag::Quiet, true);
         s.set_num(Num::Zoom, 125);
         s.set_paint(Paint::Text, 0x00FF10);

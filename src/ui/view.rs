@@ -230,6 +230,7 @@ pub fn main_window(c: &mut Canvas, s: &mut State, maximized: bool, hits: &mut Hi
     s.sharp_wants.clear();
     s.scroll.area = Rect::default();
     s.editor.side = Rect::default();
+    s.editor.top = None;
     s.editor.pages.clear();
     s.editor.options = Rect::default();
 
@@ -289,7 +290,8 @@ pub fn main_window(c: &mut Canvas, s: &mut State, maximized: bool, hits: &mut Hi
 
     let size = if maximized { glyph::RESTORE } else { glyph::MAXIMIZE };
     let ink = c.t.ink;
-    if s.large && s.page.is_none() && s.editor.options.w == 0.0 {
+    let bare = s.editor.top.is_none();
+    if s.large && s.page.is_none() && s.editor.options.w == 0.0 && bare {
         c.t.ink = panel::preview_ink(c, s);
     }
     let x = window_buttons(c, hits, &[(glyph::CLOSE, Hit::Close), (size, Hit::Maximize), (glyph::MINIMIZE, Hit::Minimize)]);
@@ -302,7 +304,9 @@ pub fn main_window(c: &mut Canvas, s: &mut State, maximized: bool, hits: &mut Hi
         // The options have the buttons of the window. This one belongs to the document.
         if s.editor.options.w > 0.0 {
             end = s.editor.options.x;
-            c.t.ink = panel::preview_ink(c, s);
+            if bare {
+                c.t.ink = panel::preview_ink(c, s);
+            }
         }
         icon_button(c, hits, rect(end - 44.0, 8.0, 36.0, 28.0), glyph::REMOVE, 12.0, Hit::Large(false));
     } else if s.page.is_none() {
