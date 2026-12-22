@@ -1,5 +1,6 @@
 //! The files as pictures. Each one keeps its own shape, and the rows fill the width.
 
+use super::editor;
 use super::gfx::{Align::*, Backdrop, Canvas, Font::*, Rect, rect};
 use super::loader::Want;
 use super::state::{Hit, Mark, State, file_size};
@@ -297,11 +298,20 @@ fn tile(c: &mut Canvas, s: &State, hits: &mut Hits, i: usize, r: Rect) {
     let page = leaf(s, i).and_then(|(p, own)| Some((&s.leaves.get(&p)?.picture, own)));
     if let Some((b, own)) = page {
         let page = sheet(c, s, own, b, r, radius);
+        if let Some((n, _)) = leaf(s, i) {
+            editor::inks(c, s, n as usize, page);
+        }
         if let Some((w, h)) = leaf(s, i).and_then(|(p, _)| s.draft.as_ref()?.sizes.get(p as usize)).copied() {
             page_number(c, s, i, page, w, h);
         }
     } else if let Some(b) = s.thumbs.get(file).and_then(|t| t.1.as_ref()) {
         let shown = picture(c, s, i, b, r, radius);
+        // The first page of the file, on its page of the new one.
+        if let Some(d) = s.draft.as_ref()
+            && let Some(n) = d.order.iter().position(|f| f == file).and_then(|j| d.starts.get(j))
+        {
+            editor::inks(c, s, *n as usize, shown);
+        }
         if shown.w < r.w - 1.0 || shown.h < r.h - 1.0 {
             c.stroke(r, radius, c.t.ink(0.08));
         }

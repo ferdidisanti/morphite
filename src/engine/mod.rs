@@ -4,6 +4,7 @@ pub mod archive;
 mod data;
 pub mod draft;
 mod image;
+pub mod ink;
 mod jpegopt;
 pub mod media;
 pub mod merge;

@@ -50,6 +50,8 @@ pub struct Drawn {
     /// For pages: their sizes in points, the places of each file on its first sheet, and the pages before they share sheets.
     pub sizes: Vec<(f32, f32)>,
     pub cells: Vec<Vec<[f32; 4]>>,
+    /// The pages of the files on each new page.
+    pub puts: Vec<Vec<pages::Put>>,
     pub content: usize,
     pub limit: u32,
 }
@@ -181,12 +183,12 @@ impl Desk {
             Some(Kind::Pages) => self.page(ask, cancel),
             Some(Kind::Video) => {
                 let shot = self.reel.frame(&ask.items, &ask.settings, ask.at, ask.limit)?;
-                Ok(Drawn { look: Look::Picture(pixels(shot.picture)), place: shot.place, pages: 0, seconds: shot.seconds, starts: shot.starts, sizes: vec![], cells: vec![], content: 0, limit: ask.limit })
+                Ok(Drawn { look: Look::Picture(pixels(shot.picture)), place: shot.place, pages: 0, seconds: shot.seconds, starts: shot.starts, sizes: vec![], cells: vec![], puts: vec![], content: 0, limit: ask.limit })
             }
             Some(Kind::Audio) => {
                 let work = self.job_dir()?;
                 let (loud, seconds, starts) = self.reel.sound(&ask.items, &ask.settings, &work, cancel)?;
-                Ok(Drawn { look: Look::Sound(loud), place: 0.0, pages: 0, seconds, starts, sizes: vec![], cells: vec![], content: 0, limit: ask.limit })
+                Ok(Drawn { look: Look::Sound(loud), place: 0.0, pages: 0, seconds, starts, sizes: vec![], cells: vec![], puts: vec![], content: 0, limit: ask.limit })
             }
             None => Err("No preview for these files".into()),
         }
@@ -253,7 +255,7 @@ impl Desk {
                     Page::Open(doc) => doc.clone(),
                     Page::Large(path) => read(path, &item.name())?,
                 };
-                sources.push(pages::Source { doc, name: item.name(), part: item.part.clone(), turn: item.turn });
+                sources.push(pages::Source { doc, name: item.name(), part: item.part.clone(), turn: item.turn, inks: vec![] });
             }
             self.joined = Some((ask.items.clone(), layout, pages::join(sources, &layout)?));
         }
@@ -276,7 +278,7 @@ impl Desk {
             ready.push(Ready { path: path.clone(), limit: ask.limit, picture: picture.clone() });
             Ok(picture)
         })?;
-        let (sizes, cells, content) = (joined.sizes.clone(), joined.cells.clone(), joined.content);
+        let (sizes, cells, puts, content) = (joined.sizes.clone(), joined.cells.clone(), joined.puts.clone(), joined.content);
         let (pages, starts) = (joined.pages as u32, joined.starts.iter().map(|s| *s as f64).collect());
         self.count += 1;
         let file = self.job_dir()?.join(format!("page{}.pdf", self.count));
@@ -284,7 +286,7 @@ impl Desk {
         let picture = image::look(&file, ask.limit, 0.0);
         let _ = std::fs::remove_file(&file);
         let picture = picture.ok_or("Cannot draw this page")?;
-        Ok(Drawn { look: Look::Picture(pixels(picture)), place: place as f64, pages, seconds: 0.0, starts, sizes, cells, content, limit: ask.limit })
+        Ok(Drawn { look: Look::Picture(pixels(picture)), place: place as f64, pages, seconds: 0.0, starts, sizes, cells, puts, content, limit: ask.limit })
     }
 }
 
