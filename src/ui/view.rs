@@ -350,6 +350,8 @@ pub fn tip_text(s: &State, hit: Hit) -> Option<String> {
         Hit::Play => ("Play", Some(Action::Play)),
         Hit::Mute if s.volume() == 0 => ("Turn the sound on", None),
         Hit::Mute => ("Mute", None),
+        Hit::Hear(false) => ("Hear the original", None),
+        Hit::Hear(true) => ("Hear the result", None),
         Hit::Stop => ("Cancel", Some(Action::Cancel)),
         _ => return None,
     };
@@ -366,7 +368,7 @@ fn tip(c: &mut Canvas, s: &State, hits: &Hits) {
     let (mut x, mut y) = (r.x + (r.w - w) / 2.0, if below + 26.0 > c.h - 4.0 { r.y - 32.0 } else { below });
     if matches!(hits.hover, Hit::Off(_)) {
         // Close to the line of the slider.
-        y = if r.y + 80.0 > c.h { r.y - 32.0 } else { r.y + 50.0 };
+        y = if r.y + 80.0 > c.h { r.y - 32.0 } else { r.y + r.h + 4.0 };
     }
     if matches!(hits.hover, Hit::Tab(_)) {
         (x, y) = (r.x + r.w + 6.0, r.y + (r.h - 26.0) / 2.0);
@@ -1199,6 +1201,40 @@ pub fn segmented(c: &mut Canvas, hits: &mut Hits, x: f32, y: f32, items: &[(&str
         c.text(text, r, Regular, 12.5, Center, c.t.ink(if *active || hover { TEXT } else { DIM }));
         at += w;
     }
+}
+
+/// Choices over the whole width. They go on in the next line if there is no room. Returns the height.
+pub fn choices(c: &mut Canvas, hits: &mut Hits, x: f32, y: f32, w: f32, items: &[(&str, bool, Hit)]) -> f32 {
+    const PAD: f32 = 12.0;
+    let radius = small_radius(c);
+    let sizes: Vec<f32> = items.iter().map(|i| c.measure(i.0, Regular, 12.5) + PAD).collect();
+    let (mut from, mut at) = (0, y);
+    while from < items.len() {
+        // As few lines as possible, and each one about as full as the others.
+        let left: f32 = sizes[from..].iter().sum();
+        let goal = left / (left / w).ceil().max(1.0);
+        let (mut to, mut used) = (from, 0.0);
+        while to < items.len() && (to == from || used + sizes[to] <= w) && (used < goal - 1.0) {
+            used += sizes[to];
+            to += 1;
+        }
+        c.fill(rect(x, at, w, 30.0), radius, c.t.ink(0.06));
+        let more = (w - used) / (to - from) as f32;
+        let mut left = x;
+        for i in from..to {
+            let (text, active, hit) = items[i];
+            let r = rect(left, at, sizes[i] + more, 30.0);
+            let hover = hits.add(r, hit);
+            if active {
+                c.fill(r, radius, c.t.accent.alpha(0.42));
+            }
+            c.text(text, r, Regular, 12.5, Center, c.t.ink(if active || hover { TEXT } else { DIM }));
+            left += r.w;
+        }
+        from = to;
+        at += 34.0;
+    }
+    at - y - 4.0
 }
 
 /// The right side of a settings row.

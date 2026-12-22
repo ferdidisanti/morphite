@@ -4,7 +4,7 @@ use super::editor::{self, Do};
 use super::gfx::{Align::*, Canvas, Color, Font::*, Rect, rect};
 use super::gallery::has_picture;
 use super::loader::{FULL, LARGE, LEAF, Want};
-use super::state::{Expected, Full, Hit, Knob, Loaded, Mark, PAGE_GAP, Scroll, State, detent, file_size};
+use super::state::{Expected, Full, Group, Hit, Knob, Loaded, Mark, PAGE_GAP, Scroll, State, detent, file_size};
 use super::view::*;
 use crate::engine::merge::Kind;
 use crate::engine::options::{Axis, Control, place_of};
@@ -246,11 +246,14 @@ fn shot(c: &mut Canvas, s: &mut State, hits: &mut Hits, view: Rect, large: bool)
     }
     // The picture of a merge has no file yet.
     let current = s.before.as_ref().is_some_and(|b| if merge { b.0.as_os_str().is_empty() } else { Some(&b.0) == s.files.get(s.selected) });
-    // The result has no picture for each moment, so only the file plays.
     let playing = s.playing.as_ref();
-    let compare = s.can_compare() && playing.is_none();
+    let compare = playing.map_or_else(|| s.can_compare(), |p| p.compares);
     let now = playing.and_then(|p| p.picture.as_ref()).or_else(|| sharpest(s, 0, large).filter(|_| current));
-    let pictures = [now, sharpest(s, 1, large).filter(|_| compare)];
+    let then = match playing {
+        Some(p) => p.after.as_ref(),
+        None => sharpest(s, 1, large),
+    };
+    let pictures = [now, then.filter(|_| compare)];
     let Some(first) = pictures[0].or(pictures[1]) else {
         lens.arrange(view, view.w / view.h);
         s.lens = lens;
@@ -295,12 +298,17 @@ fn shot(c: &mut Canvas, s: &mut State, hits: &mut Hits, view: Rect, large: bool)
         }
     };
     if only_before {
-        let text = if s.after.is_some() { "No preview of the result" } else { "Making the result..." };
+        let text = if s.after.is_some() && playing.is_none() { "No preview of the result" } else { "Making the result..." };
         pill(c, text, true, shown.w);
     }
     if both {
+        if playing.is_some_and(|p| p.waits) {
+            pill(c, "Making the result...", true, shown.w);
+        }
         pill(c, "Before", false, line - shown.x);
-        pill(c, "After", true, shown.x + shown.w - line);
+        if !playing.is_some_and(|p| p.waits) {
+            pill(c, "After", true, shown.x + shown.w - line);
+        }
         let grip = if large { 15.0 } else { 11.0 };
         let hover = hits.add(rect(line - grip, shown.y, grip * 2.0, shown.h), Hit::Slide(Knob::Split));
         let held = s.held.is_some_and(|h| h.0 == Knob::Split);
@@ -373,6 +381,11 @@ pub fn play_button(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect) {
     let k = if hover { 1.4 } else { 1.0 };
     c.fill(r, small_radius(c), if on { c.t.accent.alpha(0.28 * k) } else { c.t.ink(0.075 * k) });
     c.icon(if on { glyph::STOP } else { glyph::PLAY }, r, 12.0, c.t.ink(TEXT));
+}
+
+/// The choice between the sound of the original and of the result.
+pub fn hear(s: &State) -> [(&'static str, bool, Hit); 2] {
+    [("Before", !s.hear_after, Hit::Hear(false)), ("After", s.hear_after, Hit::Hear(true))]
 }
 
 /// The loudspeaker and its slider, up to the right edge.
@@ -483,7 +496,8 @@ pub fn details_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect, 
             Some(Kind::Audio) => 96.0,
             // It follows the first file and not the shape, so that nothing below moves while the shape changes.
             Some(Kind::Video) => (w / first).clamp(w / 16.0 * 9.0, 236.0),
-            None => (w / ratio).clamp(90.0, 190.0),
+            // A wide panel gets a larger picture.
+            None => (w / ratio).clamp(90.0, (w * 0.6).clamp(190.0, 260.0)),
         };
         let r = rect(x, y, w, h.round());
         let hover = hits.add(r, Hit::Large(true));
@@ -522,48 +536,90 @@ pub fn details_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect, 
             play_button(c, s, hits, rect(x, y - 2.0, 44.0, 28.0));
             volume(c, s, hits, x + w, y - 2.0);
             y += 36.0;
+            if s.compares_sound() {
+                // The line on the picture compares what the user sees, and this what they hear.
+                c.text("Listen to", rect(x, y, 70.0, 30.0), Regular, 12.5, Left, c.t.ink(DIM + 0.15));
+                if s.same_sound {
+                    c.text("The sound stays the same", rect(x + 62.0, y, w - 62.0, 30.0), Regular, 12.5, Right, c.t.ink(DIM));
+                } else {
+                    let items = hear(s);
+                    let wide = segments_width(c, &items);
+                    segmented(c, hits, x + w - wide, y, &items);
+                }
+                y += 40.0;
+            }
         }
     }
 
     // Methods.
     let methods = if s.compress() { s.method_rows() } else { vec![] };
-    if !methods.is_empty() {
-        divider(c, y);
-        title(c, "Method", y);
-        y += 38.0;
-        for m in methods {
+    let names: Vec<_> = methods.iter().filter_map(|m| m.picks.iter().find(|p| p.on)).map(|p| p.name).collect();
+    if !methods.is_empty() && head(c, s, hits, x, &mut y, w, Group::Method, "Method", &names.join(", ")) {
+        for m in &methods {
             let Some(now) = m.picks.iter().find(|p| p.on) else { continue };
-            c.text(m.name, rect(x, y, 60.0, 22.0), Regular, 12.5, Left, c.t.ink(DIM + 0.15));
+            let from = c.measure(m.name, Regular, 12.5) + 10.0;
+            c.text(m.name, rect(x, y, w, 22.0), Regular, 12.5, Left, c.t.ink(DIM + 0.15));
+            if m.picks.len() == 1 {
+                // Nothing to choose.
+                c.text(now.name, rect(x + from, y, w - from, 22.0), Regular, 12.5, Right, c.t.ink(TEXT));
+                y += 20.0;
+            }
             let color = if now.lossless { c.t.status(GREEN) } else { c.t.ink(FAINT + 0.06) };
-            c.text(&now.note, rect(x + 44.0, y, w - 44.0, 22.0), Regular, 12.0, Right, color);
-            y += 26.0;
+            if m.picks.len() == 1 {
+                c.text(&now.note, rect(x, y, w, 20.0), Regular, 12.0, Left, color);
+                y += 32.0;
+                continue;
+            }
+            // Without room for all of it, the first part says enough.
+            let short = now.note.strip_suffix(" (Recommended)").filter(|_| c.measure(&now.note, Regular, 12.0) > w - from);
+            c.text(short.unwrap_or(&now.note), rect(x + from, y, w - from, 22.0), Regular, 12.0, Right, color);
             let items: Vec<_> = m.picks.iter().map(|p| (p.name, p.on, p.hit)).collect();
-            segmented(c, hits, x, y, &items);
-            y += 42.0;
+            y += 26.0;
+            y += choices(c, hits, x, y, w, &items) + 14.0;
         }
     }
 
     // Options. The bar holds the quality and the size of Convert.
-    let mut sliders = s.sliders();
-    if !s.compress() {
-        sliders.retain(|o| !matches!(o.0, Control::Quality | Control::Limit));
-    }
-    if !sliders.is_empty() {
-        divider(c, y);
-        let name = if s.compress() { "More options".into() } else { format!("{} options", s.target.map_or("", |t| t.name)) };
-        title(c, &name, y);
-        y += 38.0;
-        for (control, reason) in sliders {
+    let sliders = s.sliders();
+    for (group, title, list) in [
+        (Group::Picture, "Picture", &[Control::Side, Control::Fps, Control::Dpi][..]),
+        (Group::Sound, "Sound", &[Control::Kbps]),
+        (Group::Part, if s.in_pages() { "Pages" } else { "Part" }, &[Control::Range]),
+    ] {
+        let mine: Vec<_> = sliders.iter().filter(|o| list.contains(&o.0)).collect();
+        // A section where nothing works would only take room.
+        if mine.iter().all(|o| o.1.is_some()) {
+            continue;
+        }
+        let inside: Vec<_> = mine.iter().filter(|o| o.1.is_none()).map(|o| match (o.0, s.options.range) {
+            (Control::Range, None) => "All".into(),
+            (Control::Range, Some((a, b))) if s.in_pages() => format!("{a} to {b}"),
+            (Control::Range, Some((a, b))) => format!("{} to {}", precise(a), precise(b)),
+            (Control::Kbps, _) if !s.compress() && s.value(Control::Kbps) == 0 => "Highest".into(),
+            (control, _) => option_text(control, s.value(control)),
+        }).collect();
+        // "Original, Original" says it twice.
+        let inside = if inside.iter().all(|t| *t == inside[0]) { inside[0].clone() } else { inside.join(", ") };
+        if !head(c, s, hits, x, &mut y, w, group, title, &inside) {
+            continue;
+        }
+        for (control, reason) in mine {
             y += match reason {
-                None => option(c, s, hits, control, x, y, w),
-                Some(_) => off_slider(c, hits, control, x, y, w),
+                None => option(c, s, hits, *control, x, y, w),
+                Some(_) => off_slider(c, hits, *control, x, y, w),
             };
         }
-        y += 4.0;
+        y += 2.0;
     }
 
     if s.merge() {
-        y = super::merge::options(c, s, hits, x, y, w);
+        let meta = facts.as_ref().and_then(|f| f.meta.clone());
+        y = super::merge::options(c, s, hits, x, y, w, |c, hits, y| metadata(c, s, hits, x, y, w, meta.as_ref()));
+    }
+
+    let meta = facts.as_ref().and_then(|f| f.meta.clone());
+    if !s.merge() && file.is_some() && head(c, s, hits, x, &mut y, w, Group::File, "Metadata", &metadata_note(s, meta.as_ref())) {
+        y = metadata(c, s, hits, x, y, w, meta.as_ref());
     }
 
     // The selected file as it is, or as it becomes.
@@ -588,7 +644,7 @@ pub fn details_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect, 
     }
     let result = s.show_result;
     let selected = if s.merge() { "Selected file" } else { "Details" };
-    segmented(c, hits, x, y + 12.0, &[(selected, !result, Hit::ShowResult(false)), ("Result", result, Hit::ShowResult(true))]);
+    choices(c, hits, x, y + 12.0, w, &[(selected, !result, Hit::ShowResult(false)), ("Result", result, Hit::ShowResult(true))]);
     y += 54.0;
     let facts = facts.unwrap_or_default();
     if result && s.merge() {
@@ -605,30 +661,68 @@ pub fn details_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect, 
             pair(c, &mut y, label, value, ink);
         }
     }
-    let searched = facts.meta.is_some();
-    {
-        y += 9.0;
-        divider(c, y);
-        let strip = s.settings.on(Flag::Strip);
-        c.text("Remove metadata", rect(x, y + 4.0, w - 44.0, 36.0), Regular, 12.5, Left, c.t.ink(DIM + 0.15));
-        toggle(c, hits, x + w, y + 12.0, strip, Hit::Toggle(Flag::Strip));
-        y += 42.0;
-        let meta = facts.meta.unwrap_or_default();
-        if !meta.is_empty() {
-            for line in &meta {
-                let icon = if strip { glyph::REMOVE } else { glyph::INFO };
-                c.icon(icon, rect(x, y, 14.0, 20.0), 9.5, c.t.ink(FAINT));
-                let color = if strip { c.t.ink(FAINT) } else { c.t.ink(DIM + 0.1) };
-                c.text(line, rect(x + 20.0, y, w - 20.0, 20.0), Regular, 12.0, Left, color);
-                y += 20.0;
-            }
-            y += 8.0;
-        } else if searched {
-            c.text("None found in this file", rect(x, y - 6.0, w, 18.0), Regular, 12.0, Left, c.t.ink(FAINT));
-            y += 20.0;
-        }
-    }
+    y += 8.0;
     finish_panel(c, s, hits, area, top, y);
+}
+
+/// The line and the title of a section. A closed one says what is inside. Returns true if it is open.
+#[allow(clippy::too_many_arguments)]
+pub fn head(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: &mut f32, w: f32, group: Group, title: &str, inside: &str) -> bool {
+    let open = s.open(group);
+    c.fill(rect(x - 15.0, *y, w + 31.0, 1.0), 0.0, c.t.ink(0.08));
+    let hover = hits.add(rect(x - 8.0, *y + 4.0, w + 16.0, 34.0), Hit::Group(group));
+    let ink = c.t.ink(if hover { TEXT } else { DIM });
+    c.text(title, rect(x, *y + 8.0, w - 20.0, 26.0), Medium, 13.5, Left, c.t.ink(TEXT));
+    c.icon(if open { glyph::CHEVRON } else { glyph::RIGHT }, rect(x + w - 12.0, *y + 8.0, 12.0, 26.0), 9.0, ink);
+    if !open {
+        let from = c.measure(title, Medium, 13.5) + 14.0;
+        c.text(inside, rect(x + from, *y + 8.0, (w - from - 20.0).max(0.0), 26.0), Regular, 12.0, Right, c.t.ink(FAINT + 0.06));
+    }
+    *y += if open { 40.0 } else { 42.0 };
+    open
+}
+
+/// The switch that removes the metadata, and the metadata of the selected file.
+fn metadata(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, mut y: f32, w: f32, meta: Option<&Vec<String>>) -> f32 {
+    let strip = s.settings.on(Flag::Strip);
+    c.text("Remove metadata", rect(x, y, w - 44.0, 26.0), Regular, 12.5, Left, c.t.ink(DIM + 0.15));
+    toggle(c, hits, x + w, y + 3.0, strip, Hit::Toggle(Flag::Strip));
+    y += 32.0;
+    for line in meta.into_iter().flatten() {
+        let icon = if strip { glyph::REMOVE } else { glyph::INFO };
+        c.icon(icon, rect(x, y, 14.0, 20.0), 9.5, c.t.ink(FAINT));
+        let color = if strip { c.t.ink(FAINT) } else { c.t.ink(DIM + 0.1) };
+        c.text(line, rect(x + 20.0, y, w - 20.0, 20.0), Regular, 12.0, Left, color);
+        y += 20.0;
+    }
+    if meta.is_some_and(Vec::is_empty) {
+        c.text("None found in this file", rect(x, y - 4.0, w, 18.0), Regular, 12.0, Left, c.t.ink(FAINT));
+        y += 18.0;
+    }
+    y + 8.0
+}
+
+/// What happens to the metadata, in a few words.
+fn metadata_note(s: &State, meta: Option<&Vec<String>>) -> String {
+    match meta.map_or(0, Vec::len) {
+        _ if s.settings.on(Flag::Strip) => "Metadata removed".into(),
+        0 => String::new(),
+        1 => "1 entry stays".into(),
+        n => format!("{n} entries stay"),
+    }
+}
+
+/// The value of an option as the panel shows it.
+fn option_text(control: Control, now: u32) -> String {
+    match control {
+        Control::Kbps if now == 0 => "Auto".into(),
+        Control::Limit | Control::Goal if now == 0 => "Off".into(),
+        _ if now == 0 => "Original".into(),
+        Control::Side => format!("{now} px"),
+        Control::Kbps => format!("{now} kbps"),
+        Control::Limit => format!("{now} MB"),
+        _ => now.to_string(),
+    }
 }
 
 /// Ends the drawing of the panel and keeps its scroll position inside its content.
@@ -806,6 +900,12 @@ fn expected_rows(s: &State, from: Fmt, to: Fmt, facts: &Facts) -> Vec<(&'static 
             "Color" if (value.starts_with("16") || value.starts_with("32")) && !matches!(to.id, "png" | "tiff" | "exr") => {
                 "8 bits per channel".into()
             }
+            "Audio" if s.compress() && video && s.value(Control::Kbps) > 0 => {
+                format!("{}, {} kbps", crate::engine::media::audio_codec_name(to.id), s.value(Control::Kbps))
+            }
+            "Audio" if from.family == Family::Audio && to != from => {
+                if o.kbps > 0 { format!("{}, {} kbps", to.name, o.kbps) } else { to.name.into() }
+            }
             // The video format of the new file, unless the video is copied.
             "Video" if s.how.as_deref() != Some("Copied") => {
                 match s.video_out(to) {
@@ -822,7 +922,7 @@ fn expected_rows(s: &State, from: Fmt, to: Fmt, facts: &Facts) -> Vec<(&'static 
     rows
 }
 
-/// Draws a slider that is turned off, without a number and without stops. Returns the used height.
+/// Draws one line for an option that cannot change anything. Its tip says why. Returns the used height.
 fn off_slider(c: &mut Canvas, hits: &mut Hits, control: Control, x: f32, y: f32, w: f32) -> f32 {
     let name = match control {
         Control::Quality => "Quality",
@@ -833,14 +933,11 @@ fn off_slider(c: &mut Canvas, hits: &mut Hits, control: Control, x: f32, y: f32,
         Control::Limit | Control::Goal => "Keep each file under",
         Control::Range => "Part",
     };
-    let hover = hits.add(rect(x - 4.0, y, w + 8.0, 54.0), Hit::Off(control));
+    let hover = hits.add(rect(x - 4.0, y, w + 8.0, 26.0), Hit::Off(control));
     let color = c.t.ink(if hover { FAINT + 0.06 } else { FAINT - 0.08 });
     c.text(name, rect(x, y + 1.0, w, 24.0), Regular, 12.5, Left, color);
     c.text("Not available", rect(x, y + 1.0, w, 24.0), Regular, 12.0, Right, color);
-    let track = rect(x + 8.0, y + 38.0, w - 16.0, 4.0);
-    c.fill(track, 2.0, c.t.ink(0.08));
-    c.circle(track.x + track.w, track.y + 2.0, 6.0, c.t.base.mix(c.t.ink, 0.24).alpha(1.0));
-    62.0
+    34.0
 }
 
 /// Draws one option. Returns the used height.
@@ -877,7 +974,8 @@ fn option(c: &mut Canvas, s: &State, hits: &mut Hits, control: Control, x: f32, 
         }
         let (a, b) = o.range.unwrap_or((first, last));
         let pages = s.in_pages();
-        label(c, if pages { "Pages" } else { "Part" });
+        // The title above says what it is: "From 0:05 to 0:20".
+        label(c, "From");
         let text = |v: f64| if pages { format!("{v}") } else { precise(v) };
         let used = number(c, hits, s, x + w, y + 1.0, &text(b), knob, true);
         c.text("to", rect(x + w - used - 22.0, y + 1.0, 20.0, 24.0), Regular, 12.0, Center, c.t.ink(FAINT));
@@ -888,20 +986,19 @@ fn option(c: &mut Canvas, s: &State, hits: &mut Hits, control: Control, x: f32, 
         return 64.0;
     }
     let now = s.value(control);
-    let (name, zero) = match control {
-        Control::Quality => ("Quality", "100"),
-        Control::Side => ("Size", "Original"),
-        Control::Fps => ("Frames per second", "Original"),
-        Control::Kbps => ("Bit rate", "Highest"),
-        Control::Dpi => ("Pixels per inch", ""),
-        _ => ("Keep each file under", "Off"),
+    let name = match control {
+        Control::Quality => "Quality",
+        Control::Side => "Size",
+        Control::Fps => "Frames per second",
+        Control::Kbps => "Bit rate",
+        Control::Dpi => "Pixels per inch",
+        _ => "Keep each file under",
     };
     let text = match control {
-        _ if now == 0 => zero.into(),
-        Control::Side => format!("{now} px"),
-        Control::Kbps => format!("{now} kbps"),
-        Control::Limit => format!("{now} MB"),
-        _ => now.to_string(),
+        Control::Quality if now == 0 => "100".into(),
+        // Compress picks one that fits the sound of the file.
+        Control::Kbps if now == 0 && !s.compress() => "Highest".into(),
+        _ => option_text(control, now),
     };
     let used = number(c, hits, s, x + w, y + 1.0, &text, knob, false);
     let _ = used;

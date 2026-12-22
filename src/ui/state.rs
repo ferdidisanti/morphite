@@ -29,6 +29,8 @@ pub enum Hit {
     Tool(Tool),
     /// Shows or hides the recent files of a tool.
     Fold(Tool),
+    /// Opens or closes a section of the details.
+    Group(Group),
     /// Shows the file as it is (false) or as it becomes (true).
     ShowResult(bool),
     /// Takes the files of one tool off the recent list.
@@ -84,6 +86,8 @@ pub enum Hit {
     /// Plays or stops the preview.
     Play,
     Mute,
+    /// Plays the sound of the result (true) or of the original.
+    Hear(bool),
     /// Goes to the next or the previous file.
     Step(i32),
     Paint(Paint, u32),
@@ -113,6 +117,25 @@ pub enum Hit {
     Off(Control),
 }
 
+/// A section of the details. The number is its bit in `Num::Folded`.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Group {
+    /// How Compress makes a file smaller.
+    Method,
+    /// The size, the shape and the frame rate.
+    Picture,
+    Sound,
+    /// The part or the pages of a file.
+    Part,
+    Pages,
+    /// The sheets and the page numbers of a merged PDF.
+    Layout,
+    /// Closed at first: what happens between the files of a merge.
+    Transitions,
+    /// Closed at first: chapters and metadata.
+    File,
+}
+
 /// What a slider changes.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Knob {
@@ -122,8 +145,6 @@ pub enum Knob {
     Place,
     /// The zoom of the large preview.
     Zoom,
-    /// The shape of a merged video.
-    Shape,
     /// The line between before and after.
     Split,
     /// The place of the enlarged picture.
@@ -138,7 +159,7 @@ pub enum Knob {
     Options,
     /// The name of the merged file. This one and the next are text, not sliders.
     Name,
-    /// The pages or the time that Merge takes from the selected file.
+    /// The pages that Merge takes from the selected file.
     Part,
     /// The inner edge of a sidebar. True for the right one.
     Edge(bool),
@@ -323,6 +344,12 @@ pub struct Playing {
     pub place: f64,
     /// The last picture of a video.
     pub picture: Option<Pixels>,
+    /// The same picture of the result.
+    pub after: Option<Pixels>,
+    /// The result plays too.
+    pub compares: bool,
+    /// The result is not ready to play on.
+    pub waits: bool,
 }
 
 /// What the preview knows about the file that Merge would make.
@@ -545,6 +572,10 @@ pub struct State {
     /// The page or the second that the user chose for the preview.
     pub chosen_place: Option<f64>,
     pub playing: Option<Playing>,
+    /// The preview plays the sound of the result and not of the original.
+    pub hear_after: bool,
+    /// The result has the same sound, as the player found out.
+    pub same_sound: bool,
     /// The loudness of a sound over time, for the preview.
     pub wave: Option<(PathBuf, Vec<f32>)>,
     pub before: Option<Loaded>,
@@ -814,6 +845,8 @@ impl State {
             panel_changed: false,
             chosen_place: None,
             playing: None,
+            hear_after: true,
+            same_sound: false,
             wave: None,
             before: None,
             after: None,
@@ -1388,7 +1421,7 @@ impl State {
             let (image, video) = (has(Family::Image), has(Family::Video));
             let mixed = "Pictures and videos count their size differently. Compress them one after the other";
             let side = (image || video).then(|| (Control::Side, (image && video).then(|| mixed.into())));
-            return side.into_iter().chain(video.then_some((Control::Fps, None))).collect();
+            return side.into_iter().chain(video.then_some((Control::Fps, None))).chain(video.then_some((Control::Kbps, None))).collect();
         }
         let Some(to) = self.target.filter(|_| !self.files.is_empty()) else { return vec![] };
         let from = self.files.first().and_then(|f| detect(f));
@@ -1463,6 +1496,25 @@ impl State {
     pub fn sounds(&self) -> bool {
         let sound = |f: &PathBuf| detect(f).is_some_and(|f| f.cat == Cat::Audio);
         if self.merge() { self.merge_kind() == Some(Kind::Audio) } else { self.files.get(self.selected).is_some_and(sound) }
+    }
+
+    /// True if the preview can play the sound of the original and of the result.
+    pub fn compares_sound(&self) -> bool {
+        let media = |f: &Fmt| matches!(f.family, Family::Video | Family::Audio);
+        let sound = self.current_facts().is_some_and(|f| f.rows.iter().any(|r| r.0 == "Audio"));
+        if self.merge() || self.play_length() <= 0.0 || !sound {
+            return false;
+        }
+        if let Some(made) = self.made.get(self.selected).cloned().flatten() {
+            return detect(&made).is_some_and(|f| media(&f));
+        }
+        let from = self.files.get(self.selected).and_then(|f| detect(f)).filter(media);
+        let to = self.to().filter(|t| media(t) && !matches!(t.id, "wav" | "flac" | "aiff"));
+        self.last.is_none() && from.is_some() && to.is_some() && self.how.as_deref() != Some("Copied") && (self.compress() || from != to)
+    }
+
+    pub fn open(&self, group: Group) -> bool {
+        self.settings.num(Num::Folded) >> group as i32 & 1 == 0
     }
 
     /// The volume of the preview, from 0 to 100.
@@ -1579,6 +1631,11 @@ impl State {
             Control::Side if self.axis() == Axis::Height => f.size.1,
             Control::Side => f.size.0,
             Control::Fps => f.fps.ceil() as u32,
+            // "AAC, 192 kbps". Convert encodes the sound again in any case.
+            Control::Kbps if self.compress() => {
+                let rate = f.rows.iter().find(|r| r.0 == "Audio").and_then(|r| r.1.split_once(", "));
+                rate.and_then(|r| r.1.strip_suffix(" kbps")?.parse().ok()).unwrap_or(0)
+            }
             _ => 0,
         }
     }

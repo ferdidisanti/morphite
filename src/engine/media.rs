@@ -272,7 +272,7 @@ pub fn copies(job: &Job) -> bool {
     }
     let plan = |p: Probe| {
         let wish = Wish::new(job, &p);
-        wish.plain() && video_plan(job, &p, &[Kind::Video, Kind::Audio], &wish).1.is_empty()
+        wish.plain() && !wish.sound && video_plan(job, &p, &[Kind::Video, Kind::Audio], &wish).1.is_empty()
     };
     job.to.family == Family::Video && probe(job).is_ok_and(plan)
 }
@@ -460,6 +460,9 @@ fn audio_encoder(container: &str, codec: &str, kbps: u32) -> Vec<String> {
     if kbps > 0 {
         // Vorbis has a quality setting in this place.
         let at = v.iter().position(|o| o == "-b" || o == "-q").unwrap_or(1);
+        // MP2 only has these.
+        let mp2 = [48, 64, 96, 112, 128, 160, 192, 224, 256, 320, 384];
+        let kbps = if v[0] == "mp2" { *mp2.iter().min_by_key(|r| kbps.abs_diff(**r)).unwrap_or(&kbps) } else { kbps };
         v.splice(at..at + 2, ["-b".to_string(), format!("{kbps}k")]);
     }
     v
@@ -507,6 +510,8 @@ struct Wish {
     filter: Vec<String>,
     /// 0 is the highest bit rate.
     kbps: u32,
+    /// The user chose that bit rate, so the sound changes even if the picture does not.
+    sound: bool,
     /// The video keeps its format and gets smaller.
     shrinks: bool,
     /// The video format that the user chose for Compress, or 0.
@@ -528,14 +533,18 @@ impl Wish {
         let rate = quality_rate(job, job.quality());
         let sounds = || p.streams.iter().filter(|s| s.kind == Kind::Audio);
         let large = |s: &Stream| is_lossless_audio(&s.codec) || bit_rate(&s.line).is_some_and(|r| r > 200);
+        let chosen = if job.shrinks() { job.options.kbps } else { 0 };
+        // Sound with fewer bits already would only lose quality.
+        let sound = chosen > 0 && sounds().any(|s| is_lossless_audio(&s.codec) || bit_rate(&s.line).is_none_or(|r| r > chosen));
         let kbps = match job.quality() {
+            _ if chosen > 0 => if sound { chosen } else { 0 },
             _ if !job.shrinks() || !sounds().any(large) => 0,
             _ if sounds().any(|s| s.line.contains("5.1") || s.line.contains("7.1")) => 384,
             50.. => 160,
             _ => 96,
         };
         let pick = if job.shrinks() { job.settings.num(crate::settings::Num::VideoCodec) as u32 } else { 0 };
-        Wish { rate, filter, kbps, shrinks: job.shrinks(), pick, inside: job.options.range.is_some_and(|r| r.0 > 0.0) }
+        Wish { rate, filter, kbps, sound, shrinks: job.shrinks(), pick, inside: job.options.range.is_some_and(|r| r.0 > 0.0) }
     }
 
     /// True if the streams can stay as they are.
@@ -543,10 +552,21 @@ impl Wish {
         self.rate == Rate::Quality(100) && self.filter.is_empty() && !self.inside
     }
 
+    /// The kinds of streams that the first try copies.
+    fn copied(&self) -> &'static [Kind] {
+        match (self.plain(), self.kbps) {
+            (true, _) if self.sound => &[Kind::Video],
+            (true, _) => &[Kind::Video, Kind::Audio],
+            (_, 0) => &[Kind::Audio],
+            _ => &[],
+        }
+    }
+
     /// Divides the size limit between picture and sound. `factor` makes room after a file that was too large.
     fn fit(&mut self, job: &Job, seconds: f64, size: (u32, u32), fps: f64, sounds: usize, factor: f64) {
         let total = job.options.limit_bytes() as f64 * 8.0 * 0.96 * factor / seconds.max(0.1);
-        self.kbps = if sounds == 0 { 0 } else { (total * 0.15 / sounds as f64 / 1000.0).clamp(32.0, 192.0) as u32 };
+        let most = if self.sound { self.kbps.max(32) as f64 } else { 192.0 };
+        self.kbps = if sounds == 0 { 0 } else { (total * 0.15 / sounds as f64 / 1000.0).clamp(32.0, most) as u32 };
         // More than this is only wasted on short videos.
         let bits = (total - (self.kbps as usize * sounds) as f64 * 1000.0).clamp(20_000.0, 100_000_000.0);
         self.rate = Rate::Bits(bits as u64);
@@ -571,6 +591,7 @@ impl Wish {
 fn encoded_note(encoded: &[&str], wish: &Wish) -> String {
     match (encoded, wish.rate) {
         ([], _) => "Streams copied, no quality loss".to_string(),
+        (["audio"], _) if wish.sound => format!("Re-encoded audio at {} kbps", wish.kbps),
         (list, Rate::Quality(100)) => format!("Re-encoded {}, high quality", list.join(" and ")),
         // A size limit picks the bit rate, so the user learns which one.
         (list, Rate::Bits(b)) => format!("Re-encoded {}, video at {}", list.join(" and "), bit_rate_text(b)),
@@ -646,8 +667,7 @@ fn video(job: &Job, p: &Probe) -> Res<Option<String>> {
     let mut wish = Wish::new(job, p);
     let limit = job.options.limit_bytes();
     let write = |wish: &Wish| -> Res<String> {
-        let all = [Kind::Video, Kind::Audio];
-        let first = if wish.plain() { &all[..] } else if wish.kbps == 0 { &all[1..] } else { &[] };
+        let first = wish.copied();
         let (mut args, mut encoded, dropped) = video_plan(job, p, first, wish);
         let mut result = run(job, seconds, &args, &job.out());
         // Some streams are valid for the container but still rejected, so encode one more kind each time.
@@ -805,10 +825,9 @@ fn sample_rate(line: &str) -> u32 {
     line.split(", ").find_map(|part| part.strip_suffix(" Hz")?.parse().ok()).unwrap_or(0)
 }
 
-fn audio(job: &Job, p: &Probe) -> Res<Option<String>> {
+/// The encoder of a sound file with its options, or `copy`.
+fn audio_plan(job: &Job, p: &Probe, s: &Stream) -> Res<Vec<String>> {
     let to = job.to.id;
-    let s = p.streams.iter().find(|s| s.kind == Kind::Audio).ok_or("The file has no audio")?;
-    let tracks = p.streams.iter().filter(|s| s.kind == Kind::Audio).count();
     let from = s.codec.as_str();
     let o = job.options;
     let seconds = p.part(job).1;
@@ -850,7 +869,21 @@ fn audio(job: &Job, p: &Probe) -> Res<Option<String>> {
         ("m4a", _) if is_lossless_audio(from) => vec!["alac", "-sample_fmt", "s32p"],
         _ => vec![],
     };
-    let codec = if codec.is_empty() { audio_encoder(to, from, kbps) } else { strings(&codec) };
+    let mut codec = if codec.is_empty() { audio_encoder(to, from, kbps) } else { strings(&codec) };
+    if to == "wma" && !copy && sample_rate(&s.line) > 48000 {
+        codec.extend(strings(&["-ar", "48000"]));
+    }
+    Ok(codec)
+}
+
+fn audio(job: &Job, p: &Probe) -> Res<Option<String>> {
+    let to = job.to.id;
+    let s = p.streams.iter().find(|s| s.kind == Kind::Audio).ok_or("The file has no audio")?;
+    let tracks = p.streams.iter().filter(|s| s.kind == Kind::Audio).count();
+    let (from, o, seconds) = (s.codec.as_str(), job.options, p.part(job).1);
+    let float_pcm = matches!(from, "pcm_f32le" | "pcm_f64le" | "pcm_f32be" | "pcm_f64be");
+    let codec = audio_plan(job, p, s)?;
+    let copy = codec[0] == "copy";
     let mut a = part_input(job, p);
     a.extend(["-map".into(), format!("0:{}", s.index)]);
     push_codec(&mut a, 0, &codec);
@@ -863,7 +896,6 @@ fn audio(job: &Job, p: &Probe) -> Res<Option<String>> {
         // Files over 4 GB need the RF64 header.
         "wav" => a.extend(strings(&["-rf64", "auto"])),
         "mp3" => a.extend(strings(&["-id3v2_version", "3"])),
-        "wma" if !copy && sample_rate(&s.line) > 48000 => a.extend(strings(&["-ar", "48000"])),
         _ => {}
     }
     run(job, seconds, &a, &job.out())?;
@@ -1039,7 +1071,7 @@ mod tests {
 
     #[test]
     fn copies_what_fits_and_encodes_the_rest() {
-        let wish = Wish { rate: Rate::Quality(100), filter: vec![], kbps: 0, shrinks: false, pick: 0, inside: false };
+        let wish = Wish { rate: Rate::Quality(100), filter: vec![], kbps: 0, sound: false, shrinks: false, pick: 0, inside: false };
         let p = parse_probe("Stream #0:0: Video: h264 (High), yuv420p, 2x2, 25 fps\nStream #0:1: Audio: pcm_s16le, 8000 Hz, s16\n");
         let (args, encoded, _) = stream_plan("mp4", &p, &[Kind::Video, Kind::Audio], &wish, false);
         let line = args.join(" ");
@@ -1546,20 +1578,42 @@ pub fn loudness(path: &Path) -> Option<Vec<f32>> {
 #[derive(Clone)]
 pub enum What {
     File(PathBuf),
+    /// A file together with what it becomes, for the comparison.
+    Both(PathBuf, After),
     Merge(Vec<Item>, Settings),
+}
+
+/// Where the result comes from.
+#[derive(Clone)]
+pub enum After {
+    /// The new file exists. It starts at this second of the original.
+    File(PathBuf, f64),
+    /// FFmpeg makes it while it plays. A size limit led to this quality, or to none if even the lowest one is too large.
+    Make(Box<super::Plan>, Option<u32>),
 }
 
 pub struct Pictures {
     pub args: Vec<String>,
+    /// The arguments for another FFmpeg that encodes the result into the input of the first one.
+    pub maker: Option<Vec<String>>,
+    /// Each picture has the original at the top and the result below it.
+    pub both: bool,
     pub size: (u32, u32),
     pub fps: f64,
+}
+
+pub struct Sound {
+    pub args: Vec<String>,
+    pub maker: Option<Vec<String>>,
+    /// The channels are left and right of the original, then left and right of the result.
+    pub both: bool,
 }
 
 /// The arguments for one FFmpeg that writes pictures and one that writes sound.
 #[derive(Default)]
 pub struct Film {
     pub pictures: Option<Pictures>,
-    pub sound: Option<Vec<String>>,
+    pub sound: Option<Sound>,
 }
 
 /// More pictures per second cost time and show little more in a preview.
@@ -1595,18 +1649,126 @@ pub fn film(what: &What, start: f64, end: f64, limit: u32, cancel: &AtomicBool) 
                 let mut args = open();
                 args.extend(["-map".into(), "0:v:0".into(), "-vf".into(), format!("fps={fps}:start_time=0,scale={w}:{h}")]);
                 pictures_out(&mut args, seconds);
-                Pictures { args, size: (w, h), fps }
+                Pictures { args, maker: None, both: false, size: (w, h), fps }
             });
             let sound = p.streams.iter().any(|s| s.kind == Kind::Audio).then(|| {
                 let mut args = open();
                 args.extend(strings(&["-map", "0:a:0", "-af", "aresample=async=1:first_pts=0,apad"]));
                 sound_out(&mut args, seconds);
-                args
+                Sound { args, maker: None, both: false }
             });
             Ok(Film { pictures, sound })
         }
+        What::Both(path, after) => both_film(path, after, start, seconds, limit, cancel),
         What::Merge(items, s) => merged_film(items, s, start, seconds, limit, cancel),
     }
+}
+
+/// The containers between the encoder and the player. NUT comes with the least delay.
+/// Matroska knows the silence that sound encoders put at the start, so before and after stay together.
+const PICTURE_PIPE: &str = "nut";
+const SOUND_PIPE: &str = "matroska";
+
+/// How FFmpeg encodes the result of a plan from `start` on: the arguments for the picture and for the sound.
+/// Nothing for a part that stays the same.
+fn makers(path: &Path, p: &Probe, plan: &super::Plan, reached: Option<u32>, start: f64, seconds: f64, cancel: &AtomicBool) -> Res<[Option<Vec<String>>; 2]> {
+    let from = crate::formats::detect(path).ok_or("Unknown file type")?;
+    let to = plan.to.unwrap_or(from);
+    let (nothing, mut options) = (|_: f32| {}, plan.options);
+    if plan.to.is_none() && from.family == Family::Audio {
+        options.kbps = if options.limit_bytes() > 0 { 0 } else { super::options::sound_rate(options.quality) };
+    }
+    let job = Job { src: path, from, to, stem: String::new(), work: PathBuf::new(), settings: &plan.settings, options: &options, cancel, progress: &nothing };
+    let first = |kind: Kind| p.streams.iter().find(|s| s.kind == kind);
+    let args = |codec: Vec<String>, map: usize, form: &str| {
+        let mut a = vec!["-ss".to_string(), format!("{start:.3}"), "-t".into(), format!("{seconds:.3}")];
+        a.extend(input(path));
+        a.extend(["-map".into(), format!("0:{map}")]);
+        push_codec(&mut a, 0, &codec);
+        a.extend(strings(&["-flush_packets", "1", "-f", form, "-"]));
+        a
+    };
+    if to.family == Family::Audio {
+        let Some(s) = first(Kind::Audio) else { return Ok([None, None]) };
+        let codec = audio_plan(&job, p, s)?;
+        let same = codec[0] == "copy" || codec[0].starts_with("pcm_") || matches!(codec[0].as_str(), "flac" | "alac");
+        return Ok([None, (!same).then(|| args(codec, s.index, SOUND_PIPE))]);
+    }
+    if to.family != Family::Video {
+        return Ok([None, None]);
+    }
+    let mut wish = Wish::new(&job, p);
+    let limit = options.limit_bytes();
+    let size = std::fs::metadata(path).map_or(0, |m| m.len());
+    if limit > 0 && size >= limit {
+        match reached {
+            Some(q) => wish.rate = quality_rate(&job, q),
+            None => {
+                let sounds = p.streams.iter().filter(|s| s.kind == Kind::Audio).count();
+                let fps = p.video().and_then(Stream::fps).unwrap_or(30.0);
+                wish.fit(&job, p.part(&job).1, p.size().unwrap_or((1920, 1080)), fps, sounds, 1.0);
+            }
+        }
+    }
+    let copied = wish.copied();
+    let changes = |s: &&Stream| !(copied.contains(&s.kind) && can_copy(s.kind, &s.codec, to.id));
+    let video = p.video().filter(changes).map(|v| {
+        let mut codec = video_encoder(to.id, &v.line, wish.rate, wish.shrinks && v.codec == "hevc", wish.pick);
+        // These two are far slower than the film. Their fast mode looks almost the same at the same quality.
+        let fast: &[(&str, &str)] = match codec[0].as_str() {
+            "libaom-av1" => &[("-usage", "realtime"), ("-cpu-used", "8")],
+            "libvpx-vp9" => &[("-deadline", "realtime"), ("-cpu-used", "6")],
+            _ => &[],
+        };
+        for (name, value) in fast {
+            match codec.iter().position(|o| o == name) {
+                Some(i) => codec[i + 1] = value.to_string(),
+                None => codec.extend(strings(&[name, value])),
+            }
+        }
+        // The preview shows no more pictures than this.
+        let many = v.fps().is_some_and(|f| f > PREVIEW_FPS) && !(1..=PREVIEW_FPS as u32).contains(&options.fps);
+        let rate = if many { format!("fps={PREVIEW_FPS},") } else { String::new() };
+        codec.extend(["-filter".into(), rate + &wish.filters()]);
+        args(codec, v.index, PICTURE_PIPE)
+    });
+    let sound = first(Kind::Audio).filter(changes).map(|s| (audio_encoder(to.id, &s.codec, wish.kbps), s.index));
+    Ok([video, sound.filter(|s| s.0[0] != "alac").map(|(codec, index)| args(codec, index, SOUND_PIPE))])
+}
+
+/// Plays a file and its result at the same time. A part that stays the same plays once.
+fn both_film(path: &Path, after: &After, start: f64, seconds: f64, limit: u32, cancel: &AtomicBool) -> Res<Film> {
+    let mut film = film(&What::File(path.into()), start, start + seconds, limit, cancel)?;
+    let p = probe_file(path)?;
+    let open = [vec!["-ss".to_string(), format!("{start:.3}")], input(path)].concat();
+    let ([video, sound], made) = match after {
+        After::Make(plan, reached) => (makers(path, &p, plan, *reached, start, seconds, cancel)?, None),
+        After::File(new, first) => {
+            let q = probe_file(new)?;
+            let has = |on: bool| on.then(Vec::new);
+            let sound = q.streams.iter().any(|s| s.kind == Kind::Audio);
+            ([has(q.video().is_some()), has(sound)], Some([vec!["-ss".to_string(), format!("{:.3}", (start - first).max(0.0))], input(new)].concat()))
+        }
+    };
+    let second = |form: &str| made.clone().unwrap_or_else(|| strings(&["-f", form, "-i", "pipe:0"]));
+    let maker = |args: Vec<String>| (!args.is_empty()).then_some(args);
+    if let Some((pictures, args)) = film.pictures.as_mut().zip(video) {
+        let ((w, h), fps) = (pictures.size, pictures.fps);
+        let side = |i: usize| format!("[{i}:v:0]fps={fps}:start_time=0,scale={w}:{h},setsar=1[p{i}];");
+        let mut a = [open.clone(), second(PICTURE_PIPE)].concat();
+        a.extend(["-filter_complex".into(), format!("{}{}[p0][p1]vstack", side(0), side(1))]);
+        pictures_out(&mut a, seconds);
+        (pictures.args, pictures.maker, pictures.both) = (a, maker(args), true);
+    }
+    if let Some((old, args)) = film.sound.as_mut().zip(sound) {
+        let rate = super::player::RATE;
+        let side = |i: usize| format!("[{i}:a:0]aresample={rate}:async=1:first_pts=0,aformat=sample_fmts=s16:channel_layouts=stereo,apad[s{i}];");
+        let mut a = [open, second(SOUND_PIPE)].concat();
+        a.extend(["-filter_complex".into(), format!("{}{}[s0][s1]amerge", side(0), side(1))]);
+        a.extend(["-t".into(), format!("{seconds:.3}"), "-f".into(), "s16le".into(), "-".into()]);
+        *old = Sound { args: a, maker: maker(args), both: true };
+    }
+    Ok(film)
 }
 
 /// A clip that still plays after the start: its number, and the seconds of it that are over.
@@ -1709,7 +1871,7 @@ fn merged_film(items: &[Item], s: &Settings, from: f64, seconds: f64, limit: u32
         let mut args = inputs.clone();
         args.extend(["-filter_complex".into(), graph, "-map".into(), "[o]".into()]);
         pictures_out(&mut args, seconds);
-        film.pictures = Some(Pictures { args, size, fps });
+        film.pictures = Some(Pictures { args, maker: None, both: false, size, fps });
     }
     if any_sound {
         let form = "aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo";
@@ -1730,7 +1892,7 @@ fn merged_film(items: &[Item], s: &Settings, from: f64, seconds: f64, limit: u32
         let mut args = inputs;
         args.extend(["-filter_complex".into(), graph, "-map".into(), "[o]".into()]);
         sound_out(&mut args, seconds);
-        film.sound = Some(args);
+        film.sound = Some(Sound { args, maker: None, both: false });
     }
     Ok(film)
 }

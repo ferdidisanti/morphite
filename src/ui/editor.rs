@@ -1314,6 +1314,12 @@ pub fn short_bar(c: &mut Canvas, s: &State, hits: &mut Hits, moves: bool) {
             panel::play_button(c, s, hits, rect(r.x + 7.0, y + 3.0, 36.0, 28.0));
             (x, wide) = (x + 38.0, wide - 38.0 - panel::VOLUME - 8.0);
             panel::volume(c, s, hits, x + wide + 8.0 + panel::VOLUME, y + 3.0);
+            if s.compares_sound() && !s.same_sound && wide > 320.0 {
+                let items = panel::hear(s);
+                let room = segments_width(c, &items) + 12.0;
+                wide -= room;
+                segmented(c, hits, x + wide + 10.0, y + 2.0, &items);
+            }
         }
         panel::place_slider(c, s, hits, x, y + 2.0, wide);
         if zooms < 0.0 {

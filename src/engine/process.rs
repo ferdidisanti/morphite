@@ -125,6 +125,12 @@ pub fn stream(cmd: &mut Command) -> Res<(Child, Group)> {
     spawn(cmd.stderr(Stdio::null()).creation_flags(CREATE_NO_WINDOW.0))
 }
 
+/// Starts a program that another one reads from. It tells its progress on standard error.
+pub fn feeder(cmd: &mut Command) -> Res<(Child, Group)> {
+    // The user waits for it, and the estimate of the size can wait.
+    spawn(cmd.creation_flags(CREATE_NO_WINDOW.0))
+}
+
 /// Runs a program to the end and calls `tick` four times per second. Returns the exit code and standard error.
 pub fn watch(cancel: &AtomicBool, cmd: &mut Command, mut tick: impl FnMut()) -> Res<(i32, String)> {
     let (mut child, _group) = spawn(cmd.stdout(Stdio::null()))?;

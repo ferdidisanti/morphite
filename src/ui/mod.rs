@@ -11,12 +11,12 @@ mod view;
 
 use crate::engine::draft::{Ask, At, Drafts, Drawn, Look as Drawing};
 use crate::engine::options::{Control, Options};
-use crate::engine::media::What;
+use crate::engine::media::{After, What};
 use crate::engine::parts::{self, Part};
 use crate::engine::player::{self, Player};
 use crate::engine::preview::{self, Guess};
 use crate::engine::{self, Event, setup};
-use crate::formats::{FORMATS, Family, Fmt, can_shrink, detect};
+use crate::formats::{Cat, FORMATS, Family, Fmt, can_shrink, detect};
 use crate::keys::{Action, Combo};
 use crate::settings::{AUTO, Flag, Num, Paint, Settings, Tool, save_recent};
 use gfx::{Backdrop, Color, Gfx, Look, Rect, Theme};
@@ -129,6 +129,8 @@ struct Ui {
     drafts: Drafts,
     /// The player with what it plays, and the number of the last one.
     player: Option<(Player, Played)>,
+    /// The result of this file could not play, so the file plays alone.
+    only_file: Option<PathBuf>,
     play_id: usize,
     /// The preview plays again after the mouse lets its slider go.
     resume: bool,
@@ -152,8 +154,9 @@ struct Ui {
     before: u64,
 }
 
-/// What plays: the files, the options that change it, and then the selected file and the longest side of the picture.
-type Played = (Vec<engine::merge::Item>, Vec<i32>, (usize, u32));
+/// What plays: the files, the options that change it, then the selected file and the longest side of the picture,
+/// and what decides how the result looks.
+type Played = (Vec<engine::merge::Item>, Vec<i32>, (usize, u32), String);
 
 /// Everything that changes the preview of a merge: the files, the options, the place, and the size of the picture.
 type Wish = (Vec<engine::merge::Item>, Vec<i32>, At, u32);
@@ -282,6 +285,7 @@ pub fn run(mode: Mode) -> Result<()> {
             loader: Loader::default(),
             drafts: Drafts::default(),
             player: None,
+            only_file: None,
             play_id: 0,
             resume: false,
             drafted: None,
@@ -552,7 +556,9 @@ impl Ui {
     fn guess_soon(&mut self) {
         self.guess.1.store(true, Ordering::Relaxed);
         self.guess.0 += 1;
+        self.only_file = None;
         let s = &mut self.state;
+        s.same_sound = false;
         // Compress shows the size in the middle too.
         // Merge makes one file, and its size is about the sum.
         let ready = s.can_start() && s.setup.is_none() && !s.merge() && (s.compress() || s.settings.on(Flag::Panel));
@@ -790,17 +796,51 @@ impl Ui {
             // The quality does not show in the preview.
             let nums = nums.zip(MERGE_NUMS).filter(|n| n.1 != Num::MergeQuality).map(|n| n.0);
             let options = nums.chain(MERGE_FLAGS.iter().map(|f| s.settings.on(*f) as i32)).collect();
-            return Some((s.merge_items(), options, (s.selected, limit)));
+            return Some((s.merge_items(), options, (s.selected, limit), String::new()));
         }
         let item = engine::merge::Item { path: s.files.get(s.selected)?.clone(), ..Default::default() };
         let range = s.options.range.map_or(vec![], |(a, b)| vec![(a * 1000.0) as i32, (b * 1000.0) as i32]);
-        Some((vec![item], range, (0, limit)))
+        let after = self.after_film().map_or(String::new(), |a| a.1);
+        Some((vec![item], range, (0, limit), after))
+    }
+
+    /// The result that plays next to the selected file, and a text that changes with it.
+    fn after_film(&self) -> Option<(After, String)> {
+        let s = &self.state;
+        let media = |f: &Fmt| matches!(f.family, Family::Video | Family::Audio);
+        let path = s.files.get(s.selected)?;
+        if self.only_file.as_ref() == Some(path) {
+            return None;
+        }
+        if let Some(made) = s.made.get(s.selected)?.clone() {
+            // An animated GIF of a video plays too.
+            detect(&made).filter(|f| media(f) || f.id == "gif")?;
+            let key = made.to_string_lossy().into_owned();
+            return Some((After::File(made, s.options.range.map_or(0.0, |r| r.0)), key));
+        }
+        let plan = self.plan().filter(|_| s.last.is_none())?;
+        let from = detect(path).filter(media)?;
+        let to = plan.to.unwrap_or(from);
+        if !media(&to) || plan.to == Some(from) || s.how.as_deref() == Some("Copied") {
+            return None;
+        }
+        let mut reached = None;
+        if plan.options.limit_bytes() > 0 {
+            // The estimate finds the quality that fits the limit.
+            if !matches!(s.expected, Expected::About(_)) {
+                return None;
+            }
+            reached = s.guess_reached.as_ref().filter(|g| g.0 == *path).and_then(|g| g.1.parse().ok());
+        }
+        let key = format!("{} {:?} {} {reached:?}", to.id, plan.options, s.settings.num(Num::VideoCodec));
+        Some((After::Make(Box::new(plan), reached), key))
     }
 
     /// Plays from the place of the preview. At the end, it starts again.
     fn play(&mut self) {
         let Some(played) = self.played() else { return };
         self.stop_player();
+        let after = self.after_film();
         let s = &mut self.state;
         let length = s.play_length();
         let (mut first, mut end) = (0.0, length);
@@ -818,11 +858,21 @@ impl Ui {
             place = first;
         }
         let what = if s.merge() { What::Merge(played.0.clone(), s.settings.clone()) } else { What::File(played.0[0].path.clone()) };
-        s.playing = Some(state::Playing { place, picture: None });
+        let what = match (what, after) {
+            (What::File(path), Some((after, _))) => What::Both(path, after),
+            (what, _) => what,
+        };
+        let video = |f: Option<Fmt>| f.is_some_and(|f| f.cat != Cat::Audio);
+        let compares = match &what {
+            What::Both(path, After::File(made, _)) => video(detect(path)) && video(detect(made)),
+            What::Both(path, After::Make(plan, _)) => video(detect(path)) && plan.to.is_none_or(|t| video(Some(t))),
+            _ => false,
+        };
+        s.playing = Some(state::Playing { place, compares, ..Default::default() });
         self.play_id += 1;
         let (window, id) = (self.main.0 as usize, self.play_id);
         let ask = player::Ask { what, start: place, end, limit: played.2.1 };
-        let player = Player::new(ask, s.volume(), move |event| unsafe {
+        let player = Player::new(ask, s.volume(), s.hear_after, move |event| unsafe {
             let raw = Box::into_raw(Box::new(event));
             if PostMessageW(Some(HWND(window as _)), WM_PLAY, WPARAM(id), LPARAM(raw as isize)).is_err() {
                 drop(Box::from_raw(raw));
@@ -846,6 +896,10 @@ impl Ui {
                 let path = if s.merge() { PathBuf::new() } else { played.0[0].path.clone() };
                 s.before = Some((path, -1.0, Some(Shot::new(picture))));
             }
+            if let Some(picture) = playing.after {
+                let path = s.made.get(s.selected).cloned().flatten().unwrap_or_default();
+                s.after = Some((path, -1.0, Some(Shot::new(picture))));
+            }
         }
         true
     }
@@ -857,7 +911,11 @@ impl Ui {
         if now.as_ref() == Some(played) {
             return;
         }
-        let again = now.is_some_and(|n| n.0 == played.0 && n.1 == played.1);
+        let again = now.as_ref().is_some_and(|n| n.0 == played.0 && n.1 == played.1);
+        // While the mouse holds a slider, the old result plays on.
+        if again && self.drag.is_some() && now.is_some_and(|n| n.2 == played.2) {
+            return;
+        }
         self.stop_player();
         if again {
             self.play();
@@ -870,10 +928,16 @@ impl Ui {
             player::Event::Tick => {
                 let picture = player.picture();
                 let place = player.place();
+                let (started, two_sounds) = (player.started(), player.two_sounds());
                 let length = self.state.play_length();
                 if let Some(p) = &mut self.state.playing {
                     p.place = place.min(length);
-                    p.picture = picture.or(p.picture.take());
+                    if let Some((before, after)) = picture {
+                        (p.picture, p.after) = (Some(before), after);
+                    }
+                    p.waits = player.waits();
+                    let same = p.place > 0.0 && matches!(self.player.as_ref(), Some((_, played)) if !played.3.is_empty()) && !two_sounds;
+                    self.state.same_sound = same && started;
                 }
                 redraw(self.main);
             }
@@ -887,7 +951,13 @@ impl Ui {
                 s.chosen_place = s.chosen_place.map(|p| p.min((end - 0.1).max(0.0)));
             }
             player::Event::Failed(e) => {
+                let compared = self.player.as_ref().is_some_and(|p| !p.1.3.is_empty());
                 self.stop_player();
+                if compared {
+                    // The result cannot play, but the file may.
+                    self.only_file = self.state.files.get(self.state.selected).cloned();
+                    return self.play();
+                }
                 self.state.status = Status::Failed(e);
             }
         }
@@ -1502,7 +1572,7 @@ impl Ui {
             Knob::Place => panel::precise(s.place()),
             Knob::Zoom => s.shown_zoom().round().to_string(),
             Knob::Dial(d) => ((s.dial(d) * 10.0).round() / 10.0).to_string(),
-            Knob::Split | Knob::Pan | Knob::Ink | Knob::Shape | Knob::Pages | Knob::Options | Knob::Edge(_) => return,
+            Knob::Split | Knob::Pan | Knob::Ink | Knob::Pages | Knob::Options | Knob::Edge(_) => return,
         };
         s.edit = Some(Edit { knob, end, text, fresh: true });
         s.caret = true;
@@ -1583,7 +1653,7 @@ impl Ui {
             Knob::Place => s.chosen_place = Some(value.clamp(first, (last - 0.1).max(0.0))),
             Knob::Zoom => s.zoom_look(s.lens.zoom * value as f32 / s.shown_zoom().max(0.1), None),
             Knob::Dial(d) => s.set_dial(d, value as f32),
-            Knob::Split | Knob::Pan | Knob::Ink | Knob::Shape | Knob::Pages | Knob::Options | Knob::Edge(_) | Knob::Name | Knob::Part => {}
+            Knob::Split | Knob::Pan | Knob::Ink | Knob::Pages | Knob::Options | Knob::Edge(_) | Knob::Name | Knob::Part => {}
         }
         if plays {
             self.play();
@@ -1664,10 +1734,6 @@ impl Ui {
             }
             _ => {}
         }
-        if knob == Knob::Shape {
-            s.held = Some((knob, 0.0));
-            return s.settings.set_num(Num::MergeShape, merge::shape_at(x - r.x - r.w / 2.0, y - r.y - r.h / 2.0));
-        }
         // The area is 8 wider than the track on both sides.
         let part = ((x - r.x - 8.0) / (r.w - 16.0)).clamp(0.0, 1.0);
         s.held = Some((knob, part));
@@ -1709,7 +1775,7 @@ impl Ui {
             Knob::Place => s.chosen_place = Some(if pages { place - 1.0 } else { place.min((last - 0.1).max(0.0)) }),
             Knob::Zoom => s.zoom_look(MAX_LENS.powf(part), None),
             Knob::Dial(d) => s.slide_dial(d, part),
-            Knob::Split | Knob::Pan | Knob::Ink | Knob::Shape | Knob::Pages | Knob::Options | Knob::Edge(_) | Knob::Name | Knob::Part => {}
+            Knob::Split | Knob::Pan | Knob::Ink | Knob::Pages | Knob::Options | Knob::Edge(_) | Knob::Name | Knob::Part => {}
         }
     }
 
@@ -1732,10 +1798,6 @@ impl Ui {
             Knob::Num(num) => {
                 self.save_settings();
                 self.number_changed(num);
-            }
-            Knob::Shape => {
-                self.save_settings();
-                self.number_changed(Num::MergeShape);
             }
             Knob::Place if std::mem::take(&mut self.resume) => self.play(),
             Knob::Ink => self.state.drop_ink(),
@@ -1917,6 +1979,11 @@ impl Ui {
             Hit::Do(what) => self.edit_ink(what),
             Hit::Thumb(page) => self.state.chosen_place = Some(page as f64),
             Hit::ShowResult(on) => self.state.show_result = on,
+            Hit::Group(group) => {
+                let set = &mut self.state.settings;
+                set.set_num(Num::Folded, set.num(Num::Folded) ^ 1 << group as i32);
+                self.save_settings();
+            }
             Hit::Fold(tool) => {
                 let flag = state::fold_flag(tool);
                 let on = self.state.settings.on(flag);
@@ -1950,6 +2017,12 @@ impl Ui {
                 }
                 self.save_settings();
                 self.set_volume();
+            }
+            Hit::Hear(after) => {
+                self.state.hear_after = after;
+                if let Some((player, _)) = &self.player {
+                    player.set_after(after);
+                }
             }
             Hit::Step(step) => self.step_file(step),
             Hit::Recent(i) => {
@@ -2392,7 +2465,7 @@ impl Ui {
             let (known, longest) = match edit.knob {
                 // Windows does not allow these in a name.
                 Knob::Name => (!c.is_control() && !r#"<>:"/\|?*"#.contains(c), 120),
-                Knob::Part => (c.is_ascii_digit() || ".,:;- ".contains(c), 60),
+                Knob::Part => (c.is_ascii_digit() || ",;- ".contains(c), 60),
                 _ => (c.is_ascii_digit() || ".,:".contains(c) || size, 9),
             };
             // Ctrl+Backspace deletes everything.
