@@ -48,6 +48,10 @@ pub enum Flag {
     MergeMute,
     /// Merge: cuts the silence at both ends of a sound.
     MergeTrim,
+    /// Shows the small pages next to the large preview of a merged PDF.
+    EditorPages,
+    /// Shows the options of the drawings at the right side, not in the bar.
+    EditorOptions,
 }
 
 /// What the main window does with the files.
@@ -60,7 +64,7 @@ pub enum Tool {
     Merge,
 }
 
-const FLAGS: [(&str, bool); 24] = [
+const FLAGS: [(&str, bool); 26] = [
     ("quiet", false),
     ("strip_metadata", false),
     ("lossless_only", false),
@@ -85,6 +89,8 @@ const FLAGS: [(&str, bool); 24] = [
     ("merge_level", false),
     ("merge_mute", false),
     ("merge_trim", false),
+    ("editor_pages", true),
+    ("editor_options", false),
 ];
 
 /// Settings that hold a number. Choices store the index of the option. The order matches `NUMS`.
@@ -158,6 +164,8 @@ pub enum Num {
     MergeFade,
     /// Merge: the bit rate of sounds that are encoded again: the highest, then 256, 192, 128 and 96.
     MergeSound,
+    /// The width of the small pages next to the large preview.
+    PagesWidth,
 }
 
 pub struct Range {
@@ -202,7 +210,7 @@ const fn stepped(step: i32, range: Range) -> Range {
     Range { step, ..range }
 }
 
-const NUMS: [Range; 40] = [
+const NUMS: [Range; 41] = [
     range("background", 0, 2, 0, ""),
     range("image_fit", 0, 2, 0, ""),
     range("image_blur", 0, 60, 0, " px"),
@@ -243,6 +251,7 @@ const NUMS: [Range; 40] = [
     range("merge_sound_cross", 1, 100, 20, SECONDS),
     range("merge_fade", 0, 100, 0, SECONDS),
     range("merge_sound", 0, 4, 0, ""),
+    range("pages_width", 110, 320, 176, " px"),
 ];
 
 #[derive(Clone, Copy, PartialEq, Debug)]

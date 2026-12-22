@@ -91,18 +91,21 @@ The details sidebar has the options. The first one belongs to the selected file:
 | Video | Size, shape (16:9, 9:16, 1:1, 4:5), bars, blur or crop for videos of another shape, frame rate, a cut, a crossfade or a fade through black between videos, fade in and out, quality, chapters, the same loudness for all, and no sound |
 | Audio | Crossfade or silence between files, fade in and out, bit rate, chapters, the same loudness for all, and a cut of the silence at both ends |
 
-The large preview of a PDF shows small copies of all pages at the left. A click on one goes to that page. Ctrl and the mouse wheel zoom. The bar at the bottom has these tools:
+The large preview of a PDF shows small copies of all pages at the left. A click on one goes to that page. Drag the edge of this panel to change its width. Ctrl and the mouse wheel zoom, and the last button of the bar changes between the whole page and its full width. A click next to the page or Esc closes the preview. The bar at the bottom has these tools:
 
 | Tool | Key | What it does |
 | --- | --- | --- |
-| Move | V | Moves the document, or a text that you wrote |
-| Pen | P | Draws a line |
-| Highlighter | H | Draws a wide line that you can see through |
-| Text | T | Writes where you click. Enter starts a new line, and Esc ends the text. Click a text to change it. |
-| Box | B | Draws a frame |
-| Eraser | E | Removes each drawing or text that it touches |
+| Move | V | Moves the document. Click a drawing to move it, change its size or change its look. |
+| Pen | P | Draws a line, by hand or straight |
+| Highlighter | H | Draws a wide line that you can see through, by hand or straight |
+| Line, Arrow, Rectangle, Ellipse | L, A, R, O | Draws the shape |
+| Step | N | Places a numbered circle. Each click adds the next number. |
+| Text | T | Writes where you click. Enter starts a new line, and Esc ends the text. |
+| Eraser | E | Removes the whole drawing, or only the part under the mouse |
 
-The round spot in the bar opens seven colors and three sizes. Ctrl+Z takes back a step, and Ctrl+Y repeats it. A drawing belongs to the page of its file, so it moves along when you turn the file, change the margin or put more pages on a sheet. The merge writes the drawings and texts into the new PDF as shapes. They stay sharp at every zoom, but a search does not find the texts. Your own files do not change. Morphite forgets the drawings of a file when you remove it from the list.
+Two buttons in the bar open the color and the style. Lines have a thickness, an opacity and ends from square to round. Texts have a font, a size, bold, italic, underline, strikethrough and an alignment. The button at the top right shows the same options in a side panel. The pages and the options can both be hidden. Delete removes the selected drawing. The arrow buttons in the bar, or Ctrl+Z and Ctrl+Y, undo and redo.
+
+A drawing belongs to the page of its file, so it moves along when you turn the file, change the margin or put more pages on a sheet. The merge writes the drawings and texts into the new PDF as shapes. They stay sharp at every zoom, but a search does not find the texts. Your own files do not change. Morphite forgets the drawings of a file when you remove it from the list.
 
 Links and bookmarks inside the PDFs keep working. The slider for pages on a sheet ends at the number of pages you have, up to 16. An odd number becomes the next even one, so 5 pages get a sheet for 6. With more than one page on a sheet the links on the pages go away. Pages that you leave out are not in the new file. Morphite keeps the options for the next merge, and Reset sets them back.
 

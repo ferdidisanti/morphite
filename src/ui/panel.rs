@@ -1,6 +1,6 @@
 //! The details panel on the right: preview, options, expected result and file details. Also the large preview.
 
-use super::editor;
+use super::editor::{self, Do};
 use super::gfx::{Align::*, Canvas, Color, Font::*, Rect, rect};
 use super::gallery::has_picture;
 use super::loader::{FULL, LARGE, LEAF, Want};
@@ -79,14 +79,20 @@ fn lengths(s: &State) -> (f64, u32) {
 }
 
 /// Draws the merged PDF as one long document, as a reader shows it. The large one has a zoom.
-fn document(c: &mut Canvas, s: &mut State, hits: &mut Hits, view: Rect, large: bool) {
+pub fn document(c: &mut Canvas, s: &mut State, hits: &mut Hits, view: Rect, large: bool) {
     if !large {
         c.fill(view, small_radius(c), c.t.ink(0.045));
     }
     let Some(d) = s.draft.as_ref().filter(|d| !d.sizes.is_empty()) else { return };
-    let inner = if large { view } else { rect(view.x + 10.0, view.y, view.w - 24.0, view.h) };
+    let inner = if large { view.inset(20.0, 0.0) } else { rect(view.x + 10.0, view.y, view.w - 24.0, view.h) };
     // At 100% every page fits into the large preview, and the next one shows its edge.
-    let (highest, zoom) = if large { (view.h * 0.94, s.lens.zoom) } else { (f32::MAX, 1.0) };
+    // The bar covers the lower edge of the large one.
+    let pad = if large { editor::BAR - PAGE_GAP } else { 0.0 };
+    let (highest, zoom) = match large {
+        true if s.editor.fit_wide => (f32::MAX, s.lens.zoom),
+        true => ((view.h - pad - PAGE_GAP) * 0.97, s.lens.zoom),
+        false => (f32::MAX, 1.0),
+    };
     let widest = d.sizes.iter().fold(1.0f32, |a, p| a.max(p.0));
     // Wider pages look wider, but a small page next to a large photo stays readable.
     let mut y = PAGE_GAP;
@@ -97,7 +103,7 @@ fn document(c: &mut Canvas, s: &mut State, hits: &mut Hits, view: Rect, large: b
         places.push((y, wide, high));
         y += high + PAGE_GAP;
     }
-    let room = (y - view.h).max(0.0);
+    let room = (y + pad - view.h).max(0.0);
     let wide = places.iter().fold(1.0f32, |a, p| a.max(p.1));
     // Pages that are wider than the view move to the side, up to their edge.
     let edge = (view.w / wide / 2.0).min(0.5);
@@ -169,10 +175,10 @@ fn document(c: &mut Canvas, s: &mut State, hits: &mut Hits, view: Rect, large: b
         c.text(&text, pill, Medium, 10.5, Center, WHITE.alpha(0.94));
     }
     c.unclip();
-    scroll_bar(c, view.inset(0.0, 4.0), y, at);
+    scroll_bar(c, view.inset(0.0, 4.0), y + pad, at);
     s.leaf_wants[0] = wants;
     let pages = places.iter().map(|p| (p.0, p.2)).collect();
-    s.scroll = Scroll { area: view, at, room, pages, wide, page: current };
+    s.scroll = Scroll { area: view, at, room, pages, wide, pad, page: current };
 }
 
 /// Draws the loudness of the merged sound. The part of the selected file has the accent color.
@@ -865,23 +871,22 @@ pub fn large_preview(c: &mut Canvas, s: &mut State, hits: &mut Hits) {
     let all = rect(0.0, 0.0, c.w, c.h);
     hits.add(rect(0.0, TITLE_HEIGHT, c.w, c.h - TITLE_HEIGHT), Hit::Large(false));
     c.fill(all, 0.0, c.t.base.mix(BLACK, if c.t.dark() { 0.5 } else { 0.08 }).alpha(1.0));
-    c.text(&preview_name(s), rect(20.0, 8.0, c.w - 240.0, 28.0), Medium, 14.0, Left, c.t.ink(TEXT));
     if s.merge() && s.in_pages() {
         // Also after an error, so that the next change tries again.
         s.leaf_wants[0] = vec![0];
     }
     let height = c.h - TITLE_HEIGHT - editor::BAR;
+    let mut left = 20.0;
     if s.merge() && s.in_pages() && s.draft.as_ref().is_some_and(|d| d.problem.is_none() && d.pages > 0) {
-        // A press next to a page must not close the drawings.
-        hits.add(rect(0.0, TITLE_HEIGHT, c.w, c.h - TITLE_HEIGHT), Hit::Modal);
-        let many = s.draft.as_ref().is_some_and(|d| d.pages > 1);
-        let left = if many && c.w >= 560.0 { editor::SIDE } else { 0.0 };
-        document(c, s, hits, rect(left + 20.0, TITLE_HEIGHT, c.w - left - 32.0, height), true);
-        if left > 0.0 {
-            editor::thumbnails(c, s, hits, rect(0.0, TITLE_HEIGHT, left, height));
+        if s.draft.as_ref().is_some_and(|d| d.pages > 1) {
+            let on = s.settings.on(Flag::EditorPages);
+            layout_button(c, hits, rect(8.0, 8.0, 36.0, 28.0), false, on, Hit::Do(Do::Pages));
+            left = 52.0;
         }
-        return editor::bar(c, s, hits);
+        c.text(&preview_name(s), rect(left, 8.0, c.w - left - 260.0, 28.0), Medium, 14.0, Left, c.t.ink(TEXT));
+        return editor::editor(c, s, hits);
     }
+    c.text(&preview_name(s), rect(left, 8.0, c.w - 240.0, 28.0), Medium, 14.0, Left, c.t.ink(TEXT));
     let edge = if s.files.len() > 1 { 48.0 } else { 24.0 };
     let (seconds, pages) = lengths(s);
     shot(c, s, hits, rect(edge, TITLE_HEIGHT + 4.0, c.w - edge * 2.0, height - 4.0), true);

@@ -674,6 +674,7 @@ dependencies = [
  "resvg",
  "serde_json",
  "windows",
+ "windows-core",
  "windows-numerics",
  "winresource",
 ]
