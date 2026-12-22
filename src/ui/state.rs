@@ -129,6 +129,8 @@ pub enum Knob {
     Dial(Dial),
     /// The edge of the small pages.
     Pages,
+    /// The edge of the options next to the large preview.
+    Options,
     /// The name of the merged file. This one and the next are text, not sliders.
     Name,
     /// The pages or the time that Merge takes from the selected file.

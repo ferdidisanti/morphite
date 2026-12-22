@@ -142,6 +142,8 @@ pub enum Dial {
 pub enum Do {
     Tool(InkTool),
     Color(u32),
+    /// Opens the color dialog of Windows.
+    Mix,
     Straight(bool),
     Fill(bool),
     Bold,
@@ -190,6 +192,17 @@ pub enum Press {
     Done,
     /// The drawing follows the mouse.
     Held,
+}
+
+/// The direction of a cursor with two arrows.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Way {
+    Level,
+    Upright,
+    /// From the upper left to the lower right.
+    Down,
+    /// From the lower left to the upper right.
+    Up,
 }
 
 type Inks = Vec<(PathBuf, Ink)>;
@@ -412,15 +425,53 @@ impl State {
         Some((page, put, grip, p))
     }
 
+    /// The chosen drawing, if this place is inside its frame. The inside of an empty box counts too.
+    fn picked_at(&self, page: usize, put: usize, at: Point) -> Option<usize> {
+        let i = self.editor.picked?;
+        let (file, ink) = self.editor.inks.get(i)?;
+        let b = ink.bounds();
+        let here = self.source_of(page, put).is_some_and(|s| s.0 == *file && s.1 == ink.page);
+        (here && at.0 >= b[0] && at.0 <= b[2] && at.1 >= b[1] && at.1 <= b[3]).then_some(i)
+    }
+
     /// What the mouse can take with the select tool: a grip or a drawing.
     pub fn over_ink(&self) -> bool {
         let (x, y) = self.editor.mouse;
         let found = || {
             let (page, put) = self.put_at(x, y)?;
             let (at, k) = self.on_page(page, put, (x, y))?;
-            self.ink_at(page, put, at, 5.0 / k)
+            self.picked_at(page, put, at).or(self.ink_at(page, put, at, 5.0 / k))
         };
         self.grip_at((x, y)).is_some() || found().is_some()
+    }
+
+    /// The way in which the grip under the mouse, or the one that it pulls, changes the drawing.
+    pub fn pull_way(&self) -> Option<Way> {
+        let i = self.editor.picked?;
+        let (page, put, grip) = match self.editor.held {
+            Some(Held { page, put, work: Work::Pull(grip, _) }) => (page, put, grip),
+            Some(_) => return None,
+            None => self.grip_at(self.editor.mouse).map(|g| (g.0, g.1, g.2))?,
+        };
+        let ink = &self.editor.inks.get(i)?.1;
+        let m = self.way(page, put, self.page_area(page)?)?;
+        let at = ink.grips().into_iter().find(|g| g.0 == grip)?.1;
+        let b = ink.bounds();
+        // From the part that stays to the grip, as the user sees it on the screen.
+        let from = match grip {
+            Grip::End(end) => ink.points[1 - end.min(1)],
+            Grip::Wide => ink.in_text((0.0, ink.letters.size.1 / 2.0)),
+            Grip::Corner(_) => ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0),
+        };
+        let (from, to) = (ink::moved(m, from), ink::moved(m, at));
+        let (x, y) = (to.0 - from.0, to.1 - from.1);
+        let slope = if x * y >= 0.0 { Way::Down } else { Way::Up };
+        Some(match grip {
+            Grip::Corner(_) => slope,
+            _ if y.abs() < x.abs() * 0.414 => Way::Level,
+            _ if x.abs() < y.abs() * 0.414 => Way::Upright,
+            _ => slope,
+        })
     }
 
     pub fn pick_tool(&mut self, tool: InkTool) {
@@ -519,6 +570,19 @@ impl State {
         }
     }
 
+    /// The color of the chosen drawing or of the tool.
+    pub fn ink_color(&self) -> Option<u32> {
+        self.editor.style().map(|s| s.color)
+    }
+
+    /// Uses a color that the user mixed, and keeps it.
+    pub fn mix_ink(&mut self, color: u32) {
+        if !COLORS.contains(&color) {
+            self.settings.add_mixed(color);
+        }
+        self.act_ink(Do::Color(color));
+    }
+
     pub fn set_font(&mut self, font: String) {
         self.restyle(|s| s.look.font = font);
     }
@@ -547,7 +611,7 @@ impl State {
                 self.lens.zoom = 1.0;
                 self.lens.center.0 = 0.5;
             }
-            Do::Font | Do::Pages | Do::Options => {}
+            Do::Font | Do::Mix | Do::Pages | Do::Options => {}
         }
     }
 
@@ -608,14 +672,7 @@ impl State {
         let hit = self.ink_at(page, put, at, 5.0 / k);
         let work = match tool {
             InkTool::Select => {
-                // The inside of the chosen box counts too.
-                let inside = |i: &usize| {
-                    let (file, ink) = &self.editor.inks[*i];
-                    let b = ink.bounds();
-                    let here = self.source_of(page, put).is_some_and(|s| s.0 == *file && s.1 == ink.page);
-                    here && at.0 >= b[0] && at.0 <= b[2] && at.1 >= b[1] && at.1 <= b[3]
-                };
-                let Some(i) = self.editor.picked.filter(inside).or(hit) else {
+                let Some(i) = self.picked_at(page, put, at).or(hit) else {
                     self.editor.picked = None;
                     return Press::Pan;
                 };
@@ -1103,7 +1160,7 @@ pub fn editor(c: &mut Canvas, s: &mut State, hits: &mut Hits) {
     let high = c.h - TITLE_HEIGHT;
     // In a small window the small pages go first, then the options.
     let options = s.settings.on(Flag::EditorOptions) && c.w >= 640.0;
-    let right = if options { wish(s, Num::PanelWidth).min(c.w - 400.0) } else { 0.0 };
+    let right = if options { wish(s, Num::OptionsWidth).min(c.w - 400.0) } else { 0.0 };
     let many = s.draft.as_ref().is_some_and(|d| d.pages > 1);
     let shown = s.settings.on(Flag::EditorPages) && many && c.w - right >= 560.0;
     let left = if shown { wish(s, Num::PagesWidth).min(c.w - right - 420.0) } else { 0.0 };
@@ -1119,7 +1176,7 @@ pub fn editor(c: &mut Canvas, s: &mut State, hits: &mut Hits) {
         let area = rect(c.w - right, 0.0, right, c.h);
         side_plate(c, hits, area);
         options_panel(c, s, hits, area);
-        edge(c, s, hits, area.x, Knob::Edge(true));
+        edge(c, s, hits, area.x, Knob::Options);
     }
     bar(c, s, hits, left, c.w - right);
 }
@@ -1297,6 +1354,14 @@ fn spot_ring(c: &Canvas, hits: &mut Hits, (x, y): Point, on: bool, hit: Hit) -> 
     hover
 }
 
+/// The plus that opens the color dialog of Windows. It shows the active color if no other spot has it.
+fn mix_spot(c: &mut Canvas, hits: &mut Hits, (x, y): Point, now: Option<u32>, hit: Hit) {
+    let hover = spot_ring(c, hits, (x, y), now.is_some(), hit);
+    c.circle(x, y, 10.5, now.map_or(c.t.ink(if hover { 0.2 } else { 0.1 }), Color::rgb));
+    let ink = now.map_or(c.t.ink(if hover { TEXT } else { DIM }), |n| Color::rgb(n).contrast());
+    c.icon(glyph::ADD, rect(x - 9.0, y - 9.0, 18.0, 18.0), 9.0, ink);
+}
+
 /// A part of the options.
 #[derive(Clone, PartialEq, Debug)]
 enum Row {
@@ -1321,7 +1386,7 @@ impl Row {
         match self {
             // Each one ends with the same space.
             Row::Shapes => 36.0 + SPACE,
-            Row::Colors => 24.0 + 4.0 * SPOT + SPACE - 4.0,
+            Row::Colors => 24.0 + 5.0 * SPOT + SPACE - 4.0,
             Row::Backdrop => 24.0 + 2.0 * SPOT + SPACE - 4.0,
             Row::Slider(..) | Row::Number(..) => 43.0 + SPACE,
             Row::Pair(..) | Row::Font => 54.0 + SPACE,
@@ -1402,6 +1467,15 @@ fn draw_rows(c: &mut Canvas, s: &mut State, hits: &mut Hits, rows: &[Row], area:
                     spot_ring(c, hits, at, color == now, Hit::Do(Do::Color(color)));
                     dot(c, at.0, at.1, 9.5, color);
                 }
+                // The last row has the colors of the user.
+                let own = s.settings.mixed.clone();
+                let other = !COLORS.contains(&now) && !own.contains(&now);
+                mix_spot(c, hits, spot(x, y, w, COLORS.len()), other.then_some(now), Hit::Do(Do::Mix));
+                for (i, color) in own.into_iter().enumerate() {
+                    let at = spot(x, y, w, COLORS.len() + 1 + i);
+                    spot_ring(c, hits, at, color == now, Hit::Do(Do::Color(color)));
+                    dot(c, at.0, at.1, 9.5, color);
+                }
             }
             Row::Backdrop => {
                 label(c, "Color", y);
@@ -1416,13 +1490,8 @@ fn draw_rows(c: &mut Canvas, s: &mut State, hits: &mut Hits, rows: &[Row], area:
                         dot(c, at.0, at.1, 9.5, color);
                     }
                 }
-                // The last one opens the color dialog of Windows.
-                let at = spot(x, y, w, PREVIEWS.len());
                 let own = !PREVIEWS.contains(&now);
-                let hover = spot_ring(c, hits, at, own, Hit::PickPaint(Paint::Preview));
-                c.circle(at.0, at.1, 10.5, if own { Color::rgb(now) } else { c.t.ink(if hover { 0.2 } else { 0.1 }) });
-                let ink = if own { Color::rgb(now).contrast() } else { c.t.ink(DIM) };
-                c.icon(glyph::ADD, rect(at.0 - 9.0, at.1 - 9.0, 18.0, 18.0), 9.0, ink);
+                mix_spot(c, hits, spot(x, y, w, PREVIEWS.len()), own.then_some(now), Hit::PickPaint(Paint::Preview));
             }
             Row::Number(name, num) => {
                 label(c, name, y);
@@ -1517,6 +1586,7 @@ pub fn tip(s: &State, what: Do) -> Option<String> {
         // The options hold the other shapes.
         Do::Tool(tool) if tool == s.editor.tool && !s.settings.on(Flag::EditorOptions) => "Show the options",
         Do::Tool(tool) => return Some(format!("{}  ({})", tool.name(), tool.key())),
+        Do::Mix => "Choose another color",
         Do::Bold => "Bold  (Ctrl+B)",
         Do::Italic => "Italic  (Ctrl+I)",
         Do::Under => "Underline  (Ctrl+U)",
@@ -1654,7 +1724,17 @@ mod tests {
         }
         s.end_dial();
         assert!(s.editor.past.len() == steps + 3 && s.editor.inks[0].1.round == 0.8);
-        // A corner changes the size.
+        // A corner changes the size, and the cursor says so before and while it moves.
+        s.editor.mouse = (130.0, 110.0);
+        assert_eq!(s.pull_way(), Some(Way::Down));
+        s.editor.mouse = (130.0, 70.0);
+        assert_eq!(s.pull_way(), Some(Way::Up));
+        s.editor.mouse = (100.0, 90.0);
+        assert!(s.pull_way().is_none() && s.over_ink());
+        s.press_ink(130.0, 110.0, false);
+        s.editor.mouse = (300.0, 300.0);
+        assert_eq!(s.pull_way(), Some(Way::Down));
+        s.drop_ink();
         stroke(&mut s, (130.0, 110.0), (150.0, 150.0));
         assert_eq!(s.editor.inks[0].1.bounds(), [30.0, 30.0, 70.0, 70.0]);
         // The first press next to the pages lets it go.
@@ -1663,6 +1743,17 @@ mod tests {
         stroke(&mut s, (100.0, 100.0), (100.0, 100.0));
         s.remove_ink();
         assert!(s.editor.inks.is_empty());
+    }
+
+    #[test]
+    fn mixed_colors_stay() {
+        let mut s = open();
+        s.pick_tool(InkTool::Draw(Kind::Marker));
+        for color in [0x111111, 0x222222, 0x333333, 0x444444, 0x555555, 0x444444, COLORS[0]] {
+            s.mix_ink(color);
+            assert_eq!(s.ink_color(), Some(color));
+        }
+        assert_eq!(s.settings.mixed, [0x555555, 0x444444, 0x333333, 0x222222]);
     }
 
     #[test]
