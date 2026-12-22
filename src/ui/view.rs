@@ -36,6 +36,7 @@ pub mod glyph {
     pub const DOWNLOAD: char = '\u{E896}';
     pub const WARNING: char = '\u{E7BA}';
     pub const EXPAND: char = '\u{E740}';
+    pub const TURN: char = '\u{E7AD}';
     pub const LEFT: char = '\u{E76B}';
     pub const RIGHT: char = '\u{E76C}';
     pub const LESS: char = '\u{E738}';
@@ -304,8 +305,7 @@ pub fn tip_text(s: &State, hit: Hit) -> Option<String> {
         Hit::AddFolder => ("Add a folder for new files", None),
         Hit::Forget(_) | Hit::RemoveFile(_) => ("Take off the list", None),
         Hit::Start if s.can_start() => (tool_verb(s.tool), Some(Action::Convert)),
-        Hit::MoveFile(_, false) => ("Move earlier", Some(Action::MoveEarlier)),
-        Hit::MoveFile(_, true) => ("Move later", Some(Action::MoveLater)),
+        Hit::Turn(_) => ("Turn right", None),
         Hit::Stop => ("Cancel", Some(Action::Cancel)),
         _ => return None,
     };

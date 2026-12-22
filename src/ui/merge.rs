@@ -13,6 +13,8 @@ enum Row {
     Pick(&'static str, Num, &'static [&'static str]),
     Slide(&'static str, Num),
     Switch(&'static str, Flag),
+    /// The orientation of the pages, as cards with a drawing.
+    Cards(&'static str, Num, &'static [&'static str]),
 }
 
 /// The options that change something for this kind of merge.
@@ -22,10 +24,8 @@ fn rows(s: &State, kind: Kind) -> Vec<Row> {
     let mut list = vec![];
     match kind {
         Kind::Pages => {
+            list.push(Cards("Page orientation", Num::MergeTurn, &["Auto", "Portrait", "Landscape"]));
             list.push(Pick("Page size", Num::MergePaper, &["As they are", "Same width", "A4", "Letter", "A3", "A5", "Legal"]));
-            if num(Num::MergePaper) >= 2 {
-                list.push(Pick("Orientation", Num::MergeTurn, &["Auto", "Portrait", "Landscape"]));
-            }
             list.push(Slide("Margin", Num::MergeMargin));
             list.push(Pick("Pages on a sheet", Num::MergeSheet, &["1", "2", "4"]));
             list.push(Pick("Page numbers", Num::MergeNumbers, &["Off", "Left", "Middle", "Right"]));
@@ -81,7 +81,7 @@ fn rows(s: &State, kind: Kind) -> Vec<Row> {
 fn changed(s: &State, kind: Kind) -> bool {
     let first = Settings::default();
     rows(s, kind).iter().any(|row| match row {
-        Row::Pick(_, num, _) | Row::Slide(_, num) => s.settings.num(*num) != first.num(*num),
+        Row::Pick(_, num, _) | Row::Cards(_, num, _) | Row::Slide(_, num) => s.settings.num(*num) != first.num(*num),
         Row::Switch(_, flag) => s.settings.on(*flag) != first.on(*flag),
     })
 }
@@ -94,7 +94,7 @@ pub fn reset(s: &mut State) {
     while changed(s, kind) {
         for row in rows(s, kind) {
             match row {
-                Row::Pick(_, num, _) | Row::Slide(_, num) => s.settings.set_num(num, first.num(num)),
+                Row::Pick(_, num, _) | Row::Cards(_, num, _) | Row::Slide(_, num) => s.settings.set_num(num, first.num(num)),
                 Row::Switch(_, flag) => s.settings.set_flag(flag, first.on(flag)),
             }
         }
@@ -116,6 +116,38 @@ fn wrapped(c: &mut Canvas, hits: &mut Hits, x: f32, y: f32, w: f32, items: &[(&s
     at - y - 4.0
 }
 
+/// Cards next to each other, each with an outline of its page. Returns the height.
+fn cards(c: &mut Canvas, hits: &mut Hits, x: f32, y: f32, w: f32, num: Num, now: i32, choices: &[&str]) -> f32 {
+    const HIGH: f32 = 74.0;
+    let wide = (w - 8.0 * (choices.len() - 1) as f32) / choices.len() as f32;
+    let radius = small_radius(c);
+    for (i, name) in choices.iter().enumerate() {
+        let r = rect(x + i as f32 * (wide + 8.0), y, wide, HIGH);
+        let on = now == i as i32;
+        let hover = hits.add(r, Hit::Set(num, i as i32));
+        c.fill(r, radius, if on { c.t.accent.alpha(0.16) } else { c.t.ink(if hover { 0.09 } else { 0.05 }) });
+        c.stroke(r, radius, if on { c.t.accent } else { c.t.ink(0.1) });
+        let ink = c.t.ink(if on || hover { TEXT } else { DIM });
+        let (mx, my) = (r.x + wide / 2.0, r.y + 27.0);
+        let page = |c: &Canvas, x: f32, y: f32, w: f32, h: f32| {
+            let r = rect(x - w / 2.0, y - h / 2.0, w, h);
+            c.stroke(r, 2.5, ink);
+            c.lines(&[(r.x + 5.0, r.y + h - 5.0), (r.x + w - 5.0, r.y + h - 5.0)], 1.0, ink);
+        };
+        match i {
+            1 => page(c, mx, my, 22.0, 30.0),
+            2 => page(c, mx, my, 30.0, 22.0),
+            // Each page keeps its own way, so both are here.
+            _ => {
+                page(c, mx - 13.0, my, 18.0, 25.0);
+                page(c, mx + 12.0, my + 3.5, 25.0, 18.0);
+            }
+        }
+        c.text(name, rect(r.x, r.y + HIGH - 25.0, wide, 20.0), Regular, 12.0, Center, ink);
+    }
+    HIGH
+}
+
 /// Draws the part of the selected file and the options. Returns the end.
 pub fn options(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, mut y: f32, w: f32) -> f32 {
     let Some(kind) = s.merge_kind() else { return y };
@@ -127,24 +159,15 @@ pub fn options(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, mut y: f32, w
     let format = file.and_then(|f| detect(f));
     let pages = s.current_facts().map_or(0, |f| f.pages);
     let part = kind != Kind::Pages || pages > 1 || format.is_some_and(|f| f.family != Family::Image);
-    if part || kind != Kind::Audio {
-        line(c, y);
-        c.text("This file", rect(x, y + 8.0, w, 26.0), Medium, 13.5, Left, c.t.ink(TEXT));
-        y += 38.0;
-    }
     if part {
+        line(c, y);
+        let name = file.and_then(|f| f.file_name()).unwrap_or_default().to_string_lossy();
+        c.text(&name, rect(x, y + 8.0, w, 26.0), Medium, 13.5, Left, c.t.ink(TEXT));
+        y += 38.0;
         let (title, hint) = if kind == Kind::Pages { ("Pages", "All, or 1-3, 8") } else { ("Part", "All, or 0:05-1:20") };
         c.text(title, rect(x, y, 60.0, 30.0), Regular, 12.5, Left, c.t.ink(DIM + 0.15));
         field(c, s, hits, rect(x + 60.0, y, w - 60.0, 30.0), s.part(s.selected).0, hint, Knob::Part);
         y += 40.0;
-    }
-    if kind != Kind::Audio {
-        c.text("Turn", rect(x, y, 60.0, 30.0), Regular, 12.5, Left, c.t.ink(DIM + 0.15));
-        let now = s.part(s.selected).1;
-        let items = [("0\u{B0}", 0), ("90\u{B0}", 1), ("180\u{B0}", 2), ("270\u{B0}", 3)].map(|(t, n)| (t, now == n, Hit::Turn(n)));
-        let wide = segments_width(c, &items);
-        segmented(c, hits, x + w - wide, y, &items);
-        y += 42.0;
     }
 
     // All files.
@@ -168,6 +191,10 @@ pub fn options(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, mut y: f32, w
                 let now = s.settings.num(num);
                 let items: Vec<_> = choices.iter().enumerate().map(|(i, t)| (*t, now == i as i32, Hit::Set(num, i as i32))).collect();
                 y += 25.0 + wrapped(c, hits, x, y + 25.0, w, &items) + 12.0;
+            }
+            Row::Cards(name, num, choices) => {
+                label(c, name, y);
+                y += 26.0 + cards(c, hits, x, y + 26.0, w, num, s.settings.num(num), choices) + 12.0;
             }
             Row::Slide(name, num) => {
                 label(c, name, y);

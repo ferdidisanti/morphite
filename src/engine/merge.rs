@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 /// One file of a merge, and what the user wants from it.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, PartialEq, Debug, Default)]
 pub struct Item {
     pub path: PathBuf,
     /// Pages such as "1-3, 8", or a time such as "0:05-1:20". Empty uses the whole file.
@@ -183,8 +183,9 @@ fn join_pages(job: &Job, items: &[Item]) -> Res<Option<String>> {
         sources.push(pages::Source { doc, name: item.name(), part: item.part.clone(), turn: item.turn });
         (job.progress)((i + 1) as f32 / count * 0.9);
     }
-    let (mut joined, total) = pages::join(sources, &pages::Layout::new(job.settings))?;
-    joined.save(job.out()).map_err(err("Cannot save the PDF"))?;
+    let pages::Joined { mut doc, pages: total, .. } = pages::join(sources, &pages::Layout::new(job.settings))?;
+    doc.compress();
+    doc.save(job.out()).map_err(err("Cannot save the PDF"))?;
     (job.progress)(1.0);
     Ok(Some(format!("{total} page{} from {} files", if total == 1 { "" } else { "s" }, items.len())))
 }

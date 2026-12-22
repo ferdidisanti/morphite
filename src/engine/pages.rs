@@ -14,7 +14,7 @@ const PAPERS: [(f64, f64); 5] = [(595.276, 841.89), (612.0, 792.0), (841.89, 119
 const GUTTER: f64 = 10.0;
 
 /// How the pages of the new PDF look. The settings of Merge hold it.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub struct Layout {
     /// 0 keeps the size of each page, 1 takes the width of the first page. The others are `PAPERS`.
     pub paper: usize,
@@ -59,6 +59,40 @@ impl Layout {
             t => t == 2,
         };
         Some(if landscape { (b, a) } else { (a, b) })
+    }
+
+    /// Swaps the sides of a paper that lies the wrong way.
+    fn facing(&self, (w, h): (f64, f64)) -> (f64, f64) {
+        let swap = match self.turn {
+            1 => w > h,
+            2 => w < h,
+            _ => false,
+        };
+        if swap { (h, w) } else { (w, h) }
+    }
+
+    /// True if a page gets another size or place.
+    pub fn moves_pages(&self) -> bool {
+        self.paper > 0 || self.margin > 0.0 || self.turn > 0
+    }
+
+    /// The paper of a page that a reader shows as `w` by `h` points, and the scale of the page on it.
+    /// `first` is the width of the first page.
+    pub fn paper_for(&self, (w, h): (f64, f64), first: f64) -> (f64, f64, f64) {
+        let m = self.margin;
+        let fit = |pw: f64, ph: f64| ((pw - 2.0 * m).max(20.0) / w).min((ph - 2.0 * m).max(20.0) / h);
+        if let Some((pw, ph)) = self.fixed(w > h) {
+            return (pw, ph, fit(pw, ph));
+        }
+        let k = if self.paper == 1 && first > 0.0 { first / w } else { 1.0 };
+        let (pw, ph) = (w * k + 2.0 * m, h * k + 2.0 * m);
+        let (tw, th) = self.facing((pw, ph));
+        if tw == pw {
+            return (pw, ph, k);
+        }
+        // The other way round, and with the same width if all pages share it.
+        let (tw, th) = if self.paper == 1 { (pw, pw * th / tw) } else { (tw, th) };
+        (tw, th, fit(tw, th))
     }
 }
 
@@ -111,8 +145,15 @@ struct Mark {
     dest: Vec<Object>,
 }
 
-/// Joins the pages. Returns the new document and its number of pages.
-pub fn join(sources: Vec<Source>, layout: &Layout) -> Result<(Document, usize), String> {
+pub struct Joined {
+    pub doc: Document,
+    pub pages: usize,
+    /// The page, from 0, where each file starts.
+    pub starts: Vec<usize>,
+}
+
+/// Joins the pages. The streams of the new document are not compressed yet.
+pub fn join(sources: Vec<Source>, layout: &Layout) -> Result<Joined, String> {
     let mut out = Document::with_version("1.7");
     let mut lists: Vec<Vec<ObjectId>> = vec![];
     let mut old: HashSet<ObjectId> = HashSet::new();
@@ -155,6 +196,7 @@ pub fn join(sources: Vec<Source>, layout: &Layout) -> Result<(Document, usize), 
     } else {
         pages.extend(lists.iter().enumerate().flat_map(|(file, l)| l.iter().map(move |id| Page { id: *id, file, blank: false })));
     }
+    let began: Vec<Option<ObjectId>> = lists.iter().map(|l| l.first().copied()).collect();
     let broken = |e: lopdf::Error| format!("Cannot join the pages: {e}");
     // A page can appear twice. The second one needs its own object.
     let mut used = HashSet::new();
@@ -171,7 +213,7 @@ pub fn join(sources: Vec<Source>, layout: &Layout) -> Result<(Document, usize), 
     let mut moves: HashMap<ObjectId, Move> = HashMap::new();
     if layout.sheet > 1 {
         pages = share_sheets(&mut out, &pages, layout, &mut moves).map_err(broken)?;
-    } else if layout.paper > 0 || layout.margin > 0.0 {
+    } else if layout.moves_pages() {
         let first = pages.first().map_or(0.0, |p| shown(&out, p.id).0);
         for page in &pages {
             let m = place(&mut out, page.id, layout, first).map_err(broken)?;
@@ -196,7 +238,7 @@ pub fn join(sources: Vec<Source>, layout: &Layout) -> Result<(Document, usize), 
     let mut pages = spaced;
 
     if layout.contents {
-        let size = layout.fixed(false).unwrap_or(PAPERS[0]);
+        let size = layout.fixed(false).unwrap_or(layout.facing(PAPERS[0]));
         let mut front = contents(&mut out, &names, &starts, &pages, size, layout.even);
         front.append(&mut pages);
         pages = front;
@@ -244,8 +286,106 @@ pub fn join(sources: Vec<Source>, layout: &Layout) -> Result<(Document, usize), 
     out.trailer.set("Root", catalog);
     out.prune_objects();
     out.renumber_objects();
-    out.compress();
-    Ok((out, pages.len()))
+    let start = |id: &Option<ObjectId>| {
+        let id = (*id)?;
+        let id = moves.get(&id).and_then(|m| m.to).unwrap_or(id);
+        pages.iter().position(|p| p.id == id)
+    };
+    let starts = began.iter().map(|id| start(id).unwrap_or(0)).collect();
+    Ok(Joined { doc: out, pages: pages.len(), starts })
+}
+
+// One page alone, for the preview.
+
+/// Marks the place of a picture in a page from `picture_page`. The value is the number of the file.
+const STAND_IN: &[u8] = b"MorphiteFile";
+
+/// A document with one page of this size in points. Its picture is only a stand-in.
+pub fn picture_page((w, h): (f64, f64), file: usize) -> Document {
+    let mut doc = Document::with_version("1.7");
+    let mut picture = Dictionary::new();
+    picture.set("Type", "XObject");
+    picture.set("Subtype", "Image");
+    picture.set(STAND_IN, file as i64);
+    let picture = doc.add_object(Stream::new(picture, vec![]));
+    let mut drawings = Dictionary::new();
+    drawings.set("I", picture);
+    let mut resources = Dictionary::new();
+    resources.set("XObject", drawings);
+    let content = stream(&mut doc, format!("q {w:.4} 0 0 {h:.4} 0 0 cm /I Do Q"));
+    let mut page = new_page(w, h);
+    page.set("Resources", resources);
+    page.set("Contents", content);
+    let page = doc.add_object(page);
+    root_of(&mut doc, page);
+    doc
+}
+
+/// Makes a page the only one of a document.
+fn root_of(doc: &mut Document, page: ObjectId) {
+    let mut kids = Dictionary::new();
+    kids.set("Type", "Pages");
+    kids.set("Count", 1);
+    kids.set("Kids", vec![Object::Reference(page)]);
+    let tree = doc.add_object(kids);
+    if let Ok(page) = doc.get_dictionary_mut(page) {
+        page.set("Parent", tree);
+    }
+    let mut root = Dictionary::new();
+    root.set("Type", "Catalog");
+    root.set("Pages", tree);
+    let root = doc.add_object(root);
+    doc.trailer.set("Root", root);
+}
+
+fn references(o: &Object, found: &mut Vec<ObjectId>) {
+    match o {
+        Object::Reference(id) => found.push(*id),
+        Object::Array(all) => all.iter().for_each(|o| references(o, found)),
+        Object::Dictionary(d) => d.iter().for_each(|(_, o)| references(o, found)),
+        Object::Stream(s) => s.dict.iter().for_each(|(_, o)| references(o, found)),
+        _ => {}
+    }
+}
+
+/// Copies one page, counted from 0, with only what it needs. `picture` gives the JPEG data and the size
+/// for each stand-in on it.
+pub fn alone(doc: &Document, page: usize, mut picture: impl FnMut(usize) -> Result<(Vec<u8>, u32, u32), String>) -> Result<Document, String> {
+    let id = *doc.get_pages().get(&(page as u32 + 1)).ok_or("There is no such page")?;
+    let mut own = doc.get_dictionary(id).map_err(|e| e.to_string())?.clone();
+    own.remove(b"Parent");
+    let mut out = Document::with_version("1.7");
+    out.max_id = doc.max_id;
+    let own = Object::Dictionary(own);
+    let mut todo = vec![];
+    references(&own, &mut todo);
+    out.objects.insert(id, own);
+    while let Some(next) = todo.pop() {
+        let Some(o) = doc.objects.get(&next).filter(|_| !out.objects.contains_key(&next)) else { continue };
+        // Links lead to other pages, and those would bring the whole file.
+        if matches!(o.type_name().unwrap_or(b""), b"Page" | b"Pages" | b"Catalog") {
+            continue;
+        }
+        references(o, &mut todo);
+        let mut o = o.clone();
+        if let Object::Stream(s) = &mut o
+            && let Ok(file) = s.dict.get(STAND_IN).and_then(Object::as_i64)
+        {
+            let (data, w, h) = picture(file as usize)?;
+            let mut d = Dictionary::new();
+            d.set("Type", "XObject");
+            d.set("Subtype", "Image");
+            d.set("Width", w as i64);
+            d.set("Height", h as i64);
+            d.set("BitsPerComponent", 8);
+            d.set("ColorSpace", "DeviceRGB");
+            d.set("Filter", "DCTDecode");
+            *s = Stream::new(d, data);
+        }
+        out.objects.insert(next, o);
+    }
+    root_of(&mut out, id);
+    Ok(out)
 }
 
 /// Gives every page what it took from the page tree, and turns it.
@@ -359,14 +499,7 @@ struct Move {
 fn place(doc: &mut Document, id: ObjectId, layout: &Layout, first: f64) -> Res<Move> {
     let ((x, y, w, h), turns, unit) = shape(doc, id);
     let (vw, vh) = shown(doc, id);
-    let m = layout.margin;
-    let (pw, ph, k) = match layout.fixed(vw > vh) {
-        Some((pw, ph)) => (pw, ph, (((pw - 2.0 * m).max(20.0)) / vw).min((ph - 2.0 * m).max(20.0) / vh)),
-        None => {
-            let k = if layout.paper == 1 && first > 0.0 { first / vw } else { 1.0 };
-            (vw * k + 2.0 * m, vh * k + 2.0 * m, k)
-        }
-    };
+    let (pw, ph, k) = layout.paper_for((vw, vh), first);
     let k = k * unit;
     // The page keeps its turn, so the paper turns back for it.
     let (pw, ph) = if turns % 2 == 1 { (ph, pw) } else { (pw, ph) };
@@ -461,6 +594,7 @@ fn share_sheets(doc: &mut Document, pages: &[Page], layout: &Layout, moves: &mut
             None if layout.sheet == 2 => (vw + 2.0 * layout.margin, vh * 2.0 + GUTTER + 2.0 * layout.margin),
             None => (vw + 2.0 * layout.margin, vh + 2.0 * layout.margin),
         };
+        let (pw, ph) = layout.facing((pw, ph));
         let (columns, rows) = match (layout.sheet, pw > ph) {
             (2, true) => (2.0, 1.0),
             (2, false) => (1.0, 2.0),
@@ -938,7 +1072,8 @@ mod tests {
 
     /// Joins, writes and reads again. Returns the document and the size of each page.
     fn made(sources: Vec<Source>, layout: &Layout) -> (Document, Vec<(i64, i64)>) {
-        let (mut doc, count) = join(sources, layout).unwrap();
+        let Joined { mut doc, pages: count, .. } = join(sources, layout).unwrap();
+        doc.compress();
         let mut bytes = vec![];
         doc.save_to(&mut bytes).unwrap();
         let doc = Document::load_mem(&bytes).unwrap();
@@ -998,6 +1133,44 @@ mod tests {
         assert_eq!(grown, [(120, 220), (121, 220)]);
         let alike = made(vec![source(1, ""), source(3, "3")], &Layout { paper: 1, ..plain() }).1;
         assert_eq!(alike, [(100, 200), (100, 196)]);
+    }
+
+    #[test]
+    fn orientation_works_with_every_page_size() {
+        let landscape = Layout { turn: 2, ..plain() };
+        let (doc, sizes) = made(vec![source(1, "")], &landscape);
+        assert_eq!(sizes, [(200, 100)]);
+        // The page gets half as large and stands in the middle: 50 * 0.5.
+        let y = link(&doc, 1).unwrap()[3].as_float_f64().unwrap();
+        assert!((y - 25.0).abs() < 0.1, "{y}");
+        assert_eq!(made(vec![source(1, "")], &Layout { turn: 1, ..plain() }).1, [(100, 200)]);
+        assert_eq!(made(vec![source(1, ""), source(3, "3")], &Layout { paper: 1, ..landscape }).1, [(100, 50), (100, 51)]);
+        assert_eq!(made(vec![source(4, "")], &Layout { sheet: 4, ..landscape }).1, [(200, 100)]);
+        assert_eq!(made(vec![source(1, "")], &Layout { paper: 2, ..landscape }).1, [(842, 595)]);
+    }
+
+    #[test]
+    fn one_page_alone() {
+        let picture = |file, turn| Source { doc: picture_page((300.0, 200.0), file), name: "p".into(), part: String::new(), turn };
+        let sources = || vec![source(3, ""), picture(1, 0), picture(2, 1)];
+        let all = join(sources(), &plain()).unwrap();
+        assert_eq!((all.pages, &all.starts[..]), (5, &[0, 3, 4][..]));
+        let mut asked = vec![];
+        let page = alone(&all.doc, 4, |file| {
+            asked.push(file);
+            Ok((b"jpeg".to_vec(), 30, 20))
+        });
+        let mut page = page.unwrap();
+        assert_eq!(asked, [2]);
+        let mut bytes = vec![];
+        page.save_to(&mut bytes).unwrap();
+        let page = Document::load_mem(&bytes).unwrap();
+        assert_eq!(shown(&page, page.get_pages()[&1]), (200.0, 300.0));
+        assert!(page.objects.len() < 9, "{}", page.objects.len());
+        // Files that share a sheet start on the same one.
+        assert_eq!(join(sources(), &Layout { sheet: 4, ..plain() }).unwrap().starts, [0, 0, 1]);
+        let text = alone(&all.doc, 1, |_| panic!()).unwrap();
+        assert_eq!(text.get_pages().len(), 1);
     }
 
     #[test]

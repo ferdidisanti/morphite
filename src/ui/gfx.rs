@@ -433,9 +433,12 @@ impl Canvas<'_> {
         self.unclip();
     }
 
-    /// Draws a picture with round corners, as large as possible. Returns its place.
-    pub fn rounded_picture(&self, b: &Backdrop, area: Rect, radius: f32) -> Rect {
+    /// Draws a picture with round corners, as large as possible. `turn` counts quarter turns to the right.
+    /// Returns its place.
+    pub fn rounded_picture(&self, b: &Backdrop, area: Rect, radius: f32, turn: i32) -> Rect {
+        let turn = turn.rem_euclid(4);
         let (w, h) = (b.w.max(1) as f32, b.h.max(1) as f32);
+        let (w, h) = if turn % 2 == 1 { (h, w) } else { (w, h) };
         let k = (area.w / w).min(area.h / h);
         let place = rect(area.x + (area.w - w * k) / 2.0, area.y + (area.h - h * k) / 2.0, w * k, h * k);
         let size = D2D_SIZE_U { width: b.w, height: b.h };
@@ -446,7 +449,14 @@ impl Canvas<'_> {
             extendModeY: D2D1_EXTEND_MODE_CLAMP,
             interpolationMode: D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
         };
-        let transform = Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: place.x, M32: place.y };
+        let (right, bottom) = (place.x + place.w, place.y + place.h);
+        let [a, b1, c, d, x, y] = match turn {
+            1 => [0.0, k, -k, 0.0, right, place.y],
+            2 => [-k, 0.0, 0.0, -k, right, bottom],
+            3 => [0.0, -k, k, 0.0, place.x, bottom],
+            _ => [k, 0.0, 0.0, k, place.x, place.y],
+        };
+        let transform = Matrix3x2 { M11: a, M12: b1, M21: c, M22: d, M31: x, M32: y };
         let shape = D2D1_ROUNDED_RECT { rect: place.d2d(), radiusX: radius, radiusY: radius };
         unsafe {
             let data = Some(b.pixels.as_ptr().cast());

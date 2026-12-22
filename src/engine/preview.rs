@@ -14,14 +14,18 @@ pub struct Pixels {
 
 /// Reads a small copy of a picture, a video frame, a PDF page or a cover. `place` is a second or a page.
 pub fn picture(path: &Path, limit: u32, place: f64) -> Option<Pixels> {
-    let img = image::look(path, limit, place)?.into_rgba8();
+    image::look(path, limit, place).map(pixels)
+}
+
+pub fn pixels(img: ::image::DynamicImage) -> Pixels {
+    let img = img.into_rgba8();
     let (w, h) = img.dimensions();
     let pixels = img.pixels().map(|p| {
         let a = p[3] as u32;
         let c = |v: u8| (v as u32 * a + 127) / 255;
         a << 24 | c(p[0]) << 16 | c(p[1]) << 8 | c(p[2])
     });
-    Some(Pixels { w, h, pixels: pixels.collect() })
+    Pixels { w, h, pixels: pixels.collect() }
 }
 
 /// The first lines of a text file.
@@ -49,6 +53,8 @@ pub struct Facts {
     pub seconds: f64,
     /// The number of pages of a PDF.
     pub pages: u32,
+    /// The size in points of the page that this file has or becomes, or 0.
+    pub page: (f64, f64),
     pub rows: Vec<(&'static str, String)>,
     /// How much of the original the file keeps, "Original" for pictures, video and sound. Nothing for documents.
     pub quality: Option<String>,
@@ -73,6 +79,7 @@ pub fn facts(path: &Path) -> Facts {
             if let Some((w, h, bits, exif)) = image::header(path) {
                 f.ratio = w as f32 / h.max(1) as f32;
                 f.size = (w, h);
+                f.page = image::page_size(path).unwrap_or_default();
                 f.rows.push(size(w, h));
                 if bits > 0 {
                     f.rows.push(("Color", format!("{bits} bits per channel")));
@@ -98,6 +105,7 @@ pub fn facts(path: &Path) -> Facts {
             if let Some((pages, (w, h))) = pdf::size(path) {
                 f.ratio = w / h.max(1.0);
                 f.pages = pages;
+                f.page = (w as f64 / 25.4 * 72.0, h as f64 / 25.4 * 72.0);
                 f.rows.push(("Pages", pages.to_string()));
                 f.rows.push(("Page size", format!("{w:.0} x {h:.0} mm")));
             }

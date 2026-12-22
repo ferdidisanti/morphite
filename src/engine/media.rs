@@ -1,10 +1,13 @@
 //! Video, audio, subtitles and animations. FFmpeg runs as a separate program.
 
+use super::draft::At;
 use super::merge::Item;
 use super::{Job, Res, process};
 use crate::formats::Family;
 use crate::settings::{Flag, Num};
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Kind {
@@ -999,6 +1002,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn shares_of_joined_clips() {
+        let clip = |len| Clip { start: 0.0, len, cut: false, gain: 0.0 };
+        let clips = [clip(4.0), clip(4.0)];
+        let (over, none) = ([2.0], [0.0]);
+        let (starts, end) = timeline(&clips, &over);
+        assert_eq!(end, 6.0);
+        let cross = Shares { starts: &starts, clips: &clips, over: &over, half: 0.0 };
+        assert_eq!(cross.at(1.0), [(0, 1.0, 1.0)]);
+        assert_eq!(cross.at(2.5), [(0, 2.5, 0.75), (1, 0.5, 0.25)]);
+        assert_eq!(cross.at(5.5), [(1, 3.5, 1.0)]);
+        let (starts, _) = timeline(&clips, &none);
+        let black = Shares { starts: &starts, clips: &clips, over: &none, half: 1.0 };
+        assert_eq!(black.at(0.0), [(0, 0.0, 1.0)]);
+        assert_eq!(black.at(3.5), [(0, 3.5, 0.5)]);
+        assert_eq!(black.at(4.25), [(1, 0.25, 0.25)]);
+    }
+
+    #[test]
     fn reads_the_stream_list() {
         let p = parse_probe(
             "  Duration: 01:02:03.50, start: 0.000000, bitrate: 1 kb/s\n\
@@ -1232,6 +1253,215 @@ fn fill_frame(from: &str, to: &str, size: (u32, u32), frame: (u32, u32), fill: i
     }
 }
 
+/// The size of a video with the turn that the user gave it.
+fn upright(item: &Item, p: &Probe) -> (u32, u32) {
+    let (w, h) = p.size().unwrap_or((1280, 720));
+    if item.turn % 2 == 0 { (w, h) } else { (h, w) }
+}
+
+fn turn_filter(item: &Item) -> &'static str {
+    ["", "transpose=1,", "hflip,vflip,", "transpose=2,"][item.turn.rem_euclid(4) as usize]
+}
+
+/// One frame of a merged video.
+pub struct MergedFrame {
+    pub picture: image::DynamicImage,
+    pub place: f64,
+    pub seconds: f64,
+    pub starts: Vec<f64>,
+}
+
+/// Loudness values for each second of a sound.
+const PEAKS: usize = 50;
+/// Values over the whole length of a merged sound.
+const COLUMNS: usize = 600;
+
+/// What the preview of a merge knows about the files, so that it reads each one once.
+#[derive(Default)]
+pub struct Reel {
+    probes: HashMap<PathBuf, Probe>,
+    /// The start, the length and the volume of a part after listening to it.
+    heard: HashMap<(PathBuf, String, bool, bool), (f64, f64, f64)>,
+    peaks: HashMap<PathBuf, Vec<f32>>,
+}
+
+/// How strong a clip is at a second of itself, from its place in the join and its fades.
+struct Shares<'a> {
+    starts: &'a [f64],
+    clips: &'a [Clip],
+    over: &'a [f64],
+    /// Each clip fades through black or silence on its own for this long.
+    half: f64,
+}
+
+impl Shares<'_> {
+    /// The clips at a second of the new file: the clip, its own second, and its share from 0 to 1.
+    fn at(&self, t: f64) -> Vec<(usize, f64, f64)> {
+        let mut all = vec![];
+        for (i, clip) in self.clips.iter().enumerate() {
+            let own = t - self.starts[i];
+            if own < 0.0 || own >= clip.len {
+                continue;
+            }
+            let mut share: f64 = 1.0;
+            let half = self.half.min(clip.len / 2.0);
+            let before = if i > 0 { self.over[i - 1].max(0.0) } else { 0.0 };
+            let after = self.over.get(i).copied().unwrap_or(0.0).max(0.0);
+            if own < before {
+                share = own / before;
+            } else if clip.len - own < after {
+                share = (clip.len - own) / after;
+            }
+            if half > 0.0 && i > 0 {
+                share = share.min(own / half);
+            }
+            if half > 0.0 && i + 1 < self.clips.len() {
+                share = share.min((clip.len - own) / half);
+            }
+            all.push((i, own, share));
+        }
+        all
+    }
+}
+
+impl Reel {
+    fn learn(&mut self, items: &[Item]) -> Res<()> {
+        self.probes.retain(|p, _| items.iter().any(|i| i.path == *p));
+        self.peaks.retain(|p, _| items.iter().any(|i| i.path == *p));
+        self.heard.retain(|k, _| items.iter().any(|i| i.path == k.0));
+        for i in items {
+            if !self.probes.contains_key(&i.path) {
+                self.probes.insert(i.path.clone(), probe_file(&i.path)?);
+            }
+        }
+        Ok(())
+    }
+
+    fn clips(&self, items: &[Item]) -> Res<Vec<Clip>> {
+        let one = |i: &Item| clips(std::slice::from_ref(i), std::slice::from_ref(&self.probes[&i.path])).map(|mut c| c.remove(0));
+        items.iter().map(one).collect()
+    }
+
+    /// Draws the new video at one place, with the frame, the turns and the fades of `merge_video`.
+    pub fn frame(&mut self, items: &[Item], s: &crate::settings::Settings, at: At, limit: u32) -> Res<MergedFrame> {
+        self.learn(items)?;
+        let clips = self.clips(items)?;
+        let sizes: Vec<_> = items.iter().map(|i| upright(i, &self.probes[&i.path])).collect();
+        let frame = frame_size(&sizes, s.num(Num::MergeFrame), s.num(Num::MergeShape));
+        let (join, cross) = (s.num(Num::MergeJoin), s.seconds(Num::MergeCross));
+        let over = if join == 1 { overlaps(&clips, cross) } else { vec![0.0; clips.len() - 1] };
+        let (starts, seconds) = timeline(&clips, &over);
+        let half = if join == 2 { cross / 2.0 } else { 0.0 };
+        let fade = s.seconds(Num::MergeFade).min(seconds / 2.0);
+        let place = match at {
+            // A little after the start, where the file shows without a fade.
+            At::File(i) => {
+                let i = i.min(clips.len() - 1);
+                let lead = if i > 0 { over[i - 1].max(half) } else { fade };
+                starts[i] + (lead + 1.0).min((clips[i].len / 2.0).max(lead))
+            }
+            At::Place(p) => p,
+        };
+        let place = place.clamp(0.0, (seconds - 0.1).max(0.0));
+        let mut sum: Vec<f32> = vec![];
+        let mut shape = (0, 0);
+        for (i, own, share) in (Shares { starts: &starts, clips: &clips, over: &over, half }).at(place) {
+            let second = clips[i].start + own;
+            // The last frame can start a little before the end of the clip.
+            let earlier = (second - 0.5).max(clips[i].start);
+            let get = |t| merged_frame(&items[i], t, sizes[i], frame, s.num(Num::MergeFill), limit);
+            let img = get(second).or_else(|| get(earlier)).ok_or_else(|| format!("Cannot read {}", items[i].name()))?.to_rgb8();
+            shape = img.dimensions();
+            sum.resize(img.as_raw().len(), 0.0);
+            for (to, from) in sum.iter_mut().zip(img.as_raw()) {
+                *to += *from as f32 * share as f32;
+            }
+        }
+        let dim = if fade > 0.0 { (place / fade).min((seconds - place) / fade).clamp(0.0, 1.0) } else { 1.0 };
+        let bytes = sum.iter().map(|v| (v * dim as f32).round().min(255.0) as u8).collect();
+        let picture = image::RgbImage::from_raw(shape.0, shape.1, bytes).filter(|_| shape.0 > 0).ok_or("Cannot read the video")?;
+        Ok(MergedFrame { picture: picture.into(), place, seconds, starts })
+    }
+
+    /// The loudness of the merged sound from start to end, its length, and where each file starts.
+    pub fn sound(&mut self, items: &[Item], s: &crate::settings::Settings, work: &Path, cancel: &AtomicBool) -> Res<(Vec<f32>, f64, Vec<f64>)> {
+        self.learn(items)?;
+        let mut clips = self.clips(items)?;
+        let (level, trim) = (s.on(Flag::MergeLevel), s.on(Flag::MergeTrim));
+        for (item, clip) in items.iter().zip(&mut clips) {
+            if level || trim {
+                let key = (item.path.clone(), item.part.clone(), level, trim);
+                if !self.heard.contains_key(&key) {
+                    let from = crate::formats::detect(&item.path).ok_or("Unknown file type")?;
+                    let options = super::Options::default();
+                    let job = Job { src: &item.path, from, to: from, stem: String::new(), work: work.into(), settings: s, options: &options, cancel, progress: &|_| {} };
+                    listen(&job, &item.path, clip, level, trim)?;
+                    self.heard.insert(key.clone(), (clip.start, clip.len, clip.gain));
+                }
+                (clip.start, clip.len, clip.gain) = self.heard[&key];
+            }
+            if !self.peaks.contains_key(&item.path) {
+                self.peaks.insert(item.path.clone(), peaks(&item.path).ok_or_else(|| format!("Cannot read {}", item.name()))?);
+            }
+            if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err(super::CANCELLED.into());
+            }
+        }
+        let gap = s.seconds(Num::MergeSoundCross);
+        let join = s.num(Num::MergeSoundJoin);
+        let over = match join {
+            1 => overlaps(&clips, gap),
+            2 => vec![-gap; clips.len() - 1],
+            _ => vec![0.0; clips.len() - 1],
+        };
+        let (starts, end) = timeline(&clips, &over);
+        let fade = s.seconds(Num::MergeFade).min(end / 2.0);
+        let shares = Shares { starts: &starts, clips: &clips, over: &over, half: 0.0 };
+        let step = end / COLUMNS as f64;
+        // Every column looks at each value in it, so that a short loud sound stays visible.
+        let looks = ((step * PEAKS as f64).ceil() as usize).clamp(1, 4000);
+        let column = |c: usize| {
+            let mut most = 0.0f64;
+            for k in 0..looks {
+                let t = (c as f64 + (k as f64 + 0.5) / looks as f64) * step;
+                let dim = if fade > 0.0 { (t / fade).min((end - t) / fade).clamp(0.0, 1.0) } else { 1.0 };
+                for (i, own, share) in shares.at(t) {
+                    let all = &self.peaks[&items[i].path];
+                    let peak = all.get(((clips[i].start + own) * PEAKS as f64) as usize).copied().unwrap_or(0.0) as f64;
+                    let gain = 10f64.powf(clips[i].gain / 20.0);
+                    let peak = if clips[i].gain != 0.0 { (peak * gain).min(0.89) } else { peak };
+                    // The crossfade of the merge follows a quarter of a sine.
+                    most = most.max(peak * (share * std::f64::consts::FRAC_PI_2).sin() * dim);
+                }
+            }
+            most as f32
+        };
+        Ok(((0..COLUMNS).map(column).collect(), end, starts))
+    }
+}
+
+/// One frame of a video inside the frame of the merge.
+fn merged_frame(item: &Item, second: f64, size: (u32, u32), frame: (u32, u32), fill: i32, limit: u32) -> Option<image::DynamicImage> {
+    let k = (limit as f64 / frame.0.max(frame.1) as f64).min(1.0);
+    let small = |v: u32| ((v as f64 * k).round() as u32).max(2);
+    let mut cmd = process::command(process::ffmpeg()?);
+    cmd.args(["-v", "error", "-ss", &format!("{second:.3}")]).args(input(&item.path));
+    let graph = format!("[0:v:0]{}null[t];{}[s]scale={}:{}:flags=lanczos[o]", turn_filter(item), fill_frame("t", "s", size, frame, fill), small(frame.0), small(frame.1));
+    cmd.args(["-filter_complex", &graph, "-map", "[o]", "-frames:v", "1", "-f", "image2pipe", "-c:v", "bmp", "-"]);
+    image::load_from_memory(&process::output(&mut cmd)?.0).ok()
+}
+
+/// The highest value of a sound in each part of a second, from 0 to 1.
+fn peaks(path: &Path) -> Option<Vec<f32>> {
+    const RATE: usize = 8000;
+    let mut cmd = process::command(process::ffmpeg()?);
+    cmd.args(["-v", "error"]).args(input(path));
+    cmd.args(["-map", "0:a:0", "-ac", "1", "-ar", &RATE.to_string(), "-f", "s16le", "-"]);
+    let bytes = process::output(&mut cmd)?.0;
+    let part = |b: &[u8]| b.chunks_exact(2).map(|v| i16::from_le_bytes([v[0], v[1]]).unsigned_abs()).max().unwrap_or(0) as f32 / 32768.0;
+    (!bytes.is_empty()).then(|| bytes.chunks(RATE / PEAKS * 2).map(part).collect())
+}
+
 /// Joins videos in the order given. The streams are copied if all files match and no option changes them.
 pub fn merge_video(job: &Job, items: &[Item]) -> Res<Option<String>> {
     let s = job.settings;
@@ -1250,11 +1480,7 @@ pub fn merge_video(job: &Job, items: &[Item]) -> Res<Option<String>> {
     };
     let first = &probes[0];
     let v0 = first.video().unwrap();
-    let turned = |i: usize| {
-        let (w, h) = probes[i].size().unwrap_or((1280, 720));
-        if items[i].turn % 2 == 0 { (w, h) } else { (h, w) }
-    };
-    let sizes: Vec<_> = (0..items.len()).map(turned).collect();
+    let sizes: Vec<_> = items.iter().zip(&probes).map(|(i, p)| upright(i, p)).collect();
     let (w, h) = frame_size(&sizes, s.num(Num::MergeFrame), s.num(Num::MergeShape));
     let own_fps = v0.fps().filter(|f| *f > 0.0 && *f <= 120.0).unwrap_or(30.0);
     let fps = [own_fps, 24.0, 30.0, 60.0][s.num(Num::MergeFps) as usize];
@@ -1316,7 +1542,7 @@ pub fn merge_video(job: &Job, items: &[Item]) -> Res<Option<String>> {
     let marks = chapters(job, &mut a, items.len(), items, &middle, end)?;
     let mut graph = String::new();
     for (i, (p, clip)) in probes.iter().zip(&clips).enumerate() {
-        let turn = ["", "transpose=1,", "hflip,vflip,", "transpose=2,"][items[i].turn.rem_euclid(4) as usize];
+        let turn = turn_filter(&items[i]);
         // Every clip gets the exact length that the sound and the fades count with.
         let exact = if clip.len > 0.0 { format!("tpad=stop=-1:stop_mode=clone,trim=duration={:.3},setpts=PTS-STARTPTS,", clip.len) } else { String::new() };
         graph += &format!("[{i}:v:0]{turn}null[t{i}];");

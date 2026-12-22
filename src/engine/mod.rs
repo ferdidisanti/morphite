@@ -2,6 +2,7 @@
 
 pub mod archive;
 mod data;
+pub mod draft;
 mod image;
 mod jpegopt;
 pub mod media;
