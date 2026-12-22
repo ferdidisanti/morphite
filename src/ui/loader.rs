@@ -15,6 +15,8 @@ pub enum Want {
     Shot(PathBuf, f64, bool),
     /// The same picture with all its pixels.
     Full(PathBuf, f64, bool),
+    /// The loudness of a sound over time.
+    Wave(PathBuf),
 }
 
 pub enum Got {
@@ -22,6 +24,7 @@ pub enum Got {
     Thumb(Option<Backdrop>),
     Shot(Option<Shot>),
     Full(Option<Backdrop>),
+    Wave(Vec<f32>),
 }
 
 /// The same picture in two sizes. A large picture in a small place looks rough.
@@ -73,6 +76,7 @@ impl Loader {
                         Want::Thumb(..) => Got::Thumb(None),
                         Want::Shot(..) => Got::Shot(None),
                         Want::Full(..) => Got::Full(None),
+                        Want::Wave(_) => Got::Wave(vec![]),
                     });
                     send(want, got);
                 }
@@ -108,6 +112,7 @@ fn load(want: &Want) -> Got {
         }
         Want::Shot(path, place, _) => Got::Shot(preview::picture(path, LARGE, *place).map(Shot::new)),
         Want::Full(path, place, _) => Got::Full(preview::picture(path, FULL, *place)),
+        Want::Wave(path) => Got::Wave(crate::engine::media::loudness(path).unwrap_or_default()),
     }
 }
 

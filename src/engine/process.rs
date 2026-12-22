@@ -93,7 +93,10 @@ pub fn command(program: impl AsRef<OsStr>) -> Command {
 }
 
 /// A Windows job object. Closing it ends every process inside, also when this app crashes.
-struct Group(HANDLE);
+pub struct Group(HANDLE);
+
+// Any thread may close a handle.
+unsafe impl Send for Group {}
 
 impl Drop for Group {
     fn drop(&mut self) {
@@ -114,6 +117,12 @@ fn spawn(cmd: &mut Command) -> Res<(Child, Group)> {
         let _ = AssignProcessToJobObject(group.0, HANDLE(child.as_raw_handle()));
         Ok((child, group))
     }
+}
+
+/// Starts a program that writes to standard output while something else reads it. It ends with its group.
+pub fn stream(cmd: &mut Command) -> Res<(Child, Group)> {
+    // The user waits for each picture, so this one is not in the background.
+    spawn(cmd.stderr(Stdio::null()).creation_flags(CREATE_NO_WINDOW.0))
 }
 
 /// Runs a program to the end and calls `tick` four times per second. Returns the exit code and standard error.

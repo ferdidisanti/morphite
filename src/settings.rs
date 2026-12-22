@@ -54,6 +54,8 @@ pub enum Flag {
     EditorOptions,
     /// The tools are at the top of the large preview, not at the bottom.
     EditorTop,
+    /// The preview plays without sound.
+    Muted,
 }
 
 /// What the main window does with the files.
@@ -66,7 +68,7 @@ pub enum Tool {
     Merge,
 }
 
-const FLAGS: [(&str, bool); 27] = [
+const FLAGS: [(&str, bool); 28] = [
     ("quiet", false),
     ("strip_metadata", false),
     ("lossless_only", false),
@@ -94,6 +96,7 @@ const FLAGS: [(&str, bool); 27] = [
     ("editor_pages", true),
     ("editor_panel", true),
     ("editor_bar_top", true),
+    ("preview_muted", true),
 ];
 
 /// Settings that hold a number. Choices store the index of the option. The order matches `NUMS`.
@@ -145,13 +148,13 @@ pub enum Num {
     MergeSheet,
     /// Merge: no page numbers, then left, middle and right at the bottom, the same at the top, then the left and the right side.
     MergeNumbers,
-    /// Merge: the size of the first video, of the largest one, then 720p, 1080p and 4K.
+    /// Merge: the size of the video. `media::FRAMES` has the values.
     MergeFrame,
-    /// Merge: the shape of the first video, then 16:9, 9:16, 1:1 and 4:5.
+    /// Merge: the shape of the video. `media::SHAPES` has the values, and 0 is the shape of the first one.
     MergeShape,
     /// Merge: a video of another shape gets black bars, a blurred edge, or a crop.
     MergeFill,
-    /// Merge: the frame rate of the first video, then 24, 30 and 60.
+    /// Merge: the frame rate. `media::RATES` has the values.
     MergeFps,
     /// Merge: the quality of videos that are encoded again.
     MergeQuality,
@@ -175,6 +178,8 @@ pub enum Num {
     PreviewBlur,
     /// The width of the options next to the large preview.
     OptionsWidth,
+    /// How loud the preview plays.
+    Volume,
 }
 
 pub struct Range {
@@ -219,7 +224,7 @@ const fn stepped(step: i32, range: Range) -> Range {
     Range { step, ..range }
 }
 
-const NUMS: [Range; 44] = [
+const NUMS: [Range; 45] = [
     range("background", 0, 2, 0, ""),
     range("image_fit", 0, 2, 0, ""),
     range("image_blur", 0, 60, 0, " px"),
@@ -249,11 +254,11 @@ const NUMS: [Range; 44] = [
     range("merge_margin", 0, 50, 0, " mm"),
     range("merge_per_sheet", 1, 16, 1, ""),
     range("merge_numbers", 0, 8, 0, ""),
-    range("merge_frame", 0, 4, 0, ""),
-    range("merge_shape", 0, 4, 0, ""),
+    range("merge_frame", 0, 11, 0, ""),
+    range("merge_shape", 0, 11, 0, ""),
     range("merge_fill", 0, 2, 0, ""),
-    range("merge_fps", 0, 3, 0, ""),
-    stepped(5, range("merge_quality", 10, 100, 90, "")),
+    range("merge_fps", 0, 9, 0, ""),
+    stepped(5, range("merge_video_quality", 10, 100, 100, "")),
     range("merge_join", 0, 2, 0, ""),
     range("merge_cross", 1, 50, 10, SECONDS),
     range("merge_sound_join", 0, 2, 0, ""),
@@ -264,6 +269,7 @@ const NUMS: [Range; 44] = [
     range("preview_opacity", 0, 100, 100, "%"),
     range("preview_blur", 0, 60, 20, " px"),
     range("options_width", 248, 420, 264, " px"),
+    range("preview_volume", 0, 100, 70, "%"),
 ];
 
 #[derive(Clone, Copy, PartialEq, Debug)]

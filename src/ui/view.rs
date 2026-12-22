@@ -41,6 +41,9 @@ pub mod glyph {
     pub const LEFT: char = '\u{E76B}';
     pub const RIGHT: char = '\u{E76C}';
     pub const LESS: char = '\u{E738}';
+    pub const PLAY: char = '\u{E768}';
+    pub const VOLUME: char = '\u{E767}';
+    pub const MUTE: char = '\u{E74F}';
 }
 
 pub fn category_icon(cat: Cat) -> char {
@@ -97,7 +100,7 @@ pub fn list_area(kind: MenuKind) -> Rect {
 
 pub struct Hits {
     pub areas: Vec<(Rect, Hit)>,
-    hover: Hit,
+    pub hover: Hit,
     /// Areas outside this range of y cannot be clicked.
     pub range: Option<(f32, f32)>,
 }
@@ -343,6 +346,10 @@ pub fn tip_text(s: &State, hit: Hit) -> Option<String> {
         Hit::Turn(_) => ("Turn right", None),
         Hit::Do(what) => return super::editor::tip(s, what),
         Hit::Large(false) => ("Close the preview", None),
+        Hit::Play if s.playing.is_some() => ("Stop", Some(Action::Play)),
+        Hit::Play => ("Play", Some(Action::Play)),
+        Hit::Mute if s.volume() == 0 => ("Turn the sound on", None),
+        Hit::Mute => ("Mute", None),
         Hit::Stop => ("Cancel", Some(Action::Cancel)),
         _ => return None,
     };
