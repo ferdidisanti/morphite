@@ -16,8 +16,6 @@ enum Row {
     Switch(&'static str, Flag, &'static str),
     /// The pages on a sheet. The files decide the most.
     Sheet(&'static str, Num),
-    /// A line that explains the option above it.
-    Note(&'static str),
     /// The place of the page numbers, on a drawing of a page.
     Spots(&'static str, Num),
     /// The orientation of the pages, as cards with a drawing.
@@ -36,18 +34,9 @@ fn rows(s: &State, kind: Kind) -> Vec<Row> {
             list.push(Slide("Margin", Num::MergeMargin));
             list.push(Sheet("Pages on a sheet", Num::MergeSheet));
             list.push(Spots("Page numbers", Num::MergeNumbers));
-            list.push(Pick("Order", Num::MergeOrder, &["File by file", "Alternate pages"]));
-            list.push(Note(if num(Num::MergeOrder) == 0 {
-                "All pages of the first file, then all pages of the next one."
-            } else {
-                "Page 1 of each file, then page 2 of each file. Joins a scan of the fronts with a scan of the backs."
-            }));
-            // Alternate pages have no first page of a file.
-            if num(Num::MergeOrder) == 0 {
-                list.push(Switch("Bookmark for each file", Flag::MergeBookmarks, "PDF readers list the files at the side. A click jumps to a file."));
-                list.push(Switch("Contents page", Flag::MergeContents, "Adds a first page with the name and the page number of each file."));
-                list.push(Switch("New sheet for each file", Flag::MergeEven, "For two-sided printing. Adds an empty page where a file would start on the back of another one."));
-            }
+            list.push(Switch("Bookmark for each file", Flag::MergeBookmarks, "PDF readers list the files at the side. A click jumps to a file."));
+            list.push(Switch("Contents page", Flag::MergeContents, "Adds a first page with the name and the page number of each file."));
+            list.push(Switch("New sheet for each file", Flag::MergeEven, "For two-sided printing. Adds an empty page where a file would start on the back of another one."));
         }
         Kind::Video => {
             list.push(Pick("Size", Num::MergeFrame, &["First", "Largest", "720p", "1080p", "4K"]));
@@ -94,7 +83,6 @@ fn changed(s: &State, kind: Kind) -> bool {
     let first = Settings::default();
     rows(s, kind).iter().any(|row| match row {
         Row::Pick(_, num, _) | Row::Cards(_, num, _) | Row::Slide(_, num) | Row::Sheet(_, num) | Row::Spots(_, num) => s.settings.num(*num) != first.num(*num),
-        Row::Note(_) => false,
         Row::Switch(_, flag, _) => s.settings.on(*flag) != first.on(*flag),
     })
 }
@@ -108,7 +96,6 @@ pub fn reset(s: &mut State) {
         for row in rows(s, kind) {
             match row {
                 Row::Pick(_, num, _) | Row::Cards(_, num, _) | Row::Slide(_, num) | Row::Sheet(_, num) | Row::Spots(_, num) => s.settings.set_num(num, first.num(num)),
-                Row::Note(_) => {}
                 Row::Switch(_, flag, _) => s.settings.set_flag(flag, first.on(flag)),
             }
         }
@@ -162,19 +149,23 @@ fn cards(c: &mut Canvas, hits: &mut Hits, x: f32, y: f32, w: f32, num: Num, now:
     HIGH
 }
 
-/// A drawing of a page with the six places for its number. A click on the chosen one takes the numbers away.
+/// A drawing of a page with the eight places for its number. A click on the chosen one takes the numbers away.
 /// Returns the height.
 fn spots(c: &mut Canvas, hits: &mut Hits, x: f32, y: f32, w: f32, num: Num, now: i32) -> f32 {
-    let page = rect(x + 1.0, y, 92.0, 122.0);
+    let page = rect(x + 1.0, y, 100.0, 128.0);
     c.fill(page, 4.0, c.t.ink(0.05));
     c.stroke(page, 4.0, c.t.ink(0.3));
     for i in 0..5 {
-        let wide = if i == 4 { 34.0 } else { 64.0 };
-        c.fill(rect(page.x + 14.0, page.y + 38.0 + i as f32 * 11.0, wide, 2.0), 1.0, c.t.ink(0.14));
+        let wide = if i == 4 { 20.0 } else { 38.0 };
+        c.fill(rect(page.x + 31.0, page.y + 41.0 + i as f32 * 11.0, wide, 2.0), 1.0, c.t.ink(0.14));
     }
-    for value in 1..=6 {
-        let (column, top) = ((value - 1) % 3, value > 3);
-        let r = rect(page.x + column as f32 * page.w / 3.0, if top { page.y } else { page.y + page.h - 32.0 }, page.w / 3.0, 32.0);
+    for value in 1..=8 {
+        let third = |column: i32| page.x + column as f32 * page.w / 3.0;
+        let r = match value {
+            1..=3 => rect(third(value - 1), page.y + page.h - 32.0, page.w / 3.0, 32.0),
+            4..=6 => rect(third(value - 4), page.y, page.w / 3.0, 32.0),
+            _ => rect(third((value - 7) * 2), page.y + 32.0, page.w / 3.0, page.h - 64.0),
+        };
         let on = value == now;
         let hover = hits.add(r, Hit::Set(num, if on { 0 } else { value }));
         let (mx, my) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
@@ -190,7 +181,7 @@ fn spots(c: &mut Canvas, hits: &mut Hits, x: f32, y: f32, w: f32, num: Num, now:
     }
     let at = page.x + page.w + 16.0;
     let room = x + w - at;
-    let name = ["Off", "Bottom left", "Bottom middle", "Bottom right", "Top left", "Top middle", "Top right"][now.clamp(0, 6) as usize];
+    let name = ["Off", "Bottom left", "Bottom middle", "Bottom right", "Top left", "Top middle", "Top right", "Left side", "Right side"][now.clamp(0, 8) as usize];
     c.text(name, rect(at, y, room, 22.0), Regular, 12.5, Left, c.t.ink(TEXT));
     let about = if now == 0 { "Click a dot to put the number there." } else { "Click another dot to move it." };
     let h = c.paragraph_height(about, room, 11.5);
@@ -260,12 +251,6 @@ pub fn options(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, mut y: f32, w
                 let steps = if range.step > 1 { range.steps() } else { 0 };
                 panel::slider(c, hits, s, rect(x + 8.0, y + 32.0, w - 16.0, 4.0), &[part], steps, Knob::Num(num));
                 y += 58.0;
-            }
-            Row::Note(text) => {
-                y -= 4.0;
-                let h = c.paragraph_height(text, w, 11.5);
-                c.paragraph(text, rect(x, y, w, h + 4.0), 11.5, c.t.ink(FAINT + 0.06));
-                y += h + 12.0;
             }
             Row::Sheet(name, num) => {
                 label(c, name, y);

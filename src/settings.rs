@@ -143,10 +143,8 @@ pub enum Num {
     MergeMargin,
     /// Merge: the pages on a sheet, 1 or an even number.
     MergeSheet,
-    /// Merge: no page numbers, then left, middle and right at the bottom, then the same at the top.
+    /// Merge: no page numbers, then left, middle and right at the bottom, the same at the top, then the left and the right side.
     MergeNumbers,
-    /// Merge: one file after the other (0), or one page of each in turn (1).
-    MergeOrder,
     /// Merge: the size of the first video, of the largest one, then 720p, 1080p and 4K.
     MergeFrame,
     /// Merge: the shape of the first video, then 16:9, 9:16, 1:1 and 4:5.
@@ -213,7 +211,7 @@ const fn stepped(step: i32, range: Range) -> Range {
     Range { step, ..range }
 }
 
-const NUMS: [Range; 41] = [
+const NUMS: [Range; 40] = [
     range("background", 0, 2, 0, ""),
     range("image_fit", 0, 2, 0, ""),
     range("image_blur", 0, 60, 0, " px"),
@@ -242,8 +240,7 @@ const NUMS: [Range; 41] = [
     range("merge_turn", 0, 2, 0, ""),
     range("merge_margin", 0, 50, 0, " mm"),
     range("merge_per_sheet", 1, 16, 1, ""),
-    range("merge_numbers", 0, 6, 0, ""),
-    range("merge_order", 0, 1, 0, ""),
+    range("merge_numbers", 0, 8, 0, ""),
     range("merge_frame", 0, 4, 0, ""),
     range("merge_shape", 0, 4, 0, ""),
     range("merge_fill", 0, 2, 0, ""),

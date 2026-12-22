@@ -110,7 +110,7 @@ struct Ui {
     /// The last click on the edge of a sidebar, to find a double-click.
     edge_click: Option<std::time::Instant>,
     /// Where the mouse took the enlarged picture, and the middle of the view at that time.
-    pan: ((f32, f32), (f32, f32)),
+    pan: ((f32, f32), (f32, f32), f32),
     /// The estimate that made the last result at full size.
     full_request: usize,
     /// The estimate and the second of the last frame that was asked for.
@@ -581,11 +581,11 @@ impl Ui {
         let mut at = s.chosen_place.map_or(At::File(s.selected), At::Place);
         let nums = MERGE_NUMS.iter().map(|n| s.settings.num(*n));
         let options: Vec<i32> = nums.chain(MERGE_FLAGS.iter().map(|f| s.settings.on(*f) as i32)).chain([s.settings.num(Num::Office)]).collect();
-        // More pixels for the zoom.
+        // More pixels for the zoom of a video.
         let mut limit = if s.large && s.lens.zoom > 1.0 { loader::FULL } else { loader::LARGE };
         let items = s.merge_items();
         let mut again = false;
-        if pages && !s.large {
+        if pages {
             limit = loader::LEAF;
             if !self.leaf_key.as_ref().is_some_and(|k| k.0 == items && k.1 == options) {
                 self.leaf_key = Some((items.clone(), options.clone()));
@@ -597,11 +597,18 @@ impl Ui {
             if s.leaves.len() > wants.len() + 16 {
                 s.leaves.retain(|p, _| wants.contains(p));
             }
+            // Only the visible pages keep many pixels, because one of them can use 100 MB.
+            let sharp = std::mem::take(&mut s.sharp_wants);
+            s.sharp.retain(|p, _| sharp.iter().any(|w| w.0 == *p));
             // The first picture after a change also tells the new sizes. Then the others follow, one at a time.
             let missing = wants.iter().find(|p| s.leaves.get(p).is_none_or(|l| l.id < from));
             let known = s.draft.is_some() && s.leaves.values().any(|l| l.id >= from);
             match missing {
-                None => return,
+                None => {
+                    let few = |w: &&(u32, u32)| s.sharp.get(&w.0).is_none_or(|l| l.id < from || l.limit < w.1);
+                    let Some((page, side)) = sharp.iter().find(few) else { return };
+                    (at, limit) = (At::Place(*page as f64), *side);
+                }
                 Some(p) if known || s.chosen_place.is_some() => at = At::Place(*p as f64),
                 Some(_) => at = At::File(s.selected),
             }
@@ -642,14 +649,15 @@ impl Ui {
                 };
                 let (loud, shot) = match d.look {
                     Drawing::Sound(loud) => (loud, None),
-                    Drawing::Picture(p) if d.limit == loader::LEAF => {
+                    Drawing::Picture(p) if d.pages > 0 => {
                         s.leaves.retain(|n, _| *n < d.pages);
-                        s.leaves.insert(d.place as u32, Leaf { id, picture: p });
+                        let list = if d.limit == loader::LEAF { &mut s.leaves } else { &mut s.sharp };
+                        list.insert(d.place as u32, Leaf { id, limit: d.limit, picture: p });
                         (vec![], None)
                     }
                     Drawing::Picture(p) => (vec![], Some(Shot::new(p))),
                 };
-                if d.limit != loader::LEAF {
+                if d.pages == 0 {
                     s.before = Some((PathBuf::new(), d.place, shot));
                 }
                 s.draft = Some(Draft {
@@ -738,13 +746,14 @@ impl Ui {
 
     fn show_large(&mut self, on: bool) {
         let s = &mut self.state;
-        if on && !s.large && s.merge() && s.in_pages() && s.draft.as_ref().is_some_and(|d| d.pages > 0) {
-            // The large preview shows one page, the current one of the document.
+        if on && !s.large && s.scrolls() {
+            // The large preview starts at the current page of the document.
             s.chosen_place = Some(s.scroll.page as f64);
         }
         s.large = on && !s.files.is_empty();
         if !s.large {
             s.lens.zoom = 1.0;
+            s.sharp.clear();
             s.full = [None, None];
             s.need_full = false;
             self.full_request = usize::MAX;
@@ -1282,12 +1291,11 @@ impl Ui {
     }
 
     fn zoom_look(&mut self, step: i32) {
-        let lens = &mut self.state.lens;
         let next = match step {
             0 => 1.0,
-            _ => lens.zoom * 1.5f32.powi(step),
+            _ => self.state.lens.zoom * 1.5f32.powi(step),
         };
-        lens.zoom_to(next, None);
+        self.state.zoom_look(next, None);
         redraw(self.main);
     }
 
@@ -1409,7 +1417,7 @@ impl Ui {
             }
             Knob::Place if pages => s.chosen_place = Some(whole.clamp(1.0, last) - 1.0),
             Knob::Place => s.chosen_place = Some(value.clamp(first, (last - 0.1).max(0.0))),
-            Knob::Zoom => s.lens.zoom_to(value as f32 / 100.0, None),
+            Knob::Zoom => s.zoom_look(value as f32 / 100.0, None),
             Knob::Split | Knob::Pan | Knob::Edge(_) | Knob::Name | Knob::Part => {}
         }
     }
@@ -1454,7 +1462,11 @@ impl Ui {
         match knob {
             Knob::Split => return s.lens.split = ((x - s.lens.shown.x) / s.lens.shown.w.max(1.0)).clamp(0.0, 1.0),
             Knob::Pan => {
-                let (from, center) = self.pan;
+                let (from, center, top) = self.pan;
+                if s.scrolls() {
+                    s.lens.center.0 = center.0 - (x - from.0) / s.scroll.wide.max(1.0);
+                    return s.scroll_to(top - (y - from.1));
+                }
                 let p = s.lens.place;
                 return s.lens.center = (center.0 - (x - from.0) / p.w, center.1 - (y - from.1) / p.h);
             }
@@ -1506,7 +1518,7 @@ impl Ui {
                 s.options.set(control, stops[(part * (stops.len() - 1) as f32).round() as usize]);
             }
             Knob::Place => s.chosen_place = Some(if pages { place - 1.0 } else { place.min((last - 0.1).max(0.0)) }),
-            Knob::Zoom => s.lens.zoom_to(MAX_LENS.powf(part), None),
+            Knob::Zoom => s.zoom_look(MAX_LENS.powf(part), None),
             Knob::Split | Knob::Pan | Knob::Edge(_) | Knob::Name | Knob::Part => {}
         }
     }
@@ -1550,7 +1562,7 @@ impl Ui {
         let hit = if knob == Knob::Pan { Hit::Look } else { Hit::Slide(knob) };
         self.drag = self.areas[0].iter().rev().find(|a| a.1 == hit).map(|a| (knob, a.0));
         self.old_options = self.state.options;
-        self.pan = (self.point(lparam), self.state.lens.center);
+        self.pan = (self.point(lparam), self.state.lens.center, self.state.scroll.at);
         self.state.held_end = false;
         if knob == Knob::Split {
             self.state.held = Some((knob, 0.0));
@@ -1884,6 +1896,19 @@ impl Ui {
             // Keys without Ctrl or Alt type into the search field of the settings.
             _ if self.state.page.is_some() && bare && !(0x70..=0x87).contains(&key.0) => {}
             _ if found.is_some() => return self.act(found?),
+            VK_UP | VK_DOWN | VK_PRIOR | VK_NEXT | VK_HOME | VK_END if self.state.large && self.state.scrolls() => {
+                let s = &mut self.state;
+                let page = s.scroll.area.h * 0.9;
+                s.scroll_pages(match key {
+                    VK_UP => -60.0,
+                    VK_DOWN => 60.0,
+                    VK_PRIOR => -page,
+                    VK_NEXT => page,
+                    VK_HOME => f32::MIN,
+                    _ => f32::MAX,
+                });
+                self.redraw();
+            }
             VK_OEM_PLUS | VK_ADD if self.state.large => self.zoom_look(1),
             VK_OEM_MINUS | VK_SUBTRACT if self.state.large => self.zoom_look(-1),
             VK_0 | VK_NUMPAD0 if self.state.large => self.zoom_look(0),
@@ -2538,8 +2563,13 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                     } else if ui.state.large {
                         // While the mouse holds the picture or the line, the wheel would move it away.
                         if ui.drag.is_none() {
-                            let lens = &mut ui.state.lens;
-                            lens.zoom_to(lens.zoom * 1.2f32.powf(delta), Some((x, y)));
+                            let s = &mut ui.state;
+                            // A document scrolls, and zooms with Ctrl (the 8), as in a PDF reader.
+                            if s.scrolls() && wparam.0 & 8 == 0 {
+                                s.scroll_pages(-delta * 120.0);
+                            } else {
+                                s.zoom_look(s.lens.zoom * 1.2f32.powf(delta), Some((x, y)));
+                            }
                         }
                     } else {
                         let s = &mut ui.state;

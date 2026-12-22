@@ -23,10 +23,9 @@ pub struct Layout {
     pub margin: f64,
     /// Pages on one sheet: 1 or an even number.
     pub sheet: usize,
-    /// 0 has no page numbers, then left, middle and right at the bottom, then the same at the top.
+    /// 0 has no page numbers, then left, middle and right at the bottom, the same at the top,
+    /// and then halfway up at the left and the right side.
     pub numbers: usize,
-    /// Takes one page of each file in turn.
-    pub alternate: bool,
     pub bookmarks: bool,
     pub contents: bool,
     /// Every file starts on the front of a sheet.
@@ -53,31 +52,38 @@ impl Layout {
         // Every digit of Helvetica is this wide.
         let wide = digits as f64 * size * 0.556;
         let side = (size * 3.0).max(self.margin);
-        let x = match self.numbers.saturating_sub(1) % 3 {
-            0 => side,
-            1 => (w - wide) / 2.0,
-            _ => w - side - wide,
+        // At the sides the number stands in the middle of the margin, not on the page.
+        let beside = (self.margin / 2.0 - wide / 2.0).max(size * 1.6);
+        let x = match self.numbers {
+            7 => beside,
+            8 => w - beside - wide,
+            n => match n.saturating_sub(1) % 3 {
+                0 => side,
+                1 => (w - wide) / 2.0,
+                _ => w - side - wide,
+            },
         };
         let edge = (self.margin / 2.0 - size * 0.35).max(size * 1.6);
         // The letters are about 0.7 of their size high.
-        let up = if self.numbers > 3 { h - edge - size * 0.7 } else { edge };
+        let up = match self.numbers {
+            0..4 => edge,
+            4..7 => h - edge - size * 0.7,
+            _ => (h - size * 0.7) / 2.0,
+        };
         Spot { x, up, size }
     }
 
     pub fn new(s: &Settings) -> Self {
         let num = |n| s.num(n) as usize;
-        let alternate = num(Num::MergeOrder) == 1;
         Layout {
             paper: num(Num::MergePaper),
             turn: num(Num::MergeTurn),
             margin: s.num(Num::MergeMargin) as f64 * MM,
             sheet: full_sheet(num(Num::MergeSheet)),
             numbers: num(Num::MergeNumbers),
-            alternate,
-            // With alternating pages no file has a first page to point to.
-            bookmarks: s.on(Flag::MergeBookmarks) && !alternate,
-            contents: s.on(Flag::MergeContents) && !alternate,
-            even: s.on(Flag::MergeEven) && !alternate,
+            bookmarks: s.on(Flag::MergeBookmarks),
+            contents: s.on(Flag::MergeContents),
+            even: s.on(Flag::MergeEven),
         }
     }
 
@@ -224,15 +230,7 @@ pub fn join(sources: Vec<Source>, layout: &Layout) -> Result<Joined, String> {
         marks.push(found);
     }
 
-    let mut pages: Vec<Page> = vec![];
-    if layout.alternate {
-        let longest = lists.iter().map(Vec::len).max().unwrap_or(0);
-        for i in 0..longest {
-            pages.extend(lists.iter().enumerate().filter_map(|(file, l)| Some(Page { id: *l.get(i)?, file, blank: false })));
-        }
-    } else {
-        pages.extend(lists.iter().enumerate().flat_map(|(file, l)| l.iter().map(move |id| Page { id: *id, file, blank: false })));
-    }
+    let mut pages: Vec<Page> = lists.iter().enumerate().flat_map(|(file, l)| l.iter().map(move |id| Page { id: *id, file, blank: false })).collect();
     let began: Vec<Option<ObjectId>> = lists.iter().map(|l| l.first().copied()).collect();
     let broken = |e: lopdf::Error| format!("Cannot join the pages: {e}");
     // A page can appear twice. The second one needs its own object.
@@ -771,7 +769,7 @@ fn font(doc: &mut Document) -> ObjectId {
     doc.add_object(font)
 }
 
-/// Writes the number of a page near its lower or upper edge.
+/// Writes the number of a page near one of its edges.
 fn number(doc: &mut Document, id: ObjectId, n: usize, layout: &Layout, font: ObjectId) -> Res<()> {
     let (box_, turns, _) = shape(doc, id);
     let (x, y, w, h) = box_;
@@ -1270,11 +1268,10 @@ mod tests {
         let spot = |numbers| Layout { numbers, ..plain() }.number_spot((600.0, 800.0), 1);
         assert!(spot(1).x < spot(2).x && spot(2).x < spot(3).x && spot(4).x == spot(1).x);
         assert!(spot(3).up < 50.0 && spot(6).up > 750.0 && spot(6).up + 10.0 < 800.0);
-    }
-
-    #[test]
-    fn alternate_takes_turns() {
-        let (_, sizes) = made(vec![source(3, ""), source(2, "2-1")], &Layout { alternate: true, ..plain() });
-        assert_eq!(sizes.iter().map(|s| s.0).collect::<Vec<_>>(), [100, 101, 101, 100, 102]);
+        assert!(spot(7).x < 50.0 && spot(8).x > 550.0 && spot(8).x + 6.0 < 600.0);
+        assert!((spot(7).up - 396.0).abs() < 1.0 && spot(8).up == spot(7).up);
+        // With a margin, the number stays outside the page.
+        let wide = Layout { numbers: 7, margin: 60.0, ..plain() }.number_spot((600.0, 800.0), 3);
+        assert!(wide.x > 0.0 && wide.x + 3.0 * wide.size * 0.556 < 60.0, "{}", wide.x);
     }
 }
