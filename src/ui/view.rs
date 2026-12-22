@@ -219,12 +219,19 @@ pub fn toggle(c: &mut Canvas, hits: &mut Hits, right: f32, y: f32, on: bool, hit
 /// Draws the main window.
 pub fn main_window(c: &mut Canvas, s: &mut State, maximized: bool, hits: &mut Hits) {
     let all = rect(0.0, 0.0, c.w, c.h);
+    // Behind a solid preview, or with a blurred picture from a moment ago, nobody sees the window.
+    let (part, blur) = (s.settings.num(Num::PreviewOpacity), s.settings.num(Num::PreviewBlur));
+    let hidden = s.large && s.page.is_none() && (part >= 100 || blur > 0 && c.frosted(blur as f32));
+    if hidden {
+        c.hide(true);
+    }
     background(c, s, all);
     s.leaf_wants = [vec![], vec![]];
     s.sharp_wants.clear();
     s.scroll.area = Rect::default();
     s.editor.side = Rect::default();
     s.editor.pages.clear();
+    s.editor.options = Rect::default();
 
     // Without room for both sides, the details stay.
     let details = s.settings.on(Flag::Panel) && c.w >= PANEL_MIN + CENTER;
@@ -264,6 +271,9 @@ pub fn main_window(c: &mut Canvas, s: &mut State, maximized: bool, hits: &mut Hi
             }
         }
     }
+    if hidden {
+        c.hide(false);
+    }
     if s.large && s.page.is_none() {
         panel::large_preview(c, s, hits);
     }
@@ -278,16 +288,27 @@ pub fn main_window(c: &mut Canvas, s: &mut State, maximized: bool, hits: &mut Hi
     }
 
     let size = if maximized { glyph::RESTORE } else { glyph::MAXIMIZE };
+    let ink = c.t.ink;
+    if s.large && s.page.is_none() && s.editor.options.w == 0.0 {
+        c.t.ink = panel::preview_ink(c, s);
+    }
     let x = window_buttons(c, hits, &[(glyph::CLOSE, Hit::Close), (size, Hit::Maximize), (glyph::MINIMIZE, Hit::Minimize)]);
     if s.large && s.page.is_none() {
-        icon_button(c, hits, rect(x - 44.0, 8.0, 36.0, 28.0), glyph::REMOVE, 12.0, Hit::Large(false));
+        let mut end = x;
         if s.edits() {
-            let on = s.settings.on(Flag::EditorOptions);
-            layout_button(c, hits, rect(x - 84.0, 8.0, 36.0, 28.0), true, on, Hit::Do(Do::Options));
+            layout_button(c, hits, rect(x - 44.0, 8.0, 36.0, 28.0), true, s.editor.options.w > 0.0, Hit::Do(Do::Options));
+            end -= 40.0;
         }
+        // The options have the buttons of the window. This one belongs to the document.
+        if s.editor.options.w > 0.0 {
+            end = s.editor.options.x;
+            c.t.ink = panel::preview_ink(c, s);
+        }
+        icon_button(c, hits, rect(end - 44.0, 8.0, 36.0, 28.0), glyph::REMOVE, 12.0, Hit::Large(false));
     } else if s.page.is_none() {
         layout_button(c, hits, rect(x - 44.0, 8.0, 36.0, 28.0), true, details, Hit::Toggle(Flag::Panel));
     }
+    c.t.ink = ink;
     tip(c, s, hits);
 }
 
@@ -1219,6 +1240,8 @@ pub const PAGES: [(char, &str); 8] = [
 
 const BACKGROUNDS: &[u32] = &[0x0B0A10, 0x17171B, 0x0C1A2B, 0x0E1F19, 0x26121C, 0x21160F, 0xE8E4DB, 0xFFFFFF];
 const ACCENTS: &[u32] = &[0x7C5CFF, 0x3B82F6, 0x14B8A6, 0x22C55E, 0xEAB308, 0xF97316, 0xEF4444, 0xEC4899];
+/// The colors behind the pages of the large preview.
+pub const PREVIEWS: &[u32] = &[crate::settings::AUTO, 0x000000, 0x17171B, 0x0C1A2B, 0x0E1F19, 0x26121C, 0x5F6368, 0xE8E4DB, 0xFFFFFF];
 const INKS: &[u32] = &[crate::settings::AUTO, 0xF5F1EA, 0xFFD9A0, 0xA8D8FF, 0xB8F0C8, 0xF3B8D8, 0x1B1B22];
 
 fn page_rows(s: &State, page: usize) -> Vec<(&'static str, Vec<Row>)> {
@@ -1269,6 +1292,13 @@ fn page_rows(s: &State, page: usize) -> Vec<(&'static str, Vec<Row>)> {
             if set.num(Num::Pattern) > 0 {
                 pattern.push(row("Strength", "", Slider(Num::PatternStrength)));
             }
+            let mut large = vec![
+                row("Color behind it", "A is automatic", Colors(Paint::Preview, PREVIEWS)),
+                row("Opacity of the color", "Lower values show the window behind it", Slider(Num::PreviewOpacity)),
+            ];
+            if set.num(Num::PreviewOpacity) < 100 {
+                large.push(row("Blur of the window", "", Slider(Num::PreviewBlur)));
+            }
             let font = if set.font.is_empty() { "Windows default".into() } else { set.font.clone() };
             vec![
             ("Colors", vec![
@@ -1280,6 +1310,7 @@ fn page_rows(s: &State, page: usize) -> Vec<(&'static str, Vec<Row>)> {
             ]),
             ("Background", main),
             ("Pattern", pattern),
+            ("Large preview", large),
             ("Panels", vec![
                 row("Opacity", "Lower values show more background", Slider(Num::PanelOpacity)),
                 row("Round corners", "", Slider(Num::Radius)),
@@ -1429,6 +1460,8 @@ const ALSO: &[(&str, &str)] = &[
     ("Text", "colour"),
     ("Type", "colour wallpaper picture transparent blur mica"),
     ("Opacity", "transparency"),
+    ("Color behind it", "colour background large preview editor"),
+    ("Opacity of the color", "transparency background large preview editor"),
     ("Style", "pattern background"),
     ("Interface size", "scale bigger smaller"),
     ("Sidebar", "hide show"),

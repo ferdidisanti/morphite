@@ -6,7 +6,7 @@ use super::panel;
 use super::state::{Hit, Knob, State};
 use super::view::*;
 use crate::engine::ink::{self, Grip, Ink, Kind, Look, Matrix, Point};
-use crate::settings::{Flag, Num};
+use crate::settings::{AUTO, Flag, Num, Paint};
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -62,22 +62,11 @@ fn kind_name(kind: Kind) -> &'static str {
     }
 }
 
-/// The colors of the menu.
-const NAMED: [(u32, &str); 7] =
-    [(0x1A1A1A, "Black"), (0xE5484D, "Red"), (0xF76B15, "Orange"), (0xFFD60A, "Yellow"), (0x30A46C, "Green"), (0x0090FF, "Blue"), (0xFFFFFF, "White")];
-
 /// The colors of the options panel, five in a row.
 const COLORS: [u32; 20] = [
     0x1A1A1A, 0x5F6368, 0x9AA0A6, 0xDADCE0, 0xFFFFFF, 0xF28B82, 0xFDD663, 0x81C995, 0x78D9EC, 0x8AB4F8, 0xE5484D, 0xFFD60A, 0x30A46C, 0x24C1E0,
     0x0090FF, 0xC5221F, 0xF76B15, 0x188038, 0x8E4EC6, 0x1967D2,
 ];
-
-const WIDTHS: [&str; 4] = ["Thin", "Medium", "Thick", "Extra thick"];
-
-/// The four widths of the menu, in points on a page that is as wide as A4.
-fn widths(kind: Kind) -> [f32; 4] {
-    if kind == Kind::Marker { [8.0, 14.0, 24.0, 36.0] } else { [1.0, 3.0, 6.0, 12.0] }
-}
 
 /// The smallest and the largest size.
 fn size_range(kind: Option<Kind>) -> (f32, f32) {
@@ -148,21 +137,11 @@ pub enum Dial {
     Alpha,
 }
 
-/// A menu over the bar.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Pop {
-    Shapes,
-    Colors,
-    Style,
-}
-
 /// What a button of the editor does.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Do {
     Tool(InkTool),
-    Open(Pop),
     Color(u32),
-    Width(usize),
     Straight(bool),
     Fill(bool),
     Bold,
@@ -173,7 +152,6 @@ pub enum Do {
     Font,
     /// The eraser takes only what it touches.
     Part(bool),
-    Remove,
     Undo,
     Redo,
     /// Changes between the whole page and its width.
@@ -221,7 +199,6 @@ pub struct Editor {
     /// The shape on the button of the bar.
     shape: Kind,
     styles: [Style; 8],
-    pub open: Option<Pop>,
     pub inks: Inks,
     past: Vec<Inks>,
     next: Vec<Inks>,
@@ -253,8 +230,10 @@ pub struct Editor {
     pub side_at: f32,
     pub side_room: f32,
     side_page: usize,
-    /// The options at the right, when they are on screen.
-    pub options: bool,
+    /// The options at the right: their place, how far they are scrolled, and how far they can go.
+    pub options: Rect,
+    pub options_at: f32,
+    pub options_room: f32,
 }
 
 impl Default for Editor {
@@ -263,7 +242,6 @@ impl Default for Editor {
             tool: InkTool::Select,
             shape: Kind::Box,
             styles: KINDS.map(Style::new),
-            open: None,
             inks: vec![],
             past: vec![],
             next: vec![],
@@ -285,7 +263,9 @@ impl Default for Editor {
             side_at: 0.0,
             side_room: 0.0,
             side_page: usize::MAX,
-            options: false,
+            options: Rect::default(),
+            options_at: 0.0,
+            options_room: 0.0,
         }
     }
 }
@@ -446,7 +426,7 @@ impl State {
     pub fn pick_tool(&mut self, tool: InkTool) {
         self.finish_text();
         let e = &mut self.editor;
-        (e.open, e.picked, e.tool) = (None, None, tool);
+        (e.picked, e.tool) = (None, tool);
         if let InkTool::Draw(kind) = tool
             && SHAPES.contains(&kind)
         {
@@ -551,25 +531,7 @@ impl State {
     pub fn act_ink(&mut self, what: Do) {
         match what {
             Do::Tool(tool) => self.pick_tool(tool),
-            Do::Open(pop) => {
-                let open = self.editor.open.replace(pop);
-                if open == Some(pop) {
-                    self.editor.open = None;
-                }
-                // The button of the shapes also takes the last shape.
-                if pop == Pop::Shapes && self.editor.open.is_some() {
-                    self.pick_tool(InkTool::Draw(self.editor.shape));
-                    self.editor.open = Some(pop);
-                }
-            }
-            Do::Color(color) => {
-                self.restyle(|s| s.color = color);
-                self.editor.open = None;
-            }
-            Do::Width(i) => {
-                let size = self.editor.kind().map_or(3.0, |k| widths(k)[i.min(3)]);
-                self.set_dial(Dial::Size, size);
-            }
+            Do::Color(color) => self.restyle(|s| s.color = color),
             Do::Straight(on) => self.restyle(|s| s.straight = on),
             Do::Fill(on) => self.restyle(|s| s.fill = on),
             Do::Bold => self.restyle(|s| s.look.bold = !s.look.bold),
@@ -578,7 +540,6 @@ impl State {
             Do::Strike => self.restyle(|s| s.look.strike = !s.look.strike),
             Do::Align(align) => self.restyle(|s| s.look.align = align),
             Do::Part(on) => self.editor.part = on,
-            Do::Remove => self.remove_ink(),
             Do::Undo => self.undo_ink(false),
             Do::Redo => self.undo_ink(true),
             Do::Fit => {
@@ -614,10 +575,6 @@ impl State {
     pub fn press_ink(&mut self, x: f32, y: f32, shift: bool) -> Press {
         self.editor.blank = false;
         self.editor.mouse = (x, y);
-        // The first press next to a menu closes it.
-        if self.editor.open.take().is_some() {
-            return Press::Done;
-        }
         if !self.edits() || self.running.is_some() {
             self.editor.blank = !self.editor.pages.iter().any(|p| p.1.contains(x, y));
             return Press::Pan;
@@ -1084,7 +1041,7 @@ fn thumbnails(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
     }
     e.side_at = e.side_at.clamp(0.0, e.side_room);
     let at = e.side_at;
-    side_plate(c, hits, area);
+    side_plate(c, hits, rect(area.x, 0.0, area.w, c.h));
     c.clip(area);
     hits.range = Some((area.y, area.y + area.h));
     for (i, (top, w, h)) in places.into_iter().enumerate() {
@@ -1116,7 +1073,8 @@ fn thumbnails(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
 
 /// The background of the panels at both sides.
 fn side_plate(c: &Canvas, hits: &mut Hits, area: Rect) {
-    hits.add(area, Hit::Modal);
+    // Above, the mouse still moves the window.
+    hits.add(rect(area.x, TITLE_HEIGHT, area.w, area.h - TITLE_HEIGHT), Hit::Modal);
     c.fill(area, 0.0, c.t.base.mix(c.t.ink, 0.045).alpha(1.0));
 }
 
@@ -1124,9 +1082,9 @@ fn side_plate(c: &Canvas, hits: &mut Hits, area: Rect) {
 fn edge(c: &Canvas, s: &State, hits: &mut Hits, x: f32, knob: Knob) {
     let hover = hits.add(rect(x - 4.0, TITLE_HEIGHT, 8.0, c.h - TITLE_HEIGHT), Hit::Slide(knob));
     if hover || s.held.is_some_and(|h| h.0 == knob) {
-        c.fill(rect(x - 1.0, TITLE_HEIGHT, 2.0, c.h - TITLE_HEIGHT), 0.0, c.t.accent.alpha(1.0));
+        c.fill(rect(x - 1.0, 0.0, 2.0, c.h), 0.0, c.t.accent.alpha(1.0));
     } else {
-        c.fill(rect(x - 0.5, TITLE_HEIGHT, 1.0, c.h - TITLE_HEIGHT), 0.0, c.t.ink(0.13));
+        c.fill(rect(x - 0.5, 0.0, 1.0, c.h), 0.0, c.t.ink(0.13));
     }
 }
 
@@ -1149,7 +1107,6 @@ pub fn editor(c: &mut Canvas, s: &mut State, hits: &mut Hits) {
     let many = s.draft.as_ref().is_some_and(|d| d.pages > 1);
     let shown = s.settings.on(Flag::EditorPages) && many && c.w - right >= 560.0;
     let left = if shown { wish(s, Num::PagesWidth).min(c.w - right - 420.0) } else { 0.0 };
-    s.editor.options = options;
     panel::document(c, s, hits, rect(left, TITLE_HEIGHT, c.w - left - right, high), true);
     c.clip(rect(left, TITLE_HEIGHT, c.w - left - right, high));
     marks(c, s);
@@ -1159,12 +1116,11 @@ pub fn editor(c: &mut Canvas, s: &mut State, hits: &mut Hits) {
         edge(c, s, hits, left, Knob::Pages);
     }
     if options {
-        let area = rect(c.w - right, TITLE_HEIGHT, right, high);
+        let area = rect(c.w - right, 0.0, right, c.h);
         side_plate(c, hits, area);
         options_panel(c, s, hits, area);
         edge(c, s, hits, area.x, Knob::Edge(true));
     }
-    c.fill(rect(0.0, TITLE_HEIGHT - 1.0, c.w, 1.0), 0.0, c.t.ink(0.10));
     bar(c, s, hits, left, c.w - right);
 }
 
@@ -1255,9 +1211,7 @@ fn bar(c: &mut Canvas, s: &mut State, hits: &mut Hits, left: f32, right: f32) {
     let of_w = c.measure(&of, Regular, 12.5);
     let page_w = c.measure(&pages.to_string(), Regular, 12.5).max(12.0) + 18.0 + of_w;
     let line = 13.0;
-    let options = s.editor.options;
-    let looks = if options { 0.0 } else { BUTTON * 2.0 + line };
-    let base = 10.0 + BUTTON * 6.0 + line + looks + BUTTON * 2.0;
+    let base = 10.0 + BUTTON * 6.0 + line + BUTTON * 2.0;
     let room = right - left - 16.0;
     // Without room the page goes first, then the zoom. Ctrl and the mouse wheel still work.
     let (with_page, with_zoom) = (line + page_w, line + ZOOM + BUTTON + 2.0);
@@ -1276,55 +1230,12 @@ fn bar(c: &mut Canvas, s: &mut State, hits: &mut Hits, left: f32, right: f32) {
         rect(*x - BUTTON + 1.0, y + 1.0, BUTTON - 2.0, BUTTON - 2.0)
     };
     let tool = s.editor.tool;
-    let mut shapes = Rect::default();
     for one in [InkTool::Select, InkTool::Draw(Kind::Pen), InkTool::Draw(Kind::Marker), InkTool::Draw(s.editor.shape), InkTool::Draw(Kind::Text), InkTool::Eraser] {
         let b = slot(&mut x);
-        let shape = matches!(one, InkTool::Draw(k) if SHAPES.contains(&k));
-        let what = if shape && !options { Do::Open(Pop::Shapes) } else { Do::Tool(one) };
-        let ink = press(c, hits, b, tool == one, what);
+        let ink = press(c, hits, b, tool == one, Do::Tool(one));
         tool_icon(c, one, b, ink);
-        if shape {
-            shapes = b;
-            // A small corner tells that there are more shapes.
-            let (x, y) = (b.x + b.w - 4.0, b.y + b.h - 4.0);
-            c.sketch(x, y, &[(-3.0, 0.0), (0.0, -3.0), (0.0, 0.0)], true, 0.8, ink.alpha(0.7));
-        }
     }
     split(c, &mut x);
-    let (mut colors, mut style) = (Rect::default(), Rect::default());
-    if !options {
-        colors = slot(&mut x);
-        let look = s.editor.style().map(|l| l.color);
-        let open = s.editor.open;
-        if let Some(color) = look {
-            press(c, hits, colors, false, Do::Open(Pop::Colors));
-            if open == Some(Pop::Colors) {
-                c.fill(colors, 8.0, c.t.ink(0.14));
-            }
-            let (x, y) = middle(colors);
-            dot(c, x, y, 8.0, color);
-        } else {
-            let (x, y) = middle(colors);
-            c.ring(x, y, 7.5, 1.4, c.t.ink(0.2));
-        }
-        style = slot(&mut x);
-        let can = s.editor.kind().is_some() || tool == InkTool::Eraser;
-        let ink = if can { press(c, hits, style, false, Do::Open(Pop::Style)) } else { c.t.ink(0.2) };
-        if open == Some(Pop::Style) && can {
-            c.fill(style, 8.0, c.t.ink(0.14));
-        }
-        let (mx, my) = middle(style);
-        match s.editor.kind() {
-            Some(Kind::Text) => c.text("Aa", style, Medium, 14.0, Center, ink),
-            Some(kind) if kind != Kind::Step => {
-                let i = widths(kind).iter().rposition(|w| *w <= s.dial(Dial::Size) + 0.01).unwrap_or(0);
-                let h = [2.0, 4.0, 7.0, 11.0][i];
-                c.fill(rect(mx - 9.0, my - h / 2.0, 18.0, h), h / 2.0 * s.dial(Dial::Round) / 100.0, ink);
-            }
-            _ => c.icon('\u{E9E9}', style, 15.0, ink),
-        }
-        split(c, &mut x);
-    }
     for (what, icon, can) in [(Do::Undo, glyph::UNDO, !s.editor.past.is_empty()), (Do::Redo, '\u{E7A6}', !s.editor.next.is_empty())] {
         let b = slot(&mut x);
         // A text that has just begun counts as a step too.
@@ -1347,41 +1258,6 @@ fn bar(c: &mut Canvas, s: &mut State, hits: &mut Hits, left: f32, right: f32) {
         fit_icon(c, b, !s.editor.fit_wide, ink);
     }
 
-    let pop = |w: f32, h: f32, over: Rect| rect((over.x + over.w / 2.0 - w / 2.0).clamp(8.0, c.w - w - 8.0).round(), (r.y - h - 8.0).max(TITLE_HEIGHT), w, h);
-    match s.editor.open {
-        Some(Pop::Shapes) => {
-            let area = pop(190.0, SHAPES.len() as f32 * ROW_HIGH + 12.0, shapes);
-            plate(c, hits, area);
-            for (i, kind) in SHAPES.into_iter().enumerate() {
-                let one = InkTool::Draw(kind);
-                let row = rect(area.x + 6.0, area.y + 6.0 + i as f32 * ROW_HIGH, area.w - 12.0, ROW_HIGH);
-                let ink = list_row(c, hits, row, kind_name(kind), tool == one, Do::Tool(one));
-                tool_icon(c, one, rect(row.x + 4.0, row.y, 28.0, row.h), ink);
-                c.text(&one.key().to_string(), rect(row.x + row.w - 48.0, row.y, 18.0, row.h), Regular, 11.5, Center, c.t.ink(FAINT));
-            }
-        }
-        Some(Pop::Colors) if s.editor.kind().is_some() => {
-            let area = pop(172.0, NAMED.len() as f32 * ROW_HIGH + 12.0, colors);
-            plate(c, hits, area);
-            let now = s.editor.style().map_or(0, |l| l.color);
-            for (i, (color, name)) in NAMED.into_iter().enumerate() {
-                let row = rect(area.x + 6.0, area.y + 6.0 + i as f32 * ROW_HIGH, area.w - 12.0, ROW_HIGH);
-                list_row(c, hits, row, name, now == color, Do::Color(color));
-                dot(c, row.x + 18.0, row.y + row.h / 2.0, 8.0, color);
-            }
-        }
-        Some(Pop::Style) => {
-            let rows = option_rows(s, true);
-            if rows.is_empty() {
-                return;
-            }
-            let high = rows.iter().map(Row::height).sum::<f32>() + 16.0;
-            let area = pop(236.0, high, style);
-            plate(c, hits, area);
-            draw_rows(c, s, hits, &rows, rect(area.x + 14.0, area.y + 8.0, area.w - 28.0, high));
-        }
-        _ => {}
-    }
 }
 
 /// A page with arrows to the sides, or up and down. It shows what the button does.
@@ -1395,25 +1271,30 @@ fn fit_icon(c: &Canvas, r: Rect, wide: bool, ink: Color) {
     c.sketch(x, y, &[(2.4, -2.4), (4.8, 0.0), (2.4, 2.4)].map(turn), false, 1.4, ink);
 }
 
-const ROW_HIGH: f32 = 32.0;
-
-/// A row of a menu with room for an icon at the left, and a check at the active one.
-fn list_row(c: &mut Canvas, hits: &mut Hits, r: Rect, name: &str, on: bool, what: Do) -> Color {
-    let hover = hits.add(r, Hit::Do(what));
-    if hover {
-        c.fill(r, 7.0, c.t.ink(0.09));
-    }
-    c.text(name, rect(r.x + 38.0, r.y, r.w - 60.0, r.h), Regular, 13.0, Left, c.t.ink(TEXT));
-    if on {
-        c.icon(glyph::CHECK, rect(r.x + r.w - 28.0, r.y, 24.0, r.h), 12.0, c.t.accent.alpha(1.0));
-    }
-    c.t.ink(TEXT)
-}
-
 /// A color as a round spot. The edge keeps black and white visible on every theme.
 fn dot(c: &Canvas, x: f32, y: f32, radius: f32, color: u32) {
     c.circle(x, y, radius + 1.0, c.t.ink(0.4));
     c.circle(x, y, radius, Color::rgb(color));
+}
+
+const SPACE: f32 = 14.0;
+/// The height of a row of colors.
+const SPOT: f32 = 32.0;
+
+/// The middle of a color, five in a row. The outer ones touch the edges of the other options.
+fn spot(x: f32, y: f32, w: f32, i: usize) -> Point {
+    (x + 10.5 + (i % 5) as f32 * (w - 21.0) / 4.0, y + 24.0 + (i / 5) as f32 * SPOT + SPOT / 2.0)
+}
+
+/// Finds the mouse over a color and draws a ring around it, or around the active one.
+fn spot_ring(c: &Canvas, hits: &mut Hits, (x, y): Point, on: bool, hit: Hit) -> bool {
+    let hover = hits.add(rect(x - 16.0, y - 16.0, 32.0, 32.0), hit);
+    if on {
+        c.ring(x, y, 13.5, 2.0, c.t.accent.alpha(1.0));
+    } else if hover {
+        c.ring(x, y, 13.0, 1.5, c.t.ink(0.35));
+    }
+    hover
 }
 
 /// A part of the options.
@@ -1421,15 +1302,16 @@ fn dot(c: &Canvas, x: f32, y: f32, radius: f32, color: u32) {
 enum Row {
     Shapes,
     Colors,
-    /// The four widths with their names.
-    Widths,
     Slider(&'static str, Dial),
+    /// The color behind the pages.
+    Backdrop,
+    Number(&'static str, Num),
+    Title(&'static str),
     /// Two choices next to each other.
     Pair(&'static str, [(&'static str, bool, Do); 2]),
     Font,
     /// Bold, italic, underline and strikethrough, then the sides.
     Letters,
-    Remove,
     Note(&'static str),
     Gap,
 }
@@ -1437,26 +1319,32 @@ enum Row {
 impl Row {
     fn height(&self) -> f32 {
         match self {
-            Row::Shapes => 48.0,
-            Row::Colors => 4.0 * 34.0 + 30.0,
-            Row::Widths => 4.0 * ROW_HIGH,
-            Row::Slider(..) => 54.0,
-            Row::Pair(..) => 62.0,
-            Row::Font => 62.0,
-            Row::Letters => 44.0,
-            Row::Remove => 40.0,
-            Row::Note(_) => 74.0,
-            Row::Gap => 13.0,
+            // Each one ends with the same space.
+            Row::Shapes => 36.0 + SPACE,
+            Row::Colors => 24.0 + 4.0 * SPOT + SPACE - 4.0,
+            Row::Backdrop => 24.0 + 2.0 * SPOT + SPACE - 4.0,
+            Row::Slider(..) | Row::Number(..) => 43.0 + SPACE,
+            Row::Pair(..) | Row::Font => 54.0 + SPACE,
+            Row::Letters => 30.0 + SPACE,
+            Row::Title(_) => 34.0,
+            Row::Note(_) => 82.0,
+            Row::Gap => 9.0,
         }
     }
 }
 
-/// The options of the chosen drawing or of the tool. The menu of the bar has its own button for the color.
-fn option_rows(s: &State, menu: bool) -> Vec<Row> {
+/// The options of the chosen drawing or of the tool.
+fn option_rows(s: &State) -> Vec<Row> {
     let e = &s.editor;
     let Some(kind) = e.kind() else {
         if e.tool != InkTool::Eraser {
-            return if menu { vec![] } else { vec![Row::Note("Click a drawing or a text to change it. Drag it to another place, or pull its corners.")] };
+            let note = Row::Note("Click a drawing or a text to change it. Drag it to another place, or pull its corners. The Delete key removes it.");
+            let mut rows = vec![note, Row::Gap, Row::Title("Background"), Row::Backdrop, Row::Number("Opacity", Num::PreviewOpacity)];
+            // Behind a solid color there is nothing to blur.
+            if s.settings.num(Num::PreviewOpacity) < 100 {
+                rows.push(Row::Number("Blur", Num::PreviewBlur));
+            }
+            return rows;
         }
         let pair = Row::Pair("Erases", [("Whole drawing", !e.part, Do::Part(false)), ("Only a part", e.part, Do::Part(true))]);
         return if e.part { vec![pair, Row::Slider("Eraser size", Dial::Size)] } else { vec![pair] };
@@ -1464,18 +1352,15 @@ fn option_rows(s: &State, menu: bool) -> Vec<Row> {
     let style = &e.styles[kind as usize];
     let cut = e.target().is_some_and(|i| e.inks[i].1.cut.is_some());
     let mut rows = vec![];
-    if !menu {
-        if matches!(e.tool, InkTool::Draw(k) if SHAPES.contains(&k)) {
-            rows.push(Row::Shapes);
-        }
-        rows.push(Row::Colors);
+    if matches!(e.tool, InkTool::Draw(k) if SHAPES.contains(&k)) {
+        rows.push(Row::Shapes);
     }
+    rows.push(Row::Colors);
     // What the eraser cut keeps its outline. Only the color still changes.
     if !cut {
         match kind {
             Kind::Text => rows.extend([Row::Font, Row::Letters, Row::Slider("Text size", Dial::Size)]),
             Kind::Step => rows.push(Row::Slider("Size", Dial::Size)),
-            _ if menu => rows.extend([Row::Widths, Row::Gap]),
             _ => rows.push(Row::Slider("Thickness", Dial::Size)),
         }
         if kind.pen() && e.target().is_none() {
@@ -1491,9 +1376,6 @@ fn option_rows(s: &State, menu: bool) -> Vec<Row> {
         }
     }
     rows.push(Row::Slider("Opacity", Dial::Alpha));
-    if e.picked.is_some() && !menu {
-        rows.push(Row::Remove);
-    }
     rows
 }
 
@@ -1504,10 +1386,10 @@ fn draw_rows(c: &mut Canvas, s: &mut State, hits: &mut Hits, rows: &[Row], area:
     for row in rows {
         match row {
             Row::Shapes => {
-                let step = w / SHAPES.len() as f32;
+                let step = (w - 36.0) / (SHAPES.len() - 1) as f32;
                 for (i, kind) in SHAPES.into_iter().enumerate() {
                     let one = InkTool::Draw(kind);
-                    let b = rect(x + i as f32 * step + (step - 36.0) / 2.0, y + 4.0, 36.0, 36.0);
+                    let b = rect(x + i as f32 * step, y, 36.0, 36.0);
                     let ink = press(c, hits, b, s.editor.tool == one, Do::Tool(one));
                     tool_icon(c, one, b, ink);
                 }
@@ -1515,30 +1397,41 @@ fn draw_rows(c: &mut Canvas, s: &mut State, hits: &mut Hits, rows: &[Row], area:
             Row::Colors => {
                 label(c, "Color", y);
                 let now = s.editor.style().map_or(0, |l| l.color);
-                let step = (w / 5.0).min(44.0);
                 for (i, color) in COLORS.into_iter().enumerate() {
-                    let b = rect(x + (i % 5) as f32 * step, y + 26.0 + (i / 5) as f32 * 34.0, step.min(34.0), 34.0);
-                    let hover = hits.add(b, Hit::Do(Do::Color(color)));
-                    let (cx, cy) = (b.x + 14.0, b.y + 17.0);
-                    if color == now {
-                        c.ring(cx, cy, 13.5, 2.0, c.t.accent.alpha(1.0));
-                    } else if hover {
-                        c.ring(cx, cy, 13.0, 1.5, c.t.ink(0.35));
+                    let at = spot(x, y, w, i);
+                    spot_ring(c, hits, at, color == now, Hit::Do(Do::Color(color)));
+                    dot(c, at.0, at.1, 9.5, color);
+                }
+            }
+            Row::Backdrop => {
+                label(c, "Color", y);
+                let now = s.settings.paint(Paint::Preview);
+                for (i, color) in PREVIEWS.iter().copied().enumerate() {
+                    let at = spot(x, y, w, i);
+                    spot_ring(c, hits, at, color == now, Hit::Paint(Paint::Preview, color));
+                    if color == AUTO {
+                        c.circle(at.0, at.1, 10.5, c.t.ink(0.14));
+                        c.text("A", rect(at.0 - 10.0, at.1 - 9.0, 20.0, 18.0), Medium, 11.0, Center, c.t.ink(TEXT));
+                    } else {
+                        dot(c, at.0, at.1, 9.5, color);
                     }
-                    dot(c, cx, cy, 9.5, color);
                 }
+                // The last one opens the color dialog of Windows.
+                let at = spot(x, y, w, PREVIEWS.len());
+                let own = !PREVIEWS.contains(&now);
+                let hover = spot_ring(c, hits, at, own, Hit::PickPaint(Paint::Preview));
+                c.circle(at.0, at.1, 10.5, if own { Color::rgb(now) } else { c.t.ink(if hover { 0.2 } else { 0.1 }) });
+                let ink = if own { Color::rgb(now).contrast() } else { c.t.ink(DIM) };
+                c.icon(glyph::ADD, rect(at.0 - 9.0, at.1 - 9.0, 18.0, 18.0), 9.0, ink);
             }
-            Row::Widths => {
-                let kind = s.editor.kind().unwrap_or_default();
-                let round = s.dial(Dial::Round) / 100.0;
-                for (i, name) in WIDTHS.into_iter().enumerate() {
-                    let r = rect(x - 8.0, y + i as f32 * ROW_HIGH, w + 16.0, ROW_HIGH);
-                    let on = (widths(kind)[i] - s.dial(Dial::Size)).abs() < 0.01;
-                    let ink = list_row(c, hits, r, name, on, Do::Width(i));
-                    let h = [2.0, 4.0, 8.0, 13.0][i];
-                    c.fill(rect(r.x + 8.0, r.y + (r.h - h) / 2.0, 20.0, h), h / 2.0 * round, ink);
-                }
+            Row::Number(name, num) => {
+                label(c, name, y);
+                let (range, value) = (num.range(), s.settings.num(*num));
+                panel::number(c, hits, s, x + w, y, &range.show(value), Knob::Num(*num), false);
+                let part = (value - range.min) as f32 / (range.max - range.min) as f32;
+                panel::slider(c, hits, s, rect(x + 7.0, y + 34.0, w - 14.0, 4.0), &[part], 0, Knob::Num(*num));
             }
+            Row::Title(text) => c.text(text, rect(x, y, w, 26.0), Medium, 13.5, Left, c.t.ink(TEXT)),
             Row::Slider(name, dial) => {
                 label(c, name, y);
                 let value = s.dial(*dial);
@@ -1574,53 +1467,56 @@ fn draw_rows(c: &mut Canvas, s: &mut State, hits: &mut Hits, rows: &[Row], area:
                 let step = ((w - 8.0) / 7.0).min(34.0);
                 let icons = [('\u{E8DD}', look.bold, Do::Bold), ('\u{E8DB}', look.italic, Do::Italic), ('\u{E8DC}', look.under, Do::Under), ('\u{EDE0}', look.strike, Do::Strike)];
                 for (i, (icon, on, what)) in icons.into_iter().enumerate() {
-                    let b = rect(x + i as f32 * step, y + 5.0, step - 2.0, 30.0);
+                    let b = rect(x + i as f32 * step, y, step - 2.0, 30.0);
                     let ink = press(c, hits, b, on, what);
                     c.icon(icon, b, 14.0, ink);
                 }
                 for i in 0..3u8 {
-                    let b = rect(x + w - (3 - i) as f32 * step, y + 5.0, step - 2.0, 30.0);
+                    let b = rect(x + w + 2.0 - (3 - i) as f32 * step, y, step - 2.0, 30.0);
                     let ink = press(c, hits, b, look.align == i, Do::Align(i));
                     let icon = ['\u{E8E4}', '\u{E8E3}', '\u{E8E2}'][i as usize];
                     c.icon(icon, b, 14.0, ink);
                 }
             }
-            Row::Remove => {
-                let b = rect(x, y + 6.0, w, 30.0);
-                let hover = hits.add(b, Hit::Do(Do::Remove));
-                c.fill(b, 8.0, c.t.ink(if hover { 0.12 } else { 0.06 }));
-                c.text("Delete", b, Regular, 12.5, Center, if hover { c.t.status(WARM) } else { c.t.ink(TEXT) });
-            }
-            Row::Note(text) => c.paragraph(text, rect(x, y + 4.0, w, 70.0), 12.5, c.t.ink(DIM)),
-            Row::Gap => c.fill(rect(x - 8.0, y + 6.0, w + 16.0, 1.0), 0.0, c.t.ink(0.10)),
+            Row::Note(text) => c.paragraph(text, rect(x, y, w, 80.0), 12.5, c.t.ink(DIM)),
+            Row::Gap => c.fill(rect(x - 16.0, y, w + 32.0, 1.0), 0.0, c.t.ink(0.08)),
         }
         y += row.height();
     }
 }
 
-/// The options at the right side of the document.
-fn options_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
+/// The options at the right side of the document, over the whole height of the window like the details.
+fn options_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect) {
     let e = &s.editor;
     let name = match (e.target(), e.tool) {
         (Some(i), _) => kind_name(e.inks[i].1.kind),
         (None, InkTool::Draw(k)) if SHAPES.contains(&k) => "Shapes",
         (None, tool) => tool.name(),
     };
-    let (x, w) = (area.x + 18.0, area.w - 36.0);
+    c.text("Options", rect(all.x + 16.0, 8.0, 90.0, 28.0), Medium, 14.0, Left, c.t.ink(TEXT));
+    let area = rect(all.x, TITLE_HEIGHT, all.w, all.h - TITLE_HEIGHT);
+    let rows = option_rows(s);
+    let long = 46.0 + rows.iter().map(Row::height).sum::<f32>();
+    let e = &mut s.editor;
+    e.options = area;
+    e.options_room = (long - area.h).max(0.0);
+    e.options_at = e.options_at.clamp(0.0, e.options_room);
+    let at = e.options_at;
+    let (x, w) = (area.x + 16.0, area.w - 32.0);
     c.clip(area);
-    c.text(name, rect(x, area.y + 12.0, w, 26.0), Medium, 14.0, Left, c.t.ink(TEXT));
-    let rows = option_rows(s, false);
-    draw_rows(c, s, hits, &rows, rect(x, area.y + 46.0, w, area.h));
+    hits.range = Some((area.y, area.y + area.h));
+    c.text(name, rect(x, area.y + 8.0 - at, w, 26.0), Medium, 13.5, Left, c.t.ink(TEXT));
+    draw_rows(c, s, hits, &rows, rect(x, area.y + 42.0 - at, w, area.h));
+    hits.range = None;
     c.unclip();
+    scroll_bar(c, area.inset(0.0, 4.0), long, at);
 }
 
 pub fn tip(s: &State, what: Do) -> Option<String> {
     let text = match what {
+        // The options hold the other shapes.
+        Do::Tool(tool) if tool == s.editor.tool && !s.settings.on(Flag::EditorOptions) => "Show the options",
         Do::Tool(tool) => return Some(format!("{}  ({})", tool.name(), tool.key())),
-        Do::Open(Pop::Shapes) => "Shapes",
-        Do::Open(Pop::Colors) => "Color",
-        Do::Open(Pop::Style) if s.editor.kind() == Some(Kind::Text) => "Font and size",
-        Do::Open(Pop::Style) => "Thickness and more",
         Do::Bold => "Bold  (Ctrl+B)",
         Do::Italic => "Italic  (Ctrl+I)",
         Do::Under => "Underline  (Ctrl+U)",
@@ -1628,15 +1524,14 @@ pub fn tip(s: &State, what: Do) -> Option<String> {
         Do::Align(0) => "Left",
         Do::Align(1) => "Center",
         Do::Align(_) => "Right",
-        Do::Remove => "Delete  (Delete)",
         Do::Undo => "Undo  (Ctrl+Z)",
         Do::Redo => "Redo  (Ctrl+Y)",
         Do::Fit if s.editor.fit_wide => "Fit to the page",
         Do::Fit => "Fit to the width",
         Do::Pages if s.settings.on(Flag::EditorPages) => "Hide the pages",
         Do::Pages => "Show the pages",
-        Do::Options if s.settings.on(Flag::EditorOptions) => "Put the options in the bar",
-        Do::Options => "Open the options in a side panel",
+        Do::Options if s.settings.on(Flag::EditorOptions) => "Hide the options",
+        Do::Options => "Show the options",
         _ => return None,
     };
     Some(text.into())
