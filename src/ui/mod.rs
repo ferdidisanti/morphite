@@ -21,7 +21,7 @@ use loader::{Got, Loader, Shot, Want};
 use state::{MERGE_FLAGS, MERGE_NUMS, TileDrag};
 use state::{
     Find,
-    Choice, Draft, Drag, Edit, Expected, Hit, Knob, Last, MAX_LENS, Mark, MenuKind, Phase, Setup, State, Status, Task, parse_number, quality_at,
+    Choice, Draft, Drag, Edit, Leaf, Expected, Hit, Knob, Last, MAX_LENS, Mark, MenuKind, Phase, Setup, State, Status, Task, parse_number, quality_at,
 };
 use std::cell::RefCell;
 use std::os::windows::ffi::OsStringExt;
@@ -121,6 +121,11 @@ struct Ui {
     drafted: Option<Wish>,
     draft_id: usize,
     draft_from: usize,
+    /// The files and the options of the drawn pages, and the first number that has them.
+    leaf_key: Option<(Vec<engine::merge::Item>, Vec<i32>)>,
+    leaf_from: usize,
+    /// The last wish has its picture.
+    drafted_ok: bool,
     /// The number of the last request for an expected size, and how to stop it.
     guess: (usize, Arc<AtomicBool>),
     glass: Option<Glass>,
@@ -259,6 +264,9 @@ pub fn run(mode: Mode) -> Result<()> {
             drafted: None,
             draft_id: 0,
             draft_from: 0,
+            leaf_key: None,
+            leaf_from: 0,
+            drafted_ok: false,
             guess: Default::default(),
             glass: None,
             picture: None,
@@ -560,22 +568,52 @@ impl Ui {
         if !s.merge() || s.files.is_empty() {
             if self.drafted.take().is_some() {
                 self.draft_from = self.draft_id + 1;
+                self.leaf_key = None;
                 self.drafts.forget();
             }
             return;
         }
-        if s.running.is_some() || !(s.details_shown || s.large) {
+        let pages = s.in_pages();
+        // The files show pages of the result too, so those come without the panel.
+        if s.running.is_some() || !(s.details_shown || s.large || pages) {
             return;
         }
-        let at = s.chosen_place.map_or(At::File(s.selected), At::Place);
+        let mut at = s.chosen_place.map_or(At::File(s.selected), At::Place);
         let nums = MERGE_NUMS.iter().map(|n| s.settings.num(*n));
-        let options = nums.chain(MERGE_FLAGS.iter().map(|f| s.settings.on(*f) as i32)).chain([s.settings.num(Num::Office)]).collect();
+        let options: Vec<i32> = nums.chain(MERGE_FLAGS.iter().map(|f| s.settings.on(*f) as i32)).chain([s.settings.num(Num::Office)]).collect();
         // More pixels for the zoom.
-        let limit = if s.large && s.lens.zoom > 1.0 { loader::FULL } else { loader::LARGE };
-        let wish = (s.merge_items(), options, at, limit);
-        if self.drafted.as_ref() == Some(&wish) {
+        let mut limit = if s.large && s.lens.zoom > 1.0 { loader::FULL } else { loader::LARGE };
+        let items = s.merge_items();
+        let mut again = false;
+        if pages && !s.large {
+            limit = loader::LEAF;
+            if !self.leaf_key.as_ref().is_some_and(|k| k.0 == items && k.1 == options) {
+                self.leaf_key = Some((items.clone(), options.clone()));
+                self.leaf_from = self.draft_id + 1;
+            }
+            let from = self.leaf_from;
+            let s = &mut self.state;
+            let wants: Vec<u32> = s.leaf_wants.concat();
+            if s.leaves.len() > wants.len() + 16 {
+                s.leaves.retain(|p, _| wants.contains(p));
+            }
+            // The first picture after a change also tells the new sizes. Then the others follow, one at a time.
+            let missing = wants.iter().find(|p| s.leaves.get(p).is_none_or(|l| l.id < from));
+            let known = s.draft.is_some() && s.leaves.values().any(|l| l.id >= from);
+            match missing {
+                None => return,
+                Some(p) if known || s.chosen_place.is_some() => at = At::Place(*p as f64),
+                Some(_) => at = At::File(s.selected),
+            }
+            // A page that left the memory comes again.
+            again = self.drafted_ok;
+        }
+        let wish = (items, options, at, limit);
+        if self.drafted.as_ref() == Some(&wish) && !again {
             return;
         }
+        self.drafted_ok = false;
+        let s = &self.state;
         let ask = Ask { items: wish.0.clone(), settings: s.settings.clone(), at, limit };
         self.drafted = Some(wish);
         self.draft_id += 1;
@@ -593,15 +631,39 @@ impl Ui {
         if self.drafted.is_none() || id < self.draft_from {
             return;
         }
+        self.drafted_ok = id == self.draft_id && drawn.is_ok();
         let s = &mut self.state;
         match drawn {
             Ok(d) => {
+                // The files in the order of this picture. An older one can have another order.
+                let order = match (&self.leaf_key, id >= self.leaf_from) {
+                    (Some(key), true) => key.0.iter().map(|i| i.path.clone()).collect(),
+                    _ => vec![],
+                };
                 let (loud, shot) = match d.look {
                     Drawing::Sound(loud) => (loud, None),
+                    Drawing::Picture(p) if d.limit == loader::LEAF => {
+                        s.leaves.retain(|n, _| *n < d.pages);
+                        s.leaves.insert(d.place as u32, Leaf { id, picture: p });
+                        (vec![], None)
+                    }
                     Drawing::Picture(p) => (vec![], Some(Shot::new(p))),
                 };
-                s.before = Some((PathBuf::new(), d.place, shot));
-                s.draft = Some(Draft { place: d.place, pages: d.pages, seconds: d.seconds, starts: d.starts, loud, problem: None });
+                if d.limit != loader::LEAF {
+                    s.before = Some((PathBuf::new(), d.place, shot));
+                }
+                s.draft = Some(Draft {
+                    place: d.place,
+                    pages: d.pages,
+                    seconds: d.seconds,
+                    starts: d.starts,
+                    order,
+                    sizes: d.sizes,
+                    cells: d.cells,
+                    content: d.content,
+                    loud,
+                    problem: None,
+                });
             }
             // Only the newest wish can say what is wrong. The slider keeps its length.
             Err(e) if id == self.draft_id => s.draft.get_or_insert_default().problem = Some(e),
@@ -676,6 +738,10 @@ impl Ui {
 
     fn show_large(&mut self, on: bool) {
         let s = &mut self.state;
+        if on && !s.large && s.merge() && s.in_pages() && s.draft.as_ref().is_some_and(|d| d.pages > 0) {
+            // The large preview shows one page, the current one of the document.
+            s.chosen_place = Some(s.scroll.page as f64);
+        }
         s.large = on && !s.files.is_empty();
         if !s.large {
             s.lens.zoom = 1.0;
@@ -1252,6 +1318,7 @@ impl Ui {
         }
         let (first, last) = s.range_ends();
         let text = match knob {
+            Knob::Num(Num::MergeSheet) => s.sheet().to_string(),
             Knob::Num(num) => num.range().number(s.settings.num(num)),
             Knob::Name => s.merge_name(),
             Knob::Part => s.part(s.selected).0.to_string(),
@@ -1305,7 +1372,13 @@ impl Ui {
         match edit.knob {
             Knob::Num(Num::Zoom) => self.set_zoom(whole as i32),
             Knob::Num(num) => {
-                s.settings.set_num(num, num.range().read(value));
+                let mut typed = num.range().read(value);
+                if num == Num::MergeSheet {
+                    // An odd number becomes the next even one.
+                    let most = s.sheet_stops().last().copied().unwrap_or(1);
+                    typed = engine::pages::full_sheet(typed.max(1) as usize).min(most) as i32;
+                }
+                s.settings.set_num(num, typed);
                 self.save_settings();
                 self.number_changed(num);
             }
@@ -1407,7 +1480,11 @@ impl Ui {
         match knob {
             Knob::Num(num) => {
                 let range = num.range();
-                let value = range.min + (part * range.steps() as f32).round() as i32 * range.step;
+                let mut value = range.min + (part * range.steps() as f32).round() as i32 * range.step;
+                if num == Num::MergeSheet {
+                    let stops = s.sheet_stops();
+                    value = stops[(part * (stops.len() - 1) as f32).round() as usize] as i32;
+                }
                 if num == Num::Zoom {
                     // Applied later. Now it would move the slider away from the mouse.
                     s.next_zoom = Some(value);
@@ -2468,6 +2545,8 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                         let s = &mut ui.state;
                         if x < s.side_w {
                             s.side_scroll = (s.side_scroll - delta * 60.0).clamp(0.0, s.side_room);
+                        } else if s.scroll.room > 0.0 && s.scroll.area.contains(x, y) {
+                            s.scroll_pages(-delta * 90.0);
                         } else if s.panel_area.contains(x, y) {
                             s.panel_scroll = (s.panel_scroll - delta * 70.0).clamp(0.0, s.panel_room);
                         } else {

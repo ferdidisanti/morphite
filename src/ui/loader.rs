@@ -38,6 +38,8 @@ impl Shot {
 
 /// The longest side of the large picture.
 pub const LARGE: u32 = 1600;
+/// The longest side of a page in the scrolling preview of a merge.
+pub const LEAF: u32 = 900;
 /// The longest side for the zoom. A picture of this size uses about 100 MB.
 pub const FULL: u32 = 6000;
 const THREADS: usize = 3;

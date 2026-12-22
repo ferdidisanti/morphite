@@ -7,6 +7,7 @@ use super::view::*;
 use crate::engine::merge::Kind;
 use crate::engine::pages::Layout;
 use crate::engine::preview::clock;
+use crate::settings::Num;
 use crate::formats::{Cat, Family, Fmt, detect};
 
 const GAP: f32 = 12.0;
@@ -70,13 +71,13 @@ fn break_rows(shapes: &[f32], w: f32, size: f32) -> Vec<(usize, usize, f32)> {
     rows
 }
 
-/// The page that a file of a merge gets, if the options change it: the size of the paper, and of the picture on it.
+/// The page that a file of a merge gets, unless it shares a sheet: the size of the paper, and of the picture on it.
 fn paper(s: &State, i: usize) -> Option<((f32, f32), (f32, f32))> {
     if !s.merge() || s.merge_kind() != Some(Kind::Pages) {
         return None;
     }
     let layout = Layout::new(&s.settings);
-    if layout.sheet > 1 || !layout.moves_pages() {
+    if s.sheet() > 1 {
         return None;
     }
     let size = |i: usize| {
@@ -88,13 +89,67 @@ fn paper(s: &State, i: usize) -> Option<((f32, f32), (f32, f32))> {
     Some(((pw as f32, ph as f32), ((w * k) as f32, (h * k) as f32)))
 }
 
+/// The page of the merged PDF that stands for a file: where the file starts. Nothing if the file's own picture will do.
+fn leaf(s: &State, i: usize) -> Option<(u32, usize)> {
+    if !s.merge() || s.merge_kind() != Some(Kind::Pages) {
+        return None;
+    }
+    let file = &s.files[i];
+    let format = detect(file)?;
+    let several = s.facts.get(file).is_some_and(|f| f.page.0 <= 0.0);
+    if s.sheet() <= 1 && has_picture(format) && s.part(i).0.is_empty() && !several {
+        return None;
+    }
+    // The order can be new while the preview still has the old one.
+    let d = s.draft.as_ref().filter(|d| d.problem.is_none())?;
+    let j = d.order.iter().position(|f| f == file)?;
+    Some((*d.starts.get(j)? as u32, j))
+}
+
+/// Draws the number that the first page of a file gets. The real one is too small to read here.
+fn page_number(c: &mut Canvas, s: &State, i: usize, page: Rect, pw: f32, ph: f32) {
+    let layout = Layout::new(&s.settings);
+    if layout.numbers == 0 {
+        return;
+    }
+    let start = s.draft.as_ref().and_then(|d| d.starts.get(d.order.iter().position(|f| *f == s.files[i])?)).copied();
+    let text = format!("{}", start.unwrap_or(i as f64) as usize + 1);
+    let spot = layout.number_spot((pw as f64, ph as f64), text.len());
+    let k = page.w / pw;
+    let size = (spot.size as f32 * k).max(9.5);
+    let w = c.measure(&text, Medium, size) + 6.0;
+    let h = size + 5.0;
+    let wide = text.len() as f32 * spot.size as f32 * 0.556;
+    let x = page.x + (spot.x as f32 + wide / 2.0) * k - w / 2.0;
+    let y = page.y + page.h - (spot.up as f32 + spot.size as f32 * 0.35) * k - h / 2.0;
+    let r = rect(x.clamp(page.x + 4.0, page.x + page.w - w - 4.0), y.clamp(page.y + 4.0, page.y + page.h - h - 4.0), w, h);
+    c.fill(r, 3.0, WHITE.alpha(0.85));
+    c.text(&text, r, Medium, size, Center, BLACK.alpha(0.85));
+}
+
+/// Draws a page of the result for a file. On a shared sheet, the pages of the other files are pale.
+fn sheet(c: &Canvas, s: &State, own: usize, b: &Backdrop, r: Rect, radius: f32) -> Rect {
+    let page = c.rounded_picture(b, r, radius, 0);
+    let cells = s.draft.as_ref().and_then(|d| d.cells.get(own)).filter(|_| s.sheet() > 1);
+    if let Some(cells) = cells {
+        c.fill(page, radius, WHITE.alpha(0.72));
+        for [x, y, w, h] in cells {
+            let cell = rect(page.x + x * page.w, page.y + y * page.h, w * page.w, h * page.h);
+            c.picture_part(b, page, page, cell, 0.0);
+            c.stroke(cell, 1.0, c.t.accent);
+        }
+    }
+    c.stroke(page, radius, c.t.ink(0.14));
+    page
+}
+
 /// The quarter turns of a file, which only Merge has.
 fn turn(s: &State, i: usize) -> i32 {
     if s.merge() && s.merge_kind() != Some(Kind::Audio) { s.part(i).1 } else { 0 }
 }
 
 /// Draws the picture of a file as it goes into the new file: turned, and on its paper. Returns its place.
-fn picture(c: &Canvas, s: &State, i: usize, b: &Backdrop, r: Rect, radius: f32) -> Rect {
+fn picture(c: &mut Canvas, s: &State, i: usize, b: &Backdrop, r: Rect, radius: f32) -> Rect {
     let Some(((pw, ph), (w, h))) = paper(s, i) else { return c.rounded_picture(b, r, radius, turn(s, i)) };
     let k = (r.w / pw).min(r.h / ph);
     let page = rect(r.x + (r.w - pw * k) / 2.0, r.y + (r.h - ph * k) / 2.0, pw * k, ph * k);
@@ -103,11 +158,16 @@ fn picture(c: &Canvas, s: &State, i: usize, b: &Backdrop, r: Rect, radius: f32) 
     let fills = place.w > page.w - 1.0 && place.h > page.h - 1.0;
     c.rounded_picture(b, place, if fills { radius } else { 0.0 }, turn(s, i));
     c.stroke(page, radius, c.t.ink(0.14));
+    page_number(c, s, i, page, pw, ph);
     page
 }
 
 /// The shape of a tile. Very long pictures get a frame that leaves room for the name.
 fn shape(s: &State, i: usize) -> f32 {
+    let size = |p: u32| s.draft.as_ref().and_then(|d| d.sizes.get(p as usize)).copied();
+    if let Some((w, h)) = leaf(s, i).filter(|l| s.leaves.contains_key(&l.0)).and_then(|l| size(l.0)) {
+        return (w / h.max(1.0)).clamp(0.5, 3.4);
+    }
     if let Some(((w, h), _)) = paper(s, i) {
         return (w / h).clamp(0.5, 3.4);
     }
@@ -157,7 +217,16 @@ pub fn gallery(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
             continue;
         }
         visible.push(i);
+        if let Some((page, _)) = leaf(s, i)
+            && !s.leaf_wants[1].contains(&page)
+        {
+            s.leaf_wants[1].push(page);
+        }
         tile(c, s, hits, i, r);
+    }
+    if s.settings.num(Num::MergeNumbers) > 0 && s.leaf_wants[1].is_empty() {
+        // The numbers on the files come from the preview, also while the panel is hidden.
+        s.leaf_wants[1].push(0);
     }
     if let Some(drag) = s.tile_drag.as_ref().filter(|d| d.moved) {
         // The held file is faint, and a line shows where it lands.
@@ -225,7 +294,13 @@ fn tile(c: &mut Canvas, s: &State, hits: &mut Hits, i: usize, r: Rect) {
     let radius = small_radius(c);
 
     let facts = s.facts.get(file);
-    if let Some(b) = s.thumbs.get(file).and_then(|t| t.1.as_ref()) {
+    let page = leaf(s, i).and_then(|(p, own)| Some((&s.leaves.get(&p)?.picture, own)));
+    if let Some((b, own)) = page {
+        let page = sheet(c, s, own, b, r, radius);
+        if let Some((w, h)) = leaf(s, i).and_then(|(p, _)| s.draft.as_ref()?.sizes.get(p as usize)).copied() {
+            page_number(c, s, i, page, w, h);
+        }
+    } else if let Some(b) = s.thumbs.get(file).and_then(|t| t.1.as_ref()) {
         let shown = picture(c, s, i, b, r, radius);
         if shown.w < r.w - 1.0 || shown.h < r.h - 1.0 {
             c.stroke(r, radius, c.t.ink(0.08));
@@ -250,7 +325,9 @@ fn tile(c: &mut Canvas, s: &State, hits: &mut Hits, i: usize, r: Rect) {
     let badge = if s.merge() { format!("{}  {name}", i + 1) } else { name.to_string() };
     let w = c.measure(&badge, Medium, 10.5) + 12.0;
     if w < r.w - 8.0 {
-        let place = rect(r.x + 5.0, r.y + 5.0, w, 18.0);
+        // A page number can stand in the corner of the label.
+        let low = s.merge_kind() == Some(Kind::Pages) && s.merge() && s.settings.num(Num::MergeNumbers) == 4;
+        let place = rect(r.x + 5.0, if low { r.y + r.h - 23.0 } else { r.y + 5.0 }, w, 18.0);
         c.fill(place, 4.0, BLACK.alpha(0.58));
         c.text(&badge, place, Medium, 10.5, Center, WHITE.alpha(0.92));
     }

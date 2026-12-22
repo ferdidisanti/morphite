@@ -307,10 +307,38 @@ pub struct Draft {
     pub seconds: f64,
     /// The page or the second where each file starts.
     pub starts: Vec<f64>,
+    /// The files in the order of `starts`.
+    pub order: Vec<PathBuf>,
+    /// The sizes of the pages in points, the places of each file on its first sheet, and the pages before they share sheets.
+    pub sizes: Vec<(f32, f32)>,
+    pub cells: Vec<Vec<[f32; 4]>>,
+    pub content: usize,
     /// The loudness over time, for a sound.
     pub loud: Vec<f32>,
     pub problem: Option<String>,
 }
+
+/// A drawn page of the merged PDF. `id` is the number of the wish that drew it.
+pub struct Leaf {
+    pub id: usize,
+    pub picture: Pixels,
+}
+
+/// The merged PDF in the details panel, as a document that scrolls.
+#[derive(Default)]
+pub struct Scroll {
+    /// Where the document is on screen, how far it is scrolled, and how far it can go.
+    pub area: Rect,
+    pub at: f32,
+    pub room: f32,
+    /// The upper edge and the height of each page.
+    pub pages: Vec<(f32, f32)>,
+    /// The page that the counter shows.
+    pub page: usize,
+}
+
+/// The most pages that Merge puts on a sheet.
+pub const MOST_ON_SHEET: usize = 16;
 
 /// The settings that only Merge uses.
 pub const MERGE_NUMS: [Num; 17] = [
@@ -447,6 +475,11 @@ pub struct State {
     pub parts: HashMap<PathBuf, (String, i32)>,
     /// The preview of the merged file. Its picture is in `before`.
     pub draft: Option<Draft>,
+    /// The drawn pages of the merged PDF.
+    pub leaves: HashMap<u32, Leaf>,
+    /// The pages that the last paint shows: in the details panel, and on the files.
+    pub leaf_wants: [Vec<u32>; 2],
+    pub scroll: Scroll,
     pub options: Options,
     /// The file that the right sidebar shows, as a position in `files`.
     pub selected: usize,
@@ -707,6 +740,9 @@ impl State {
             name: String::new(),
             parts: HashMap::new(),
             draft: None,
+            leaves: HashMap::new(),
+            leaf_wants: [vec![], vec![]],
+            scroll: Scroll::default(),
             options: Options::default(),
             selected: 0,
             show_selected: false,
@@ -968,6 +1004,36 @@ impl State {
         Ok(())
     }
 
+    /// The numbers of pages that a sheet can have: 1 and the even numbers that these files can fill.
+    pub fn sheet_stops(&self) -> Vec<usize> {
+        let own = |(i, f): (usize, &PathBuf)| {
+            let pages = self.facts.get(f).map_or(1, |f| f.pages.max(1) as usize);
+            pages::pick(self.part(i).0, pages).map_or(1, |p| p.len())
+        };
+        // The preview knows the pages of documents that are no PDFs.
+        let known = self.draft.as_ref().filter(|d| d.content > 0 && d.order == self.files).map(|d| d.content);
+        let total = known.unwrap_or_else(|| self.files.iter().enumerate().map(own).sum());
+        let most = pages::full_sheet(total).min(MOST_ON_SHEET);
+        std::iter::once(1).chain((2..=most).step_by(2)).collect()
+    }
+
+    /// The pages on a sheet, which cannot be more than the files fill.
+    pub fn sheet(&self) -> usize {
+        pages::full_sheet(self.settings.num(Num::MergeSheet) as usize).min(self.sheet_stops().last().copied().unwrap_or(1))
+    }
+
+    /// Scrolls the document in the details panel.
+    pub fn scroll_pages(&mut self, by: f32) {
+        let at = (self.scroll.at + by).clamp(0.0, self.scroll.room);
+        let pages = &self.scroll.pages;
+        let i = pages.iter().rposition(|p| p.0 <= at).unwrap_or(0);
+        if let Some((top, h)) = pages.get(i) {
+            self.scroll.at = at;
+            // The place stays on the same part of the page when an option changes the sizes.
+            self.chosen_place = Some(i as f64 + ((at - top) / h.max(1.0)).clamp(0.0, 0.999) as f64);
+        }
+    }
+
     /// The number of pages or the seconds of the new file, once all files are read.
     pub fn merged_length(&self) -> Option<f64> {
         if let Some(d) = self.draft.as_ref().filter(|d| d.problem.is_none()) {
@@ -978,7 +1044,7 @@ impl State {
         if self.merge_kind()? == Kind::Pages {
             let count = |(i, f): (usize, &&Facts)| pages::pick(self.part(i).0, f.pages.max(1) as usize).map_or(0, |p| p.len());
             let counts: Vec<usize> = facts.iter().enumerate().map(count).collect();
-            let layout = pages::Layout::new(set);
+            let layout = pages::Layout { sheet: self.sheet(), ..pages::Layout::new(set) };
             if !layout.even {
                 return Some(counts.iter().sum::<usize>().div_ceil(layout.sheet) as f64 + layout.contents as u8 as f64);
             }
@@ -1198,6 +1264,7 @@ impl State {
         if !self.merge() || self.files.is_empty() || self.before.as_ref().is_some_and(|b| !b.0.as_os_str().is_empty()) {
             self.before = None;
             self.draft = None;
+            self.leaves.clear();
         }
         self.after = None;
         self.full = [None, None];
@@ -1278,7 +1345,9 @@ impl State {
     /// The page (from 0) or the second that the preview shows.
     pub fn place(&self) -> f64 {
         if self.merge() {
-            return self.chosen_place.or(self.draft.as_ref().map(|d| d.place)).unwrap_or(0.0);
+            let place = self.chosen_place.or(self.draft.as_ref().map(|d| d.place)).unwrap_or(0.0);
+            // While the document scrolls, the place can be inside a page.
+            return if self.in_pages() { place.floor() } else { place };
         }
         let Some(f) = self.current_facts() else { return 0.0 };
         self.chosen_place.unwrap_or(if f.pages == 0 && f.ratio > 0.0 { (f.seconds / 2.0).min(1.0) } else { 0.0 })

@@ -141,9 +141,9 @@ pub enum Num {
     MergeTurn,
     /// Merge: the margin of the pages in millimeters.
     MergeMargin,
-    /// Merge: 1, 2 or 4 pages on a sheet.
+    /// Merge: the pages on a sheet, 1 or an even number.
     MergeSheet,
-    /// Merge: no page numbers, or left, middle and right.
+    /// Merge: no page numbers, then left, middle and right at the bottom, then the same at the top.
     MergeNumbers,
     /// Merge: one file after the other (0), or one page of each in turn (1).
     MergeOrder,
@@ -241,8 +241,8 @@ const NUMS: [Range; 41] = [
     range("merge_paper", 0, 6, 0, ""),
     range("merge_turn", 0, 2, 0, ""),
     range("merge_margin", 0, 50, 0, " mm"),
-    range("merge_sheet", 0, 2, 0, ""),
-    range("merge_numbers", 0, 3, 0, ""),
+    range("merge_per_sheet", 1, 16, 1, ""),
+    range("merge_numbers", 0, 6, 0, ""),
     range("merge_order", 0, 1, 0, ""),
     range("merge_frame", 0, 4, 0, ""),
     range("merge_shape", 0, 4, 0, ""),
@@ -401,6 +401,8 @@ impl Settings {
                 "merge_dir" => s.merge_dir = path(value),
                 "folder" => s.folders.extend(path(value)),
                 "image" => s.image = path(value),
+                // Until 0.16.0 this was a choice between 1, 2 and 4.
+                "merge_sheet" => s.set_num(Num::MergeSheet, match value { "1" => 2, "2" => 4, _ => 1 }),
                 "font" => s.font = value.into(),
                 "favorites" => s.favorites = value.split(',').filter(|v| !v.is_empty()).map(String::from).collect(),
                 _ => s.keys.parse_line(key, value),

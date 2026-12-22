@@ -756,7 +756,8 @@ fn save_icon(img: DynamicImage, w: &mut impl Write) -> image::ImageResult<()> {
 pub fn page_size(path: &Path) -> Option<(f64, f64)> {
     use std::io::Read;
     let kind = sniff(path);
-    if is_animated(path, kind) || matches!(kind, Some(ImageFormat::Tiff | ImageFormat::Ico | ImageFormat::Gif)) {
+    // An icon holds one picture in several sizes, and the largest one becomes the page.
+    if is_animated(path, kind) || kind == Some(ImageFormat::Tiff) && wic_frame_count(path).is_ok_and(|n| n > 1) {
         return None;
     }
     let (w, h, ..) = header(path)?;
