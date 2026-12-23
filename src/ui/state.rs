@@ -2239,7 +2239,7 @@ mod tests {
         s.set_tool(Tool::Compress);
         assert_eq!(s.files, ["a.jpg", "c.png"].map(PathBuf::from));
         assert!(s.can_start() && s.target.is_none());
-        assert_eq!((s.active_options().quality, s.active_options().goal), (100, 0));
+        assert_eq!((s.active_options().quality, s.active_options().goal), (75, 0));
         s.settings.set_num(Num::CompressBy, 1);
         s.sizes = vec![900_000, 4_100_000];
         assert_eq!((s.active_options().quality, s.active_options().goal), (0, 2000));
