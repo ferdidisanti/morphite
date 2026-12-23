@@ -1,7 +1,7 @@
 //! Joins the pages of several PDFs under one page tree: which pages, on what paper, with numbers and drawings.
 
 use super::ink::{self, Ink, Matrix, both};
-use crate::settings::{Num, Settings};
+use crate::settings::{Num, Paint, Settings};
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream};
 use std::collections::{HashMap, HashSet};
 
@@ -10,7 +10,7 @@ type Res<T> = lopdf::Result<T>;
 /// Points in a millimeter.
 const MM: f64 = 72.0 / 25.4;
 /// Width and height in points, in the order of `Num::MergePaper` from its third choice.
-const PAPERS: [(f64, f64); 5] = [(595.276, 841.89), (612.0, 792.0), (841.89, 1190.551), (419.528, 595.276), (612.0, 1008.0)];
+pub const PAPERS: [(f64, f64); 6] = [(595.276, 841.89), (612.0, 792.0), (841.89, 1190.551), (419.528, 595.276), (612.0, 1008.0), (792.0, 1224.0)];
 /// The space between pages that share a sheet.
 const GUTTER: f64 = 10.0;
 
@@ -27,6 +27,13 @@ pub struct Layout {
     /// 0 has no page numbers, then left, middle and right at the bottom, the same at the top,
     /// and then halfway up at the left and the right side.
     pub numbers: usize,
+    /// The color of the paper, or nothing if it is white.
+    pub color: Option<u32>,
+}
+
+/// True if dark letters are hard to read on this color.
+pub fn dark(color: u32) -> bool {
+    299 * (color >> 16 & 255) + 587 * (color >> 8 & 255) + 114 * (color & 255) < 127_500
 }
 
 /// The number of pages on a sheet for a wish. An odd number leaves a hole, so it becomes the next even one.
@@ -78,6 +85,7 @@ impl Layout {
             margin: s.num(Num::MergeMargin) as f64 * MM,
             sheet: full_sheet(num(Num::MergeSheet)),
             numbers: num(Num::MergeNumbers),
+            color: Some(s.paint(Paint::Page)).filter(|c| *c != 0xFF_FFFF),
         }
     }
 
@@ -317,6 +325,12 @@ pub fn join(sources: Vec<Source>, layout: &Layout) -> Result<Joined, String> {
         }
     }
 
+    if let Some(color) = layout.color {
+        for page in &pages {
+            paint(&mut out, page.id, color).map_err(broken)?;
+        }
+    }
+
     let tree = out.new_object_id();
     let alive: HashSet<ObjectId> = pages.iter().map(|p| p.id).collect();
     for page in &pages {
@@ -543,6 +557,18 @@ fn wrap(doc: &mut Document, id: ObjectId, before: String, after: String) -> Res<
     all.push(Object::Reference(stream(doc, after)));
     doc.get_dictionary_mut(id)?.set("Contents", all);
     Ok(())
+}
+
+/// A color as a PDF writes it.
+fn tint(color: u32) -> String {
+    let part = |shift: u32| (color >> shift & 255) as f64 / 255.0;
+    format!("{:.4} {:.4} {:.4}", part(16), part(8), part(0))
+}
+
+/// Puts a color under everything on a page.
+fn paint(doc: &mut Document, id: ObjectId, color: u32) -> Res<()> {
+    let ((x, y, w, h), ..) = shape(doc, id);
+    wrap(doc, id, format!("q {} rg {x:.4} {y:.4} {w:.4} {h:.4} re f Q q\n", tint(color)), "\nQ\n".into())
 }
 
 /// How the content of a page moved: scale, then right, then up.
@@ -828,10 +854,12 @@ fn number(doc: &mut Document, id: ObjectId, n: usize, layout: &Layout, font: Obj
         3 => [0.0, -1.0, 1.0, 0.0, x, y + h],
         _ => [1.0, 0.0, 0.0, 1.0, x, y],
     };
-    // The white edge keeps the number readable on a dark picture.
+    // The edge has the color of the paper and keeps the number readable on a picture.
     let edge = size / 5.0;
+    let paper = layout.color.unwrap_or(0xFF_FFFF);
+    let (paper, ink) = (tint(paper), tint(if dark(paper) { 0xEEEEEE } else { 0x333333 }));
     let after = format!(
-        "\nQ q {} {} {} {} {:.4} {:.4} cm 1 J 1 j 1 G 0.2 g {edge:.3} w BT /MorphiteNumber {size:.3} Tf 1 0 0 1 {at:.3} {up:.3} Tm 1 Tr ({text}) Tj 1 0 0 1 {at:.3} {up:.3} Tm 0 Tr ({text}) Tj ET Q\n",
+        "\nQ q {} {} {} {} {:.4} {:.4} cm 1 J 1 j {paper} RG {ink} rg {edge:.3} w BT /MorphiteNumber {size:.3} Tf 1 0 0 1 {at:.3} {up:.3} Tm 1 Tr ({text}) Tj 1 0 0 1 {at:.3} {up:.3} Tm 0 Tr ({text}) Tj ET Q\n",
         m[0], m[1], m[2], m[3], m[4], m[5]
     );
     wrap(doc, id, "q\n".into(), after)?;
@@ -1142,6 +1170,21 @@ mod tests {
         assert_eq!(grown, [(120, 220), (121, 220)]);
         let alike = made(vec![source(1, ""), source(3, "3")], &Layout { paper: 1, ..plain() }).1;
         assert_eq!(alike, [(100, 200), (100, 196)]);
+    }
+
+    #[test]
+    fn the_paper_has_a_color() {
+        let blue = |layout| Layout { color: Some(0x0000FF), ..layout };
+        let first = |doc: &Document| String::from_utf8(doc.get_page_content(doc.get_pages()[&1])).unwrap();
+        for (layout, wide) in [(plain(), 100.0), (Layout { paper: 7, ..plain() }, 792.0), (Layout { paper: 2, sheet: 2, ..plain() }, 841.89)] {
+            let (doc, _) = made(vec![source(2, "")], &blue(layout));
+            let text = first(&doc);
+            assert!(text.starts_with(&format!("q 0.0000 0.0000 1.0000 rg 0.0000 0.0000 {wide:.4}")), "{text}");
+        }
+        // A dark page has a light number.
+        let (doc, _) = made(vec![source(1, "")], &blue(Layout { numbers: 1, ..plain() }));
+        assert!(first(&doc).contains("0.9333 0.9333 0.9333 rg"));
+        assert!(!first(&made(vec![source(1, "")], &plain()).0).contains(" rg "));
     }
 
     #[test]

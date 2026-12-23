@@ -138,7 +138,7 @@ pub enum Num {
     SideBy,
     /// Converts to a quality (0) or to a size (1).
     ConvertBy,
-    /// Merge: 0 keeps the size of each page, 1 takes the width of the first, then A4, Letter, A3, A5 and Legal.
+    /// Merge: 0 keeps the size of each page, 1 takes the width of the first, then A4, Letter, A3, A5, Legal and Tabloid.
     MergePaper,
     /// Merge: the paper follows each page (0), or it is portrait or landscape.
     MergeTurn,
@@ -185,7 +185,7 @@ pub enum Num {
 }
 
 pub struct Range {
-    key: &'static str,
+    pub key: &'static str,
     pub min: i32,
     pub max: i32,
     default: i32,
@@ -251,7 +251,7 @@ const NUMS: [Range; 46] = [
     range("video_codec", 0, 3, 0, ""),
     range("side_by", 0, 1, 0, ""),
     range("convert_by", 0, 1, 0, ""),
-    range("merge_paper", 0, 6, 2, ""),
+    range("merge_paper", 0, 7, 2, ""),
     range("merge_turn", 0, 2, 0, ""),
     range("merge_margin", 0, 50, 0, " mm"),
     range("merge_per_sheet", 1, 16, 1, ""),
@@ -286,15 +286,21 @@ pub enum Paint {
     Merge,
     /// The background of the large preview.
     Preview,
+    /// The paper of a merged PDF.
+    Page,
+    /// The bars next to a video of another shape.
+    Bars,
 }
 
-const PAINTS: [(&str, u32); 6] = [
+const PAINTS: [(&str, u32); 8] = [
     ("background_color", 0x0B0A10),
     ("accent_color", 0x7C5CFF),
     ("text_color", AUTO),
     ("compress_color", 0x14B8A6),
     ("merge_color", 0xF97316),
     ("preview_color", AUTO),
+    ("merge_page_color", 0xFFFFFF),
+    ("merge_bar_color", 0x000000),
 ];
 
 /// How many mixed colors stay.
@@ -302,6 +308,31 @@ const MIXED: usize = 9;
 
 /// A color that follows the background.
 pub const AUTO: u32 = 0xFF00_0000;
+
+/// Options that the user saved under a name.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Preset {
+    /// The tool, and for Merge the kind of files.
+    pub scope: String,
+    pub name: String,
+    /// The options as in the settings file.
+    pub values: Vec<(String, String)>,
+}
+
+impl Preset {
+    /// Reads `scope|name|key=value;key=value`.
+    fn parse(line: &str) -> Option<Preset> {
+        let mut parts = line.splitn(3, '|');
+        let (scope, name, values) = (parts.next()?.into(), parts.next()?.into(), parts.next()?);
+        let values = values.split(';').filter_map(|v| v.split_once('=')).map(|(k, v)| (k.into(), v.into())).collect();
+        Some(Preset { scope, name, values })
+    }
+
+    fn format(&self) -> String {
+        let values: Vec<_> = self.values.iter().map(|(k, v)| format!("{k}={v}")).collect();
+        format!("preset={}|{}|{}\n", self.scope, self.name, values.join(";"))
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
@@ -324,6 +355,7 @@ pub struct Settings {
     /// The colors that the user mixed for drawings and for the background of the large preview, the newest last.
     pub mixed: Vec<u32>,
     pub backdrops: Vec<u32>,
+    pub presets: Vec<Preset>,
     pub keys: Keys,
 }
 
@@ -342,6 +374,7 @@ impl Default for Settings {
             favorites: ["png", "jpg", "pdf", "mp4", "mp3", "docx"].map(String::from).to_vec(),
             mixed: vec![],
             backdrops: vec![],
+            presets: vec![],
             keys: Keys::default(),
         }
     }
@@ -398,6 +431,11 @@ impl Settings {
             self.flags[i] = value == "1";
             return matches!(value, "0" | "1");
         }
+        if let Some(i) = PAINTS.iter().position(|p| p.0 == key) {
+            let color = u32::from_str_radix(value.trim_start_matches('#'), 16).ok().filter(|c| *c <= 0xFF_FFFF);
+            self.paints[i] = color.unwrap_or(self.paints[i]);
+            return color.is_some();
+        }
         let Some(i) = NUMS.iter().position(|n| n.key == key) else { return false };
         let Some(v) = value.parse().ok().filter(|v| (NUMS[i].min..=NUMS[i].max).contains(v)) else { return false };
         self.nums[i] = v;
@@ -446,6 +484,7 @@ impl Settings {
                 "merge_dir" => s.merge_dir = path(value),
                 "folder" => s.folders.extend(path(value)),
                 "image" => s.image = path(value),
+                "preset" => s.presets.extend(Preset::parse(value)),
                 // Until 0.16.0 this was a choice between 1, 2 and 4.
                 "merge_sheet" => s.set_num(Num::MergeSheet, match value { "1" => 2, "2" => 4, _ => 1 }),
                 "font" => s.font = value.into(),
@@ -539,6 +578,7 @@ impl Settings {
         for folder in &self.folders {
             text += &format!("folder={}\n", folder.display());
         }
+        text += &self.presets.iter().map(Preset::format).collect::<String>();
         for (f, on) in FLAGS.iter().zip(self.flags) {
             text += &format!("{}={}\n", f.0, on as u8);
         }
@@ -553,6 +593,19 @@ impl Settings {
 
     pub fn save(&self) {
         write("settings.txt", &self.format());
+    }
+}
+
+impl Flag {
+    /// The name in the settings file.
+    pub fn key(self) -> &'static str {
+        FLAGS[self as usize].0
+    }
+}
+
+impl Paint {
+    pub fn key(self) -> &'static str {
+        PAINTS[self as usize].0
     }
 }
 
@@ -621,13 +674,21 @@ mod tests {
 
     #[test]
     fn round_trips() {
-        let mut s = Settings { out_dir: Some("C:/a=b".into()), folders: vec!["C:/a=b".into()], font: "Arial".into(), favorites: vec![], mixed: vec![0x00FF10, 0xABCDEF], backdrops: vec![0x102030], ..Default::default() };
+        let mut s = Settings { out_dir: Some("C:/a=b".into()), folders: vec!["C:/a=b".into()], font: "Arial".into(), favorites: vec![], mixed: vec![0x00FF10, 0xABCDEF], backdrops: vec![0x102030], presets: vec![Preset { scope: "convert".into(), name: "Web = small; 50%".into(), values: vec![("to".into(), "webp".into()), ("side".into(), "1080".into())] }], ..Default::default() };
         s.set_flag(Flag::Quiet, true);
         s.set_num(Num::Zoom, 125);
         s.set_paint(Paint::Text, 0x00FF10);
         s.keys.set(Action::Convert, Combo::new(true, false, false, 0x47)).unwrap();
         assert_eq!(Settings::parse(&s.format()), s);
         assert_eq!(Settings::parse(&Settings::default().format()), Settings::default());
+    }
+
+    #[test]
+    fn one_line_sets_a_color() {
+        let mut s = Settings::default();
+        assert!(s.set_line("merge_page_color", "#FBF4E4") && s.paint(Paint::Page) == 0xFBF4E4);
+        assert!(!s.set_line("merge_page_color", "red") && s.paint(Paint::Page) == 0xFBF4E4);
+        assert!(s.set_line("merge_paper", "7") && !s.set_line("merge_paper", "8"));
     }
 
     #[test]

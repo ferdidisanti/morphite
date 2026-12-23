@@ -3,11 +3,11 @@
 
 use super::gfx::{Align::*, Canvas, Color, Font::*, Rect, rect};
 use super::panel;
-use super::state::{Hit, Knob, State};
+use super::state::{Hit, Knob, MERGE_PAINTS, State};
 use super::view::*;
 use crate::engine::ink::{self, Grip, Ink, Kind, Look, Matrix, Point};
 use super::state::Group;
-use crate::settings::{AUTO, Flag, Num, Paint};
+use crate::settings::{AUTO, Flag, Num, Paint, Settings};
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -21,6 +21,8 @@ pub enum InkTool {
 }
 
 const PENS: [Kind; 4] = [Kind::Pen, Kind::Brush, Kind::Nib, Kind::Marker];
+/// The groups of the eraser, with the tool whose icon stands for each.
+const GROUPS: [(&str, Kind); 4] = [("Pens", Kind::Pen), ("Highlighter", Kind::Marker), ("Shapes", Kind::Box), ("Text", Kind::Text)];
 const SHAPES: [Kind; 5] = [Kind::Line, Kind::Arrow, Kind::Box, Kind::Ellipse, Kind::Step];
 
 /// All tools with their keys.
@@ -48,8 +50,23 @@ impl InkTool {
         }
     }
 
+    /// True if the bar has a button for only this tool.
+    fn bar(self) -> bool {
+        matches!(self, InkTool::Select | InkTool::Draw(Kind::Text) | InkTool::Eraser)
+    }
+
     fn key(self) -> char {
         TOOLS.iter().find(|t| t.0 == self).map_or(' ', |t| t.1)
+    }
+}
+
+/// The group of the eraser that a drawing belongs to.
+fn group_of(kind: Kind) -> usize {
+    match kind {
+        Kind::Marker => 1,
+        Kind::Text => 3,
+        _ if kind.pen() => 0,
+        _ => 2,
     }
 }
 
@@ -167,6 +184,10 @@ pub enum Do {
     Font,
     /// The eraser takes only what it touches.
     Part(bool),
+    /// Turns a group of drawings on or off for the eraser.
+    Take(usize),
+    /// Removes the drawings of this page, or of all pages.
+    Clear(bool),
     Undo,
     Redo,
     /// Changes between the whole page and its width.
@@ -246,9 +267,10 @@ pub struct Editor {
     sliding: bool,
     /// The mouse went down next to the pages. If it does not move, the preview closes.
     pub blank: bool,
-    /// The eraser takes only what it touches. Its width in points.
+    /// The eraser takes only what it touches. Its width in points, and the groups that it takes.
     part: bool,
     rubber: f32,
+    takes: [bool; 4],
     pub mouse: Point,
     /// The pages show their whole width, not their whole height.
     pub fit_wide: bool,
@@ -287,7 +309,8 @@ impl Default for Editor {
             sliding: false,
             blank: false,
             part: false,
-            rubber: 16.0,
+            rubber: 12.0,
+            takes: [true; 4],
             mouse: (0.0, 0.0),
             fit_wide: false,
             pages: vec![],
@@ -615,19 +638,31 @@ impl State {
     }
 
     /// Uses a color for the background of the large preview, and keeps it if the user mixed it.
-    pub fn mix_backdrop(&mut self, color: u32) {
-        if !PREVIEWS.contains(&color) {
+    /// Sets a background to a color that the user mixed, and keeps it for all backgrounds.
+    pub fn mix_backdrop(&mut self, paint: Paint, color: u32) {
+        let known = match paint {
+            Paint::Page => super::merge::PAPER_COLORS,
+            Paint::Bars => super::merge::BAR_COLORS,
+            _ => PREVIEWS,
+        };
+        if !known.contains(&color) {
             self.settings.add_color(color, true);
         }
-        self.settings.set_paint(Paint::Preview, color);
+        self.settings.set_paint(paint, color);
     }
 
     /// Forgets a color that the user mixed. The drawings keep it, but the tools go back to their first color.
     fn unmix(&mut self, color: u32, back: bool) {
         self.settings.own_colors(back).retain(|c| *c != color);
         if back {
-            if self.settings.paint(Paint::Preview) == color {
-                self.settings.set_paint(Paint::Preview, AUTO);
+            let first = Settings::default();
+            for paint in [Paint::Preview, Paint::Page, Paint::Bars] {
+                if self.settings.paint(paint) == color && first.paint(paint) != color {
+                    self.settings.set_paint(paint, first.paint(paint));
+                    if MERGE_PAINTS.contains(&paint) && self.merge() && self.running.is_none() {
+                        self.outdate();
+                    }
+                }
             }
             return;
         }
@@ -651,7 +686,9 @@ impl State {
     /// Runs a button. The window does the rest: the menu of the fonts and what the settings keep.
     pub fn act_ink(&mut self, what: Do) {
         if let Some(tool) = self.tool_of(what) {
-            return self.pick_tool(tool);
+            // A second click on a button of the bar goes back to Select. The panel only chooses.
+            let again = tool == self.editor.tool && (tool.bar() || !matches!(what, Do::Tool(_)));
+            return self.pick_tool(if again { InkTool::Select } else { tool });
         }
         match what {
             Do::Color(color) => self.restyle(|s| s.color = color),
@@ -663,6 +700,15 @@ impl State {
             Do::Strike => self.restyle(|s| s.look.strike = !s.look.strike),
             Do::Align(align) => self.restyle(|s| s.look.align = align),
             Do::Part(on) => self.editor.part = on,
+            Do::Take(group) => {
+                let takes = &mut self.editor.takes;
+                takes[group] = !takes[group];
+                // An eraser for nothing is of no use.
+                if *takes == [false; 4] {
+                    *takes = [true; 4];
+                }
+            }
+            Do::Clear(all) => self.clear_inks(all),
             Do::Undo => self.undo_ink(false),
             Do::Redo => self.undo_ink(true),
             Do::Fit => {
@@ -673,6 +719,28 @@ impl State {
             Do::Unmix(color, back) => self.unmix(color, back),
             Do::Tool(_) | Do::Draw | Do::Shapes | Do::Font | Do::Mix | Do::Pages | Do::Options | Do::Bar => {}
         }
+    }
+
+    /// True if the eraser takes a drawing of the page on screen, or of any page.
+    fn clears(&self, all: bool, (file, ink): &(PathBuf, Ink)) -> bool {
+        let page = self.scroll.page;
+        let puts = self.draft.as_ref().and_then(|d| d.puts.get(page)).map_or(0, Vec::len);
+        let here = || (0..puts).any(|put| self.source_of(page, put).is_some_and(|s| s.0 == *file && s.1 == ink.page));
+        self.editor.takes[group_of(ink.kind)] && (all || here())
+    }
+
+    fn can_clear(&self, all: bool) -> bool {
+        self.running.is_none() && self.editor.inks.iter().any(|i| self.clears(all, i))
+    }
+
+    fn clear_inks(&mut self, all: bool) {
+        if !self.can_clear(all) {
+            return;
+        }
+        self.editor.save();
+        let kept = self.editor.inks.iter().filter(|i| !self.clears(all, i)).cloned().collect();
+        self.editor.inks = kept;
+        self.ink_changed();
     }
 
     pub fn remove_ink(&mut self) {
@@ -885,9 +953,10 @@ impl State {
     fn erase(&mut self, page: usize, put: usize, from: Point, to: Point, k: f32) {
         let Some((file, own)) = self.source_of(page, put) else { return };
         let radius = self.editor.rubber / 2.0 * self.unit(page, put);
+        let takes = self.editor.takes;
         if self.editor.part {
             self.editor.inks.retain_mut(|(f, i)| {
-                let here = *f == file && i.page == own;
+                let here = *f == file && i.page == own && takes[group_of(i.kind)];
                 !(here && i.erase(from, to, radius) && i.gone())
             });
             return;
@@ -897,9 +966,9 @@ impl State {
         for step in 0..=steps {
             let t = step as f32 / steps as f32;
             let at = (from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t);
-            while let Some(i) = self.ink_at(page, put, at, 5.0 / k) {
-                self.editor.inks.remove(i);
-            }
+            // Far away a small eraser still finds a thin line.
+            let reach = radius.max(3.0 / k);
+            self.editor.inks.retain(|(f, i)| !(*f == file && i.page == own && takes[group_of(i.kind)] && i.touches(at, reach)));
         }
     }
 
@@ -1123,7 +1192,7 @@ fn marks(c: &mut Canvas, s: &State) {
         }
     }
     let (x, y) = e.mouse;
-    if e.tool == InkTool::Eraser && e.part && s.scroll.area.contains(x, y) && !e.side.contains(x, y)
+    if e.tool == InkTool::Eraser && s.scroll.area.contains(x, y) && !e.side.contains(x, y)
         && let Some((page, put)) = s.put_at(x, y)
         && let Some((_, k)) = s.on_page(page, put, (x, y))
     {
@@ -1174,7 +1243,7 @@ fn thumbnails(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
             let edge = if i == now { c.t.accent.alpha(1.0) } else { c.t.ink(0.16) };
             c.fill(rect(r.x - 4.0, r.y - 4.0, w + 8.0, h + 8.0), 6.0, edge);
         }
-        c.fill(r, 2.0, WHITE);
+        c.fill(r, 2.0, s.paper_color());
         if let Some(leaf) = s.leaves.get(&(i as u32)) {
             c.rounded_picture(&leaf.small, r, 2.0, 0);
         }
@@ -1465,21 +1534,21 @@ fn fit_icon(c: &Canvas, r: Rect, wide: bool, ink: Color) {
 }
 
 /// A color as a round spot. The edge keeps black and white visible on every theme.
-fn dot(c: &Canvas, x: f32, y: f32, radius: f32, color: u32) {
+pub fn dot(c: &Canvas, x: f32, y: f32, radius: f32, color: u32) {
     c.circle(x, y, radius + 1.0, c.t.ink(0.4));
     c.circle(x, y, radius, Color::rgb(color));
 }
 
 /// The height of a row of colors.
-const SPOT: f32 = 32.0;
+pub const SPOT: f32 = 32.0;
 
 /// The middle of a color, five in a row. The outer ones touch the edges of the other options.
-fn spot(x: f32, y: f32, w: f32, i: usize) -> Point {
+pub fn spot(x: f32, y: f32, w: f32, i: usize) -> Point {
     (x + 10.5 + (i % 5) as f32 * (w - 21.0) / 4.0, y + (i / 5) as f32 * SPOT + SPOT / 2.0)
 }
 
 /// Finds the mouse over a color and draws a ring around it, or around the active one.
-fn spot_ring(c: &Canvas, hits: &mut Hits, (x, y): Point, on: bool, hit: Hit) -> bool {
+pub fn spot_ring(c: &Canvas, hits: &mut Hits, (x, y): Point, on: bool, hit: Hit) -> bool {
     let hover = hits.add(rect(x - 16.0, y - 16.0, 32.0, 32.0), hit);
     if on {
         c.ring(x, y, 13.5, 2.0, c.t.accent.alpha(1.0));
@@ -1490,19 +1559,20 @@ fn spot_ring(c: &Canvas, hits: &mut Hits, (x, y): Point, on: bool, hit: Hit) -> 
 }
 
 /// The plus that opens the color dialog of Windows.
-fn mix_spot(c: &mut Canvas, hits: &mut Hits, (x, y): Point, hit: Hit) {
+pub fn mix_spot(c: &mut Canvas, hits: &mut Hits, (x, y): Point, hit: Hit) {
     let hover = spot_ring(c, hits, (x, y), false, hit);
     c.circle(x, y, 10.5, c.t.ink(if hover { 0.2 } else { 0.1 }));
     c.icon(glyph::ADD, rect(x - 9.0, y - 9.0, 18.0, 18.0), 9.0, c.t.ink(if hover { TEXT } else { DIM }));
 }
 
 /// A color that the user mixed. Under the mouse it shows a small button that removes it.
-fn own_spot(c: &mut Canvas, hits: &mut Hits, (x, y): Point, color: u32, on: bool, back: bool) {
-    let hit = if back { Hit::Paint(Paint::Preview, color) } else { Hit::Do(Do::Color(color)) };
+/// `paint` is the background that it is for. Without one it is for drawings.
+pub fn own_spot(c: &mut Canvas, hits: &mut Hits, (x, y): Point, color: u32, on: bool, paint: Option<Paint>) {
+    let hit = paint.map_or(Hit::Do(Do::Color(color)), |p| Hit::Paint(p, color));
     let hover = spot_ring(c, hits, (x, y), on, hit);
     dot(c, x, y, 9.5, color);
     let (bx, by) = (x + 9.5, y - 9.5);
-    let over = hits.add(rect(bx - 7.0, by - 7.0, 14.0, 14.0), Hit::Do(Do::Unmix(color, back)));
+    let over = hits.add(rect(bx - 7.0, by - 7.0, 14.0, 14.0), Hit::Do(Do::Unmix(color, paint.is_some())));
     if hover || over {
         c.circle(bx, by, 7.5, panel_color(c));
         c.circle(bx, by, 6.5, c.t.ink(if over { 0.9 } else { 0.6 }));
@@ -1525,6 +1595,10 @@ enum Row {
     Number(&'static str, Num),
     /// Two choices next to each other.
     Pair(&'static str, [(&'static str, bool, Do); 2]),
+    /// The groups of drawings that the eraser takes.
+    Takes,
+    /// Two buttons that remove many drawings at once.
+    Clear,
     Font,
     /// Bold, italic, underline and strikethrough, then the sides.
     Letters,
@@ -1542,7 +1616,7 @@ impl Row {
             Row::Sample(_) => SAMPLE + 16.0,
             Row::Colors(count) | Row::Backdrop(count) => count.div_ceil(5) as f32 * SPOT + 10.0,
             Row::Slider(..) | Row::Number(..) => 58.0,
-            Row::Pair(..) | Row::Font => 25.0 + 30.0 + 12.0,
+            Row::Pair(..) | Row::Takes | Row::Clear | Row::Font => 25.0 + 30.0 + 12.0,
             Row::Letters => 30.0 + 14.0,
             Row::Note(_) => 88.0,
         }
@@ -1588,7 +1662,7 @@ fn option_rows(s: &State) -> (Vec<Row>, Vec<Section>) {
             return (vec![note], vec![Section { group: Group::Backdrop, title: "Background", inside, rows }]);
         }
         let pair = Row::Pair("Erases", [("Whole drawing", !e.part, Do::Part(false)), ("Only a part", e.part, Do::Part(true))]);
-        return (if e.part { vec![pair, Row::Slider("Size", Dial::Size)] } else { vec![pair] }, vec![]);
+        return (vec![pair, Row::Slider("Size", Dial::Size), Row::Takes, Row::Clear], vec![]);
     };
     let style = &e.styles[kind as usize];
     let cut = e.target().is_some_and(|i| e.inks[i].1.cut.is_some());
@@ -1705,7 +1779,7 @@ fn draw_rows(c: &mut Canvas, s: &mut State, hits: &mut Hits, rows: &[Row], x: f3
                     dot(c, at.0, at.1, 9.5, color);
                 }
                 for (i, color) in s.settings.mixed.iter().enumerate() {
-                    own_spot(c, hits, spot(x, y, w, COLORS.len() + i), *color, *color == now, false);
+                    own_spot(c, hits, spot(x, y, w, COLORS.len() + i), *color, *color == now, None);
                 }
                 mix_spot(c, hits, spot(x, y, w, count - 1), Hit::Do(Do::Mix));
             }
@@ -1722,7 +1796,7 @@ fn draw_rows(c: &mut Canvas, s: &mut State, hits: &mut Hits, rows: &[Row], x: f3
                     }
                 }
                 for (i, color) in s.settings.backdrops.iter().enumerate() {
-                    own_spot(c, hits, spot(x, y, w, PREVIEWS.len() + i), *color, *color == now, true);
+                    own_spot(c, hits, spot(x, y, w, PREVIEWS.len() + i), *color, *color == now, Some(Paint::Preview));
                 }
                 mix_spot(c, hits, spot(x, y, w, count - 1), Hit::PickPaint(Paint::Preview));
             }
@@ -1741,6 +1815,29 @@ fn draw_rows(c: &mut Canvas, s: &mut State, hits: &mut Hits, rows: &[Row], x: f3
             Row::Pair(name, items) => {
                 label(c, name, y);
                 choices(c, hits, x, y + 25.0, w, &items.map(|(text, on, what)| (text, on, Hit::Do(what))));
+            }
+            Row::Takes => {
+                label(c, "Works on", y);
+                // Each one is a switch of its own, so they do not touch.
+                let step = (w + 6.0) / GROUPS.len() as f32;
+                for (i, (_, kind)) in GROUPS.iter().enumerate() {
+                    let b = rect(x + i as f32 * step, y + 25.0, step - 6.0, 30.0);
+                    let hover = hits.add(b, Hit::Do(Do::Take(i)));
+                    let on = s.editor.takes[i];
+                    c.fill(b, small_radius(c), if on { c.t.accent.alpha(0.42) } else { c.t.ink(if hover { 0.13 } else { 0.06 }) });
+                    tool_icon(c, InkTool::Draw(*kind), b, c.t.ink(if on || hover { TEXT } else { DIM + 0.1 }));
+                }
+            }
+            Row::Clear => {
+                label(c, "Clear", y);
+                let wide = (w - 8.0) / 2.0;
+                for (i, (text, all)) in [("This page", false), ("All pages", true)].into_iter().enumerate() {
+                    let b = rect(x + i as f32 * (wide + 8.0), y + 25.0, wide, 30.0);
+                    let can = s.can_clear(all);
+                    let hover = can && hits.add(b, Hit::Do(Do::Clear(all)));
+                    c.fill(b, small_radius(c), c.t.ink(if hover { 0.13 } else { 0.06 }));
+                    c.text(text, b, Regular, 12.5, Center, c.t.ink(if can { TEXT } else { 0.3 }));
+                }
             }
             Row::Font => {
                 label(c, "Font", y);
@@ -1821,8 +1918,9 @@ fn options_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect) {
 
 pub fn tip(s: &State, what: Do) -> Option<String> {
     let text = match what {
-        // The options hold the other pens and shapes.
-        Do::Tool(_) | Do::Draw | Do::Shapes if s.tool_of(what) == Some(s.editor.tool) && !s.settings.on(Flag::EditorOptions) => "Show the options",
+        Do::Tool(InkTool::Draw(Kind::Text) | InkTool::Eraser) | Do::Draw | Do::Shapes if s.tool_of(what) == Some(s.editor.tool) => "Back to Select  (V)",
+        Do::Take(i) if s.editor.takes[i] => return Some(format!("{}: on", GROUPS[i].0)),
+        Do::Take(i) => return Some(format!("{}: off", GROUPS[i].0)),
         Do::Draw => "Draw",
         Do::Shapes => "Shapes",
         Do::Tool(tool) => return Some(format!("{}  ({})", tool.name(), tool.key())),
@@ -1919,6 +2017,49 @@ mod tests {
         s.undo_ink(false);
         s.undo_ink(false);
         assert!(s.editor.inks[0].1.cut.is_none());
+    }
+
+    #[test]
+    fn the_eraser_takes_only_the_groups_that_are_on() {
+        let mut s = open();
+        for (kind, y) in [(Kind::Pen, 100.0), (Kind::Marker, 160.0), (Kind::Line, 220.0), (Kind::Line, 500.0)] {
+            s.pick_tool(InkTool::Draw(kind));
+            stroke(&mut s, (30.0, y), (190.0, y));
+        }
+        s.pick_tool(InkTool::Eraser);
+        s.act_ink(Do::Take(1));
+        stroke(&mut s, (110.0, 80.0), (110.0, 180.0));
+        let kinds = |s: &State| s.editor.inks.iter().map(|i| i.1.kind).collect::<Vec<_>>();
+        assert_eq!(kinds(&s), [Kind::Marker, Kind::Line, Kind::Line]);
+        // The page on screen, then all pages. The highlighter stays.
+        s.act_ink(Do::Clear(false));
+        assert_eq!(kinds(&s), [Kind::Marker, Kind::Line]);
+        assert!(!s.can_clear(false) && s.can_clear(true));
+        s.act_ink(Do::Clear(true));
+        assert_eq!(kinds(&s), [Kind::Marker]);
+        s.undo_ink(false);
+        assert_eq!(s.editor.inks.len(), 2);
+        // The last group that goes off turns all on.
+        for i in [0, 2, 3] {
+            s.act_ink(Do::Take(i));
+        }
+        assert_eq!(s.editor.takes, [true; 4]);
+    }
+
+    #[test]
+    fn a_second_click_goes_back_to_select() {
+        let mut s = open();
+        for what in [Do::Draw, Do::Shapes, Do::Tool(InkTool::Draw(Kind::Text)), Do::Tool(InkTool::Eraser)] {
+            s.act_ink(what);
+            assert_eq!(Some(s.editor.tool), s.tool_of(what));
+            s.act_ink(what);
+            assert_eq!(s.editor.tool, InkTool::Select);
+        }
+        // The panel only chooses.
+        for _ in 0..2 {
+            s.act_ink(Do::Tool(InkTool::Draw(Kind::Nib)));
+            assert_eq!(s.editor.tool, InkTool::Draw(Kind::Nib));
+        }
     }
 
     #[test]
@@ -2038,9 +2179,9 @@ mod tests {
     #[test]
     fn backgrounds_come_and_go() {
         let mut s = open();
-        s.mix_backdrop(0x123456);
-        s.mix_backdrop(PREVIEWS[1]);
-        s.mix_backdrop(0x654321);
+        s.mix_backdrop(Paint::Preview, 0x123456);
+        s.mix_backdrop(Paint::Preview, PREVIEWS[1]);
+        s.mix_backdrop(Paint::Preview, 0x654321);
         assert_eq!(s.settings.backdrops, [0x123456, 0x654321]);
         s.act_ink(Do::Unmix(0x123456, true));
         assert_eq!(s.settings.paint(Paint::Preview), 0x654321);

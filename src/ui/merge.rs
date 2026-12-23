@@ -5,9 +5,15 @@ use super::panel;
 use super::state::{Group, Hit, Knob, State};
 use super::view::*;
 use crate::engine::media;
+use super::editor::{SPOT, dot, mix_spot, own_spot, spot, spot_ring};
 use crate::engine::merge::Kind;
+use crate::engine::pages::PAPERS;
 use crate::formats::{Family, detect};
-use crate::settings::{Flag, Num, Settings};
+use crate::settings::{Flag, Num, Paint, Settings};
+
+/// The colors for the paper of a PDF and for the bars of a video.
+pub const PAPER_COLORS: &[u32] = &[0xFFFFFF, 0xFBF4E4, 0xF1F3F5, 0xE6F0FB, 0xE7F5EA, 0xFCE8EC, 0xFFF8C5, 0x23252B, 0x000000];
+pub const BAR_COLORS: &[u32] = &[0x000000, 0x202124, 0x5F6368, 0xFFFFFF, 0xF4EFE6, 0x0C1A2B, 0x0F2E22, 0x35121F, 0x00B140];
 
 /// A choice, a slider or a switch among the options.
 enum Row {
@@ -18,6 +24,10 @@ enum Row {
     Stops(&'static str, Num, &'static [(i32, &'static str, u32)]),
     /// The shape of a video, as cards.
     Shape(&'static str, Num),
+    /// The size of the pages: from the files, or a paper from a drawing of all of them.
+    Paper(&'static str, Num),
+    /// A color, with the ones that the row offers.
+    Color(&'static str, Paint, &'static [u32]),
     /// The pages on a sheet. The files decide the most.
     Sheet(&'static str, Num),
     /// The place of the page numbers, on a drawing of a page.
@@ -40,20 +50,25 @@ fn sections(s: &State, kind: Kind) -> Vec<(Group, &'static str, Vec<Row>)> {
         Kind::Pages => {
             let pages = vec![
                 Cards("Orientation", Num::MergeTurn, &["Auto", "Portrait", "Landscape"]),
-                Pick("Page size", Num::MergePaper, &["As they are", "Same width", "A4", "Letter", "A3", "A5", "Legal"]),
+                Paper("Page size", Num::MergePaper),
                 Slide("Margin", Num::MergeMargin),
+                Color("Page color", Paint::Page, PAPER_COLORS),
             ];
             let layout = vec![Sheet("Pages on a sheet", Num::MergeSheet), Spots("Page numbers", Num::MergeNumbers)];
             vec![(Group::Pages, "Pages", pages), (Group::Layout, "Layout", layout), (Group::File, "File", vec![])]
         }
         Kind::Video => {
-            let picture = vec![
+            let mut picture = vec![
                 Stops("Size", Num::MergeFrame, &media::FRAMES),
                 Shape("Shape", Num::MergeShape),
                 Pick("Videos of another shape", Num::MergeFill, &["Bars", "Blur", "Crop"]),
                 Stops("Frame rate", Num::MergeFps, &media::RATES),
                 Slide("Quality if encoded again", Num::MergeQuality),
             ];
+            // Only the bars have a color.
+            if num(Num::MergeFill) == 0 {
+                picture.insert(3, Color("Color of the bars", Paint::Bars, BAR_COLORS));
+            }
             let mut between = vec![Pick("Between videos", Num::MergeJoin, &["Cut", "Crossfade", "Black"])];
             if num(Num::MergeJoin) > 0 {
                 between.push(Slide("Fade length", Num::MergeCross));
@@ -105,10 +120,11 @@ fn inside(s: &State, kind: Kind, group: Group, list: &[Row]) -> String {
                 rate => format!("{rate} kbps"),
             }),
             Row::Pick(_, num, names) => words.push(names[s.settings.num(*num) as usize].into()),
+            Row::Paper(_, num) => words.push(paper_name(s.settings.num(*num)).into()),
             Row::Slide(_, Num::MergeFade) if s.settings.num(Num::MergeFade) > 0 => words.push("fade in and out".into()),
             Row::Sheet(..) if s.sheet() > 1 => words.push(format!("{} on a sheet", s.sheet())),
             Row::Spots(_, num) if s.settings.num(*num) > 0 => words.push("numbers".into()),
-            Row::Slide(..) | Row::Sheet(..) | Row::Spots(..) => {}
+            Row::Slide(..) | Row::Sheet(..) | Row::Spots(..) | Row::Color(..) => {}
             Row::Switch(name, flag) if s.settings.on(*flag) => words.push(match flag {
                 Flag::MergeChapters => "Chapters".into(),
                 Flag::MergeMute => "Removed".into(),
@@ -130,7 +146,8 @@ fn inside(s: &State, kind: Kind, group: Group, list: &[Row]) -> String {
 pub fn changed(s: &State, kind: Kind) -> bool {
     let first = Settings::default();
     rows(s, kind).iter().any(|row| match row {
-        Row::Pick(_, num, _) | Row::Cards(_, num, _) | Row::Stops(_, num, _) | Row::Shape(_, num) | Row::Slide(_, num) | Row::Sheet(_, num) | Row::Spots(_, num) => s.settings.num(*num) != first.num(*num),
+        Row::Pick(_, num, _) | Row::Cards(_, num, _) | Row::Stops(_, num, _) | Row::Shape(_, num) | Row::Slide(_, num) | Row::Sheet(_, num) | Row::Spots(_, num) | Row::Paper(_, num) => s.settings.num(*num) != first.num(*num),
+        Row::Color(_, paint, _) => s.settings.paint(*paint) != first.paint(*paint),
         Row::Switch(_, flag) => s.settings.on(*flag) != first.on(*flag),
     })
 }
@@ -143,11 +160,87 @@ pub fn reset(s: &mut State) {
     while changed(s, kind) {
         for row in rows(s, kind) {
             match row {
-                Row::Pick(_, num, _) | Row::Cards(_, num, _) | Row::Stops(_, num, _) | Row::Shape(_, num) | Row::Slide(_, num) | Row::Sheet(_, num) | Row::Spots(_, num) => s.settings.set_num(num, first.num(num)),
+                Row::Pick(_, num, _) | Row::Cards(_, num, _) | Row::Stops(_, num, _) | Row::Shape(_, num) | Row::Slide(_, num) | Row::Sheet(_, num) | Row::Spots(_, num) | Row::Paper(_, num) => s.settings.set_num(num, first.num(num)),
+                Row::Color(_, paint, _) => s.settings.set_paint(paint, first.paint(paint)),
                 Row::Switch(_, flag) => s.settings.set_flag(flag, first.on(flag)),
             }
         }
     }
+}
+
+/// The names of the page sizes, in the order of `Num::MergePaper`.
+const PAPER_NAMES: [&str; 8] = ["As they are", "Same width", "A4", "Letter", "A3", "A5", "Legal", "Tabloid / Ledger"];
+
+pub fn paper_name(value: i32) -> &'static str {
+    PAPER_NAMES[value.clamp(0, 7) as usize]
+}
+
+/// The height of the drawing with all papers, the space inside it, and how large a point of a paper is.
+const STAGE: f32 = 164.0;
+const EDGE: f32 = 12.0;
+const POINT: f32 = (STAGE - 2.0 * EDGE) / 1224.0;
+
+/// The papers have their lower left corner in common. This is their size on the screen.
+fn paper_size(s: &State, value: i32) -> (f32, f32) {
+    let (w, h) = PAPERS[(value - 2) as usize];
+    let (w, h) = (w as f32 * POINT, h as f32 * POINT);
+    if s.settings.num(Num::MergeTurn) == 2 { (h, w) } else { (w, h) }
+}
+
+/// The paper whose free corner is nearest to a place on the drawing.
+pub fn paper_at(s: &State, r: Rect, (x, y): (f32, f32)) -> i32 {
+    let away = |v: i32| {
+        let (w, h) = paper_size(s, v);
+        (x - r.x - EDGE - w).hypot(y - r.y - r.h + EDGE + h)
+    };
+    (2..2 + PAPERS.len() as i32).min_by(|a, b| away(*a).total_cmp(&away(*b))).unwrap_or(2)
+}
+
+/// Draws all papers in their true proportions. The mouse pulls the corner of the chosen one to another size.
+fn papers(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, w: f32, num: Num) {
+    let r = rect(x, y, w, STAGE);
+    let hover = hits.add(r, Hit::Slide(Knob::Paper));
+    c.fill(r, small_radius(c), c.t.ink(0.05));
+    let now = s.settings.num(num);
+    let near = if hover { paper_at(s, r, s.editor.mouse) } else { now };
+    let place = |v: i32| {
+        let (w, h) = paper_size(s, v);
+        rect(r.x + EDGE, r.y + STAGE - EDGE - h, w, h)
+    };
+    let accent = c.t.accent.alpha(1.0);
+    c.fill(place(now), 2.0, c.t.accent.alpha(0.24));
+    for v in 2..2 + PAPERS.len() as i32 {
+        c.stroke(place(v), 2.0, c.t.ink(if v == near { 0.7 } else { 0.22 }));
+    }
+    let own = place(now);
+    c.stroke(own, 2.0, accent);
+    let margin = s.settings.num(Num::MergeMargin) as f32 * 72.0 / 25.4 * POINT;
+    if margin > 1.5 && own.w > margin * 2.0 + 4.0 {
+        c.dashes(own.inset(margin, margin), 0.0, accent.alpha(0.8));
+    }
+    for v in 2..2 + PAPERS.len() as i32 {
+        let p = place(v);
+        if v == now {
+            c.circle(p.x + p.w, p.y, 5.0, accent);
+            c.circle(p.x + p.w, p.y, 3.2, WHITE);
+        } else {
+            c.circle(p.x + p.w, p.y, if v == near { 3.6 } else { 2.0 }, c.t.ink(if v == near { 0.9 } else { 0.4 }));
+        }
+    }
+    // The size of the paper under the mouse, or of the chosen one.
+    let wide = s.settings.num(Num::MergeTurn) == 2;
+    let (a, b) = PAPERS[(near - 2) as usize];
+    let (a, b) = if wide { (b, a) } else { (a, b) };
+    let name = match near {
+        7 if wide => "Ledger",
+        7 => "Tabloid",
+        v => paper_name(v),
+    };
+    let inch = |v: f64| format!("{}", (v / 72.0 * 100.0).round() / 100.0);
+    let line = |c: &mut Canvas, text: &str, y: f32, font, size, ink| c.text(text, rect(r.x, r.y + y, r.w - 12.0, 18.0), font, size, Right, ink);
+    line(c, name, 7.0, Medium, 13.5, c.t.ink(TEXT));
+    line(c, &format!("{:.0} x {:.0} mm", a / 72.0 * 25.4, b / 72.0 * 25.4), 24.0, Regular, 12.0, c.t.ink(DIM + 0.15));
+    line(c, &format!("{} x {} in", inch(a), inch(b)), 39.0, Regular, 11.0, c.t.ink(DIM));
 }
 
 /// Cards next to each other, each with an outline of its page. Returns the height.
@@ -292,6 +385,36 @@ fn row(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, mut y: f32, w: f32, r
             let now = s.settings.num(num);
             let items: Vec<_> = names.iter().enumerate().map(|(i, t)| (*t, now == i as i32, Hit::Set(num, i as i32))).collect();
             y += 25.0 + choices(c, hits, x, y + 25.0, w, &items) + 12.0;
+        }
+        Row::Paper(name, num) => {
+            label(c, name, y);
+            let now = s.settings.num(num);
+            let item = |v: i32| (paper_name(v), now == v, Hit::Set(num, v));
+            y += 25.0 + choices(c, hits, x, y + 25.0, w, &[item(0), item(1), ("Paper", now > 1, Hit::Set(num, now.max(2)))]);
+            if now > 1 {
+                papers(c, s, hits, x, y + 8.0, w, num);
+                y += STAGE + 16.0;
+                y += choices(c, hits, x, y, w, &[5, 2, 4].map(item)) + 4.0;
+                y += choices(c, hits, x, y, w, &[3, 6, 7].map(item));
+            }
+            y += 14.0;
+        }
+        Row::Color(name, paint, colors) => {
+            label(c, name, y);
+            y += 27.0;
+            let now = s.settings.paint(paint);
+            for (i, color) in colors.iter().copied().enumerate() {
+                let at = spot(x, y, w, i);
+                spot_ring(c, hits, at, color == now, Hit::Paint(paint, color));
+                dot(c, at.0, at.1, 9.5, color);
+            }
+            let own = &s.settings.backdrops;
+            for (i, color) in own.iter().enumerate() {
+                own_spot(c, hits, spot(x, y, w, colors.len() + i), *color, *color == now, Some(paint));
+            }
+            let count = colors.len() + own.len() + 1;
+            mix_spot(c, hits, spot(x, y, w, count - 1), Hit::PickPaint(paint));
+            y += count.div_ceil(5) as f32 * SPOT + 12.0;
         }
         Row::Cards(name, num, names) => {
             label(c, name, y);

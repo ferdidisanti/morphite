@@ -4,7 +4,7 @@ use super::draft::At;
 use super::merge::Item;
 use super::{Job, Res, process};
 use crate::formats::Family;
-use crate::settings::{Flag, Num, Settings};
+use crate::settings::{Flag, Num, Paint, Settings};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -1358,11 +1358,25 @@ fn merged_fps(probes: &[&Probe], choice: i32) -> f64 {
     }
 }
 
+/// What is next to a video of another shape than the frame.
+#[derive(Clone, Copy)]
+struct Fill {
+    way: i32,
+    /// The color of the bars.
+    color: u32,
+}
+
+impl Fill {
+    fn new(s: &Settings) -> Fill {
+        Fill { way: s.num(Num::MergeFill), color: s.paint(Paint::Bars) }
+    }
+}
+
 /// The filters that put a video of any shape into the frame, from the label `[from]` to `[to]`.
-fn fill_frame(from: &str, to: &str, size: (u32, u32), frame: (u32, u32), fill: i32) -> String {
+fn fill_frame(from: &str, to: &str, size: (u32, u32), frame: (u32, u32), fill: Fill) -> String {
     let (w, h) = frame;
     let alike = (size.0 as f64 / size.1.max(1) as f64 * h as f64 / w as f64 - 1.0).abs() < 0.01;
-    match fill {
+    match fill.way {
         _ if alike => format!("[{from}]scale={w}:{h}:flags=lanczos,setsar=1[{to}];"),
         1 => {
             let small = |v: u32| (v / 16 * 2).max(2);
@@ -1375,7 +1389,7 @@ fn fill_frame(from: &str, to: &str, size: (u32, u32), frame: (u32, u32), fill: i
             )
         }
         2 => format!("[{from}]scale={w}:{h}:force_original_aspect_ratio=increase:flags=lanczos,crop={w}:{h},setsar=1[{to}];"),
-        _ => format!("[{from}]scale={w}:{h}:force_original_aspect_ratio=decrease:flags=lanczos,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1[{to}];"),
+        _ => format!("[{from}]scale={w}:{h}:force_original_aspect_ratio=decrease:flags=lanczos,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=0x{:06X},setsar=1[{to}];", fill.color),
     }
 }
 
@@ -1492,7 +1506,7 @@ impl Reel {
             let second = clips[i].start + own;
             // The last frame can start a little before the end of the clip.
             let earlier = (second - 0.5).max(clips[i].start);
-            let get = |t| merged_frame(&items[i], t, sizes[i], frame, s.num(Num::MergeFill), limit);
+            let get = |t| merged_frame(&items[i], t, sizes[i], frame, Fill::new(s), limit);
             let img = get(second).or_else(|| get(earlier)).ok_or_else(|| format!("Cannot read {}", items[i].name()))?.to_rgb8();
             shape = img.dimensions();
             sum.resize(img.as_raw().len(), 0.0);
@@ -1556,7 +1570,7 @@ impl Reel {
 }
 
 /// One frame of a video inside the frame of the merge.
-fn merged_frame(item: &Item, second: f64, size: (u32, u32), frame: (u32, u32), fill: i32, limit: u32) -> Option<image::DynamicImage> {
+fn merged_frame(item: &Item, second: f64, size: (u32, u32), frame: (u32, u32), fill: Fill, limit: u32) -> Option<image::DynamicImage> {
     let k = (limit as f64 / frame.0.max(frame.1) as f64).min(1.0);
     let small = |v: u32| ((v as f64 * k).round() as u32).max(2);
     let mut cmd = process::command(process::ffmpeg()?);
@@ -1861,7 +1875,7 @@ fn merged_film(items: &[Item], s: &Settings, from: f64, seconds: f64, limit: u32
         let mut graph = String::new();
         for (k, (i, skip)) in live.iter().enumerate() {
             graph += &format!("[{k}:v:0]{}null[t{k}];", turn_filter(&items[*i]));
-            graph += &fill_frame(&format!("t{k}"), &format!("s{k}"), sizes[*i], size, s.num(Num::MergeFill));
+            graph += &fill_frame(&format!("t{k}"), &format!("s{k}"), sizes[*i], size, Fill::new(s));
             let len = clips[*i].len - skip;
             let dips = comma(shifted(false, *skip, &dips("fade", *i)));
             graph += &format!("[s{k}]fps={fps}:start_time=0,tpad=stop=-1:stop_mode=clone,trim=duration={len:.3},setpts=PTS-STARTPTS,settb=AVTB,format=yuv420p{dips}[v{k}];");
@@ -1992,7 +2006,7 @@ pub fn merge_video(job: &Job, items: &[Item]) -> Res<Option<String>> {
         // Every clip gets the exact length that the sound and the fades count with.
         let exact = if clip.len > 0.0 { format!("tpad=stop=-1:stop_mode=clone,trim=duration={:.3},setpts=PTS-STARTPTS,", clip.len) } else { String::new() };
         graph += &format!("[{i}:v:0]{turn}null[t{i}];");
-        graph += &fill_frame(&format!("t{i}"), &format!("s{i}"), sizes[i], (w, h), s.num(Num::MergeFill));
+        graph += &fill_frame(&format!("t{i}"), &format!("s{i}"), sizes[i], (w, h), Fill::new(s));
         // Through black, each clip fades on its own and none overlap.
         let half = if join == 2 { (cross / 2.0).min(clip.len / 2.0) } else { 0.0 };
         let dip = |name: &str| {

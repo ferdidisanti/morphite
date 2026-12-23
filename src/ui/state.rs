@@ -1,7 +1,8 @@
 //! What the window shows, without any drawing or Windows calls.
 
-use super::gfx::{Backdrop, Rect};
+use super::gfx::{Backdrop, Color, Rect};
 use super::loader::{Shot, Want};
+use super::presets::PresetDo;
 use super::view::{ROW, list_area};
 use crate::engine::options::{self, Axis, Control, Options, Sizes};
 use crate::engine::parts::Part;
@@ -12,7 +13,7 @@ use crate::engine::{media, pages};
 use crate::engine::{engines, engines_for, find_engines};
 use crate::formats::{Cat, FORMATS, Family, Fmt, Quality, can_convert, can_shrink, detect, quality};
 use crate::keys::Action;
-use crate::settings::{Flag, MAX_RECENT, Num, Paint, Recent, Settings, Tool, load_recent, save_recent};
+use crate::settings::{Flag, MAX_RECENT, Num, Paint, Preset, Recent, Settings, Tool, load_recent, save_recent};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -56,6 +57,7 @@ pub enum Hit {
     Turn(usize),
     /// Sets the options in the details back to their first values.
     ResetOptions,
+    Preset(PresetDo),
     Start,
     Stop,
     Reveal,
@@ -165,6 +167,10 @@ pub enum Knob {
     Name,
     /// The pages that Merge takes from the selected file.
     Part,
+    /// The name of a preset. The number is its place in the settings.
+    Preset(usize),
+    /// The papers on top of each other. The mouse pulls their corner.
+    Paper,
     /// The inner edge of a sidebar. True for the right one.
     Edge(bool),
 }
@@ -297,6 +303,7 @@ pub enum MenuKind {
     Font,
     /// The right-click menu of a folder.
     Folder,
+    Preset,
 }
 
 pub const FOLDER_ACTIONS: [&str; 4] = ["Open folder", "Move left", "Move right", "Delete from list"];
@@ -430,6 +437,8 @@ pub const MERGE_NUMS: [Num; 16] = [
     Num::MergeFade,
     Num::MergeSound,
 ];
+/// The colors that only Merge uses.
+pub const MERGE_PAINTS: [Paint; 2] = [Paint::Page, Paint::Bars];
 pub const MERGE_FLAGS: [Flag; 4] = [
     Flag::MergeChapters,
     Flag::MergeLevel,
@@ -532,6 +541,9 @@ pub struct State {
     /// The folder of the open right-click menu, as a position in `Settings::folders`.
     pub folder_menu: usize,
     pub folder_anchor: Rect,
+    pub preset_anchor: Rect,
+    /// The preset that the user deleted last, and its place. It can come back while the menu is open.
+    pub gone_preset: Option<(usize, Preset)>,
     pub folder_drag: Option<Drag>,
     pub tile_drag: Option<TileDrag>,
     /// Where the pictures of the files are, from the last paint.
@@ -822,6 +834,8 @@ impl State {
             confirm: None,
             folder_menu: 0,
             folder_anchor: Rect::default(),
+            preset_anchor: Rect::default(),
+            gone_preset: None,
             folder_drag: None,
             tile_drag: None,
             gallery_area: Rect::default(),
@@ -1564,6 +1578,11 @@ impl State {
         }
     }
 
+    /// The paper of a merged PDF.
+    pub fn paper_color(&self) -> Color {
+        Color::rgb(self.settings.paint(Paint::Page))
+    }
+
     /// The volume of the preview, from 0 to 100.
     pub fn volume(&self) -> u32 {
         if self.settings.on(Flag::Muted) { 0 } else { self.settings.num(Num::Volume) as u32 }
@@ -1843,7 +1862,7 @@ impl State {
             ),
             2 => (&[Flag::AskTarget, Flag::AutoStart, Flag::Lossless], &[Num::Office], &[]),
             3 => (&[Flag::CompressStart, Flag::Suffix], &[Num::Quality, Num::CompressBy, Num::JpgMethod, Num::PngMethod, Num::WebpMethod, Num::VideoCodec], &[]),
-            4 => (&MERGE_FLAGS, &MERGE_NUMS, &[]),
+            4 => (&MERGE_FLAGS, &MERGE_NUMS, &MERGE_PAINTS),
             5 => (&[Flag::ProgramsNote], &[], &[]),
             _ => (&[], &[], &[]),
         };
@@ -1913,7 +1932,7 @@ impl State {
                 let lossy = quality(self.source(), fmt).0 == Quality::Lossy;
                 self.fits(fmt) && !(self.settings.on(Flag::Lossless) && lossy)
             }
-            MenuKind::Font | MenuKind::Folder => false,
+            MenuKind::Font | MenuKind::Folder | MenuKind::Preset => false,
         }
     }
 
@@ -1952,7 +1971,7 @@ impl State {
         let mut menu = Menu { kind, tab: 0, query: String::new(), selected: 0, scroll: 0.0 };
         let chosen = if kind == MenuKind::Source { self.source() } else { self.target };
         self.caret = true;
-        if kind == MenuKind::Folder {
+        if matches!(kind, MenuKind::Folder | MenuKind::Preset) {
             self.menu = Some(menu);
             return;
         }
@@ -1982,6 +2001,7 @@ impl State {
         let count = match menu.kind {
             MenuKind::Font => self.font_rows(&menu).len(),
             MenuKind::Folder => FOLDER_ACTIONS.len(),
+            MenuKind::Preset => self.preset_rows().len(),
             _ => self.rows(&menu).len(),
         };
         menu.selected = menu.selected.min(count.saturating_sub(1));
