@@ -371,16 +371,13 @@ fn tile(c: &mut Canvas, s: &State, hits: &mut Hits, i: usize, r: Rect) {
     if s.compress() && s.made.get(i).is_some_and(Option::is_some) {
         about += &format!(" to {}", file_size(s.new_sizes[i]));
     } else if s.marks.get(i) == Some(&Mark::Kept) {
-        about += if s.bulk() { ", not changed" } else { ", already small" };
+        about += ", already small";
     } else if let Some(f) = facts {
         if f.seconds > 0.0 {
             about += &format!(", {}", clock(f.seconds));
         } else if f.pages > 0 {
             about += &format!(", {} page{}", f.pages, if f.pages == 1 { "" } else { "s" });
         }
-    }
-    if let Some(name) = s.new_name(i) {
-        about = format!("becomes {name}");
     }
     if s.merge() {
         let (part, turn) = s.part(i);

@@ -240,6 +240,7 @@ pub enum Do {
     CutRight,
     TurnClip,
     Mirror,
+    Flip,
     /// Takes the changes of a clip in the open tab back, or gives them to all clips.
     PlainClip,
     AllClips,
@@ -1959,6 +1960,7 @@ impl Row {
             Row::Kinds(_) => 36.0 + 10.0,
             Row::Sample(_) => SAMPLE + 16.0,
             Row::Colors(count) | Row::Backdrop(count) => count.div_ceil(5) as f32 * SPOT + 10.0,
+            Row::Slider(_, dial) if !super::film::stops(*dial).is_empty() => 72.0,
             Row::Slider(..) | Row::Number(..) => 58.0,
             Row::Pair(..) | Row::Takes | Row::Clear | Row::Font => 25.0 + 30.0 + 12.0,
             Row::Letters | Row::Acts => 30.0 + 14.0,
@@ -1993,6 +1995,7 @@ fn dial_text(s: &State, dial: Dial) -> String {
     let value = s.dial(dial);
     match dial {
         Dial::Speed => return format!("{}x", value / 100.0),
+        Dial::Loud => return super::film::decibels((value * 10.0).round() as i32),
         Dial::Light | Dial::Contrast | Dial::Vivid | Dial::X | Dial::Y if value > 0.0 => return format!("+{value}"),
         Dial::Light | Dial::Contrast | Dial::Vivid | Dial::X | Dial::Y => return format!("{value}"),
         Dial::Long | Dial::Fade | Dial::Rise | Dial::Fall => return format!("{} s", (value * 10.0).round() / 10.0),
@@ -2180,7 +2183,16 @@ fn draw_rows(c: &mut Canvas, s: &mut State, hits: &mut Hits, rows: &[Row], x: f3
             Row::Slider(name, dial) => {
                 label(c, name, y);
                 panel::number(c, hits, s, x + w, y + 24.0, &dial_text(s, *dial), Knob::Dial(*dial), false);
-                panel::slider(c, hits, s, rect(x + 8.0, y + 34.0, w - 78.0, 4.0), &[s.dial_part(*dial)], 0, Knob::Dial(*dial));
+                let track = rect(x + 8.0, y + 34.0, w - 78.0, 4.0);
+                let part = s.dial_part(*dial);
+                for (value, name) in super::film::stops(*dial) {
+                    let at = super::film::part_of(*dial, *value);
+                    let mark = track.x + track.w * at;
+                    let here = (at - part).abs() < 0.004;
+                    c.fill(rect(mark - 0.75, track.y + 12.0, 1.5, 4.0), 0.75, c.t.ink(if here { TEXT } else { 0.3 }));
+                    c.text(name, rect(mark - 20.0, track.y + 17.0, 40.0, 14.0), Regular, 10.0, Center, c.t.ink(if here { TEXT } else { FAINT }));
+                }
+                panel::slider(c, hits, s, track, &[part], 0, Knob::Dial(*dial));
             }
             Row::Pair(name, items) => {
                 label(c, name, y);
@@ -2410,6 +2422,7 @@ pub fn tip(s: &State, what: Do) -> Option<String> {
         Do::AllClips => "Give all clips the values of this tab",
         Do::TurnClip => "Turn right",
         Do::Mirror => "Mirror",
+        Do::Flip => "Mirror upside down",
         Do::Snap if s.settings.on(Flag::EditorSnap) => "Snapping: on  (N)",
         Do::Snap => "Snapping: off  (N)",
         Do::WholeFilm => "Show the whole video  (Shift+Z)",

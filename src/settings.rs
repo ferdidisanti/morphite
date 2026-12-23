@@ -58,32 +58,7 @@ pub enum Flag {
     Muted,
     /// In the timeline, moved things stop at the ends of the clips and at the current place.
     EditorSnap,
-    /// Shows Bulk edit in the sidebar.
-    Bulk,
-    /// Hides the recent files of Bulk edit in the sidebar.
-    FoldBulk,
-    /// Bulk edit: the size option can make a picture larger.
-    BulkGrow,
-    /// Bulk edit: the watermark covers the whole picture.
-    BulkTile,
-    /// Bulk edit: the files themselves get the new names, and nothing else changes.
-    BulkRename,
 }
-
-/// Settings that hold a text. The order matches `TEXTS`.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Text {
-    /// Bulk edit: the words of the watermark.
-    Mark,
-    /// Bulk edit: the path of the picture for the watermark.
-    Logo,
-    /// Bulk edit: the new names, with `{name}`, `{number}` and `{date}`.
-    Name,
-    Find,
-    Replace,
-}
-
-const TEXTS: [&str; 5] = ["bulk_mark_text", "bulk_mark_picture", "bulk_name", "bulk_find", "bulk_replace"];
 
 /// What the main window does with the files.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -93,11 +68,9 @@ pub enum Tool {
     Compress,
     /// Joins several files into one.
     Merge,
-    /// Crops, resizes, marks and renames many files at once.
-    Bulk,
 }
 
-const FLAGS: [(&str, bool); 34] = [
+const FLAGS: [(&str, bool); 29] = [
     ("quiet", false),
     ("strip_metadata", false),
     ("lossless_only", false),
@@ -127,11 +100,6 @@ const FLAGS: [(&str, bool); 34] = [
     ("editor_bar_top", true),
     ("preview_muted", true),
     ("editor_snap", true),
-    ("bulk", true),
-    ("fold_bulk", false),
-    ("bulk_grow", false),
-    ("bulk_mark_tile", false),
-    ("bulk_rename_originals", false),
 ];
 
 /// Settings that hold a number. Choices store the index of the option. The order matches `NUMS`.
@@ -217,38 +185,6 @@ pub enum Num {
     Volume,
     /// The closed sections of the details, one bit for each `Group`.
     Folded,
-    /// Bulk edit: quarter turns to the right.
-    BulkTurn,
-    /// Bulk edit: 0 keeps the picture, 1 swaps left and right, 2 swaps top and bottom.
-    BulkMirror,
-    /// Bulk edit: the shape to crop to. `media::SHAPES` has the values, and 0 keeps the shape.
-    BulkShape,
-    /// Bulk edit: the part that a crop keeps, one of nine places from the upper left to the lower right.
-    BulkKeep,
-    /// Bulk edit: cuts this much from each edge, in percent.
-    BulkTrim,
-    /// Bulk edit: keeps the size, or sets the longest side, the width, the height or a percentage.
-    BulkSizeBy,
-    BulkSize,
-    BulkPercent,
-    /// Bulk edit: no watermark, a text or a picture.
-    BulkMark,
-    /// Bulk edit: the place of the watermark, one of nine.
-    BulkSpot,
-    /// Bulk edit: the width of the watermark in percent of the picture.
-    BulkMarkSize,
-    BulkMarkAlpha,
-    /// Bulk edit: the space between the watermark and the edge, in percent of the shorter side.
-    BulkMarkEdge,
-    BulkMarkAngle,
-    /// Bulk edit: the format of new pictures: the same, JPG, PNG, WebP or AVIF.
-    BulkFormat,
-    /// Bulk edit: the quality of pictures and videos that are encoded again.
-    BulkQuality,
-    /// Bulk edit: the first number in the names.
-    BulkFirst,
-    /// Bulk edit: the names keep their letters, or get small or large ones.
-    BulkCase,
 }
 
 pub struct Range {
@@ -293,7 +229,7 @@ const fn stepped(step: i32, range: Range) -> Range {
     Range { step, ..range }
 }
 
-const NUMS: [Range; 64] = [
+const NUMS: [Range; 46] = [
     range("background", 0, 2, 0, ""),
     range("image_fit", 0, 2, 0, ""),
     range("image_blur", 0, 60, 0, " px"),
@@ -340,24 +276,6 @@ const NUMS: [Range; 64] = [
     range("options_width", 248, 420, 264, " px"),
     range("preview_volume", 0, 100, 70, "%"),
     range("details_folded", 0, 32767, 0b1100_0000, ""),
-    range("bulk_turn", 0, 3, 0, ""),
-    range("bulk_mirror", 0, 2, 0, ""),
-    range("bulk_shape", 0, 11, 0, ""),
-    range("bulk_keep", 0, 8, 4, ""),
-    range("bulk_trim", 0, 45, 0, "%"),
-    range("bulk_size_by", 0, 4, 0, ""),
-    stepped(20, range("bulk_size", 20, 8000, 1920, " px")),
-    stepped(5, range("bulk_percent", 5, 400, 50, "%")),
-    range("bulk_mark", 0, 2, 0, ""),
-    range("bulk_mark_spot", 0, 8, 8, ""),
-    range("bulk_mark_size", 2, 100, 25, "%"),
-    stepped(5, range("bulk_mark_opacity", 5, 100, 60, "%")),
-    range("bulk_mark_margin", 0, 25, 3, "%"),
-    stepped(5, range("bulk_mark_angle", -90, 90, 0, "\u{B0}")),
-    range("bulk_format", 0, 4, 0, ""),
-    stepped(5, range("bulk_quality", 10, 100, 90, "")),
-    range("bulk_first_number", 0, 999_999, 1, ""),
-    range("bulk_case", 0, 2, 0, ""),
 ];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -375,13 +293,9 @@ pub enum Paint {
     Page,
     /// The bars next to a video of another shape.
     Bars,
-    /// The accent color of Bulk edit.
-    Bulk,
-    /// The letters of a watermark.
-    Mark,
 }
 
-const PAINTS: [(&str, u32); 10] = [
+const PAINTS: [(&str, u32); 8] = [
     ("background_color", 0x0B0A10),
     ("accent_color", 0x7C5CFF),
     ("text_color", AUTO),
@@ -390,8 +304,6 @@ const PAINTS: [(&str, u32); 10] = [
     ("preview_color", AUTO),
     ("merge_page_color", 0xFFFFFF),
     ("merge_bar_color", 0x000000),
-    ("bulk_color", 0x3B82F6),
-    ("bulk_mark_color", 0xFFFFFF),
 ];
 
 /// How many mixed colors stay.
@@ -410,17 +322,20 @@ pub struct Preset {
     pub values: Vec<(String, String)>,
 }
 
+/// What a preset can belong to.
+const SCOPES: [&str; 5] = ["convert", "compress", "merge_pages", "merge_video", "merge_audio"];
+
 impl Preset {
-    /// Reads `scope|name|key=value;key=value`.
+    /// Reads `scope|name|key=value;key=value`. A preset of a tool that does not exist is nothing.
     fn parse(line: &str) -> Option<Preset> {
         let mut parts = line.splitn(3, '|');
-        let (scope, name, values) = (parts.next()?.into(), parts.next()?.into(), parts.next()?);
-        let values = values.split(';').filter_map(|v| v.split_once('=')).map(|(k, v)| (k.into(), v.replace("%3B", ";").replace("%25", "%"))).collect();
-        Some(Preset { scope, name, values })
+        let (scope, name, values) = (parts.next()?, parts.next()?.into(), parts.next()?);
+        let values = values.split(';').filter_map(|v| v.split_once('=')).map(|(k, v)| (k.into(), v.into())).collect();
+        SCOPES.contains(&scope).then(|| Preset { scope: scope.into(), name, values })
     }
 
     fn format(&self) -> String {
-        let values: Vec<_> = self.values.iter().map(|(k, v)| format!("{k}={}", v.replace('%', "%25").replace(';', "%3B"))).collect();
+        let values: Vec<_> = self.values.iter().map(|(k, v)| format!("{k}={v}")).collect();
         format!("preset={}|{}|{}\n", self.scope, self.name, values.join(";"))
     }
 }
@@ -431,15 +346,12 @@ pub struct Settings {
     nums: [i32; NUMS.len()],
     /// Red, green and blue as 0xRRGGBB.
     paints: [u32; PAINTS.len()],
-    texts: [String; TEXTS.len()],
     /// `None` saves next to the original file.
     pub out_dir: Option<PathBuf>,
     /// The same for compressed files.
     pub compress_dir: Option<PathBuf>,
     /// The same for merged files.
     pub merge_dir: Option<PathBuf>,
-    /// The same for files from Bulk edit.
-    pub bulk_dir: Option<PathBuf>,
     /// The folders below the drop area, in the order of the user.
     pub folders: Vec<PathBuf>,
     pub image: Option<PathBuf>,
@@ -459,11 +371,9 @@ impl Default for Settings {
             flags: FLAGS.map(|f| f.1),
             nums: std::array::from_fn(|i| NUMS[i].default),
             paints: PAINTS.map(|p| p.1),
-            texts: Default::default(),
             out_dir: None,
             compress_dir: None,
             merge_dir: None,
-            bulk_dir: None,
             folders: vec![],
             image: None,
             font: String::new(),
@@ -532,23 +442,10 @@ impl Settings {
             self.paints[i] = color.unwrap_or(self.paints[i]);
             return color.is_some();
         }
-        if let Some(i) = TEXTS.iter().position(|t| *t == key) {
-            self.texts[i] = value.into();
-            return true;
-        }
         let Some(i) = NUMS.iter().position(|n| n.key == key) else { return false };
         let Some(v) = value.parse().ok().filter(|v| (NUMS[i].min..=NUMS[i].max).contains(v)) else { return false };
         self.nums[i] = v;
         true
-    }
-
-    pub fn text(&self, text: Text) -> &str {
-        &self.texts[text as usize]
-    }
-
-    pub fn set_text(&mut self, text: Text, value: String) {
-        // The file has one line for each setting.
-        self.texts[text as usize] = value.replace(['\r', '\n'], " ");
     }
 
     pub fn paint(&self, paint: Paint) -> u32 {
@@ -591,7 +488,6 @@ impl Settings {
                 "out_dir" => s.out_dir = path(value),
                 "compress_dir" => s.compress_dir = path(value),
                 "merge_dir" => s.merge_dir = path(value),
-                "bulk_dir" => s.bulk_dir = path(value),
                 "folder" => s.folders.extend(path(value)),
                 "image" => s.image = path(value),
                 "preset" => s.presets.extend(Preset::parse(value)),
@@ -604,9 +500,6 @@ impl Settings {
                 }
                 "favorites" => s.favorites = value.split(',').filter(|v| !v.is_empty()).map(String::from).collect(),
                 _ => s.keys.parse_line(key, value),
-            }
-            if let Some(i) = TEXTS.iter().position(|t| *t == key) {
-                s.texts[i] = value.into();
             }
             if let Some(i) = FLAGS.iter().position(|f| f.0 == key) {
                 s.flags[i] = value == "1";
@@ -646,7 +539,6 @@ impl Settings {
             Tool::Convert => &self.out_dir,
             Tool::Compress => &self.compress_dir,
             Tool::Merge => &self.merge_dir,
-            Tool::Bulk => &self.bulk_dir,
         }
     }
 
@@ -655,7 +547,6 @@ impl Settings {
             Tool::Convert => &mut self.out_dir,
             Tool::Compress => &mut self.compress_dir,
             Tool::Merge => &mut self.merge_dir,
-            Tool::Bulk => &mut self.bulk_dir,
         }
     }
 
@@ -665,7 +556,7 @@ impl Settings {
             return;
         }
         let folder = self.folders.remove(i);
-        for dir in [&mut self.out_dir, &mut self.compress_dir, &mut self.merge_dir, &mut self.bulk_dir] {
+        for dir in [&mut self.out_dir, &mut self.compress_dir, &mut self.merge_dir] {
             dir.take_if(|d| *d == folder);
         }
     }
@@ -680,11 +571,10 @@ impl Settings {
     fn format(&self) -> String {
         let colors = |own: &[u32]| own.iter().map(|c| format!("{c:06X}")).collect::<Vec<_>>().join(",");
         let mut text = format!(
-            "out_dir={}\ncompress_dir={}\nmerge_dir={}\nbulk_dir={}\nimage={}\nfont={}\nfavorites={}\nmixed_colors={}\nmixed_backgrounds={}\n",
+            "out_dir={}\ncompress_dir={}\nmerge_dir={}\nimage={}\nfont={}\nfavorites={}\nmixed_colors={}\nmixed_backgrounds={}\n",
             path_text(&self.out_dir),
             path_text(&self.compress_dir),
             path_text(&self.merge_dir),
-            path_text(&self.bulk_dir),
             path_text(&self.image),
             self.font,
             self.favorites.join(","),
@@ -697,9 +587,6 @@ impl Settings {
         text += &self.presets.iter().map(Preset::format).collect::<String>();
         for (f, on) in FLAGS.iter().zip(self.flags) {
             text += &format!("{}={}\n", f.0, on as u8);
-        }
-        for (t, v) in TEXTS.iter().zip(&self.texts) {
-            text += &format!("{t}={v}\n");
         }
         for (n, v) in NUMS.iter().zip(self.nums) {
             text += &format!("{}={v}\n", n.key);
@@ -719,12 +606,6 @@ impl Flag {
     /// The name in the settings file.
     pub fn key(self) -> &'static str {
         FLAGS[self as usize].0
-    }
-}
-
-impl Text {
-    pub fn key(self) -> &'static str {
-        TEXTS[self as usize]
     }
 }
 
@@ -760,7 +641,6 @@ fn parse_recent(text: &str) -> Vec<Recent> {
         let (tool, rest) = match parts.as_slice() {
             [_, "compress", ..] if parts.len() == 4 => (Tool::Compress, &parts[2..]),
             [_, "merge", ..] if parts.len() == 4 => (Tool::Merge, &parts[2..]),
-            [_, "bulk", ..] if parts.len() == 4 => (Tool::Bulk, &parts[2..]),
             [_, "convert", ..] if parts.len() == 4 => (Tool::Convert, &parts[2..]),
             // A path cannot hold "|", so an old line splits into three parts.
             _ => (Tool::Convert, &parts[1..]),
@@ -776,7 +656,6 @@ fn format_recent(list: &[Recent]) -> String {
         Tool::Convert => "convert",
         Tool::Compress => "compress",
         Tool::Merge => "merge",
-        Tool::Bulk => "bulk",
     };
     list.iter().map(|r| format!("{}|{}|{}|{}\n", r.time, tool(r.tool), r.from, Path::display(&r.path))).collect()
 }
@@ -800,12 +679,19 @@ mod tests {
     use crate::keys::{Action, Combo};
 
     #[test]
+    fn a_tool_that_is_gone_leaves_nothing() {
+        let s = Settings::parse("other_dir=C:/a\nother_size=5\npreset=other|A|x=1\npreset=compress|B|to=webp\n");
+        assert_eq!(s.presets.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["B"]);
+        assert!(!s.format().contains("other"));
+        assert!(parse_recent("5|other|JPG|C:/a.jpg\n").is_empty());
+    }
+
+    #[test]
     fn round_trips() {
-        let mut s = Settings { out_dir: Some("C:/a=b".into()), folders: vec!["C:/a=b".into()], font: "Arial".into(), favorites: vec![], mixed: vec![0x00FF10, 0xABCDEF], backdrops: vec![0x102030], presets: vec![Preset { scope: "convert".into(), name: "Web = small; 50%".into(), values: vec![("to".into(), "webp".into()), ("side".into(), "1080".into()), ("bulk_mark_text".into(), "50%; = %3B".into())] }], ..Default::default() };
+        let mut s = Settings { out_dir: Some("C:/a=b".into()), folders: vec!["C:/a=b".into()], font: "Arial".into(), favorites: vec![], mixed: vec![0x00FF10, 0xABCDEF], backdrops: vec![0x102030], presets: vec![Preset { scope: "convert".into(), name: "Web = small; 50%".into(), values: vec![("to".into(), "webp".into()), ("side".into(), "1080".into())] }], ..Default::default() };
         s.set_flag(Flag::Quiet, true);
         s.set_num(Num::Zoom, 125);
         s.set_paint(Paint::Text, 0x00FF10);
-        s.set_text(Text::Mark, "a = b\nc".into());
         s.keys.set(Action::Convert, Combo::new(true, false, false, 0x47)).unwrap();
         assert_eq!(Settings::parse(&s.format()), s);
         assert_eq!(Settings::parse(&Settings::default().format()), Settings::default());

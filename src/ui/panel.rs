@@ -32,13 +32,7 @@ pub fn want_pictures(s: &mut State) {
     if picture && !s.merge() && s.facts.contains_key(&file) {
         // The cover of a song is the same at every second.
         let place = if s.sounds() { 0.0 } else { s.place() };
-        if s.bulk() && !s.sounds() {
-            // The options change the picture.
-            let here = s.before.as_ref().is_some_and(|b| b.0 == file && b.1 == place);
-            if !here || s.look.as_deref() != Some(&s.settings) {
-                wants.push(Want::Edit(file, place, Box::new(s.settings.clone())));
-            }
-        } else if !s.before.as_ref().is_some_and(|b| b.0 == file && b.1 == place) {
+        if !s.before.as_ref().is_some_and(|b| b.0 == file && b.1 == place) {
             wants.push(Want::Shot(file, place, false));
         } else if s.need_full && shrunk(&s.before) && !loaded(&s.full[0], &file, place) {
             wants.push(Want::Full(file, place, false));
@@ -604,10 +598,6 @@ pub fn details_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect, 
     }
 
     // Options. The bar holds the quality and the size of Convert.
-    if s.bulk() {
-        let meta = facts.as_ref().and_then(|f| f.meta.clone());
-        y = super::bulk::options(c, s, hits, x, y, w, |c, hits, y| metadata(c, s, hits, x, y, w, meta.as_ref()));
-    }
     let sliders = s.sliders();
     for (group, title, list) in [
         (Group::Picture, "Picture", &[Control::Side, Control::Fps, Control::Dpi][..]),
@@ -646,27 +636,18 @@ pub fn details_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect, 
     }
 
     let meta = facts.as_ref().and_then(|f| f.meta.clone());
-    if !s.merge() && !s.bulk() && file.is_some() && head(c, s, hits, x, &mut y, w, Group::File, "Metadata", &metadata_note(s, meta.as_ref())) {
+    if !s.merge() && file.is_some() && head(c, s, hits, x, &mut y, w, Group::File, "Metadata", &metadata_note(s, meta.as_ref())) {
         y = metadata(c, s, hits, x, y, w, meta.as_ref());
     }
 
     // The selected file as it is, or as it becomes.
-    let format = file.as_ref().and_then(|f| detect(f));
-    if s.bulk() && format.is_none() && file.is_some() {
-        // A file of an unknown kind only gets a name.
-        divider(c, y);
-        y = super::bulk::result(c, s, x, y + 16.0, w) + 8.0;
-        return finish_panel(c, s, hits, area, top, y);
-    }
-    let Some(format) = format else {
+    let Some(format) = file.as_ref().and_then(|f| detect(f)) else {
         if y > top {
             divider(c, y);
             y += 16.0;
         }
         let hint = if s.merge() {
             "Add two or more files to see their order and the file that they make."
-        } else if s.bulk() {
-            "Add files to see how they change. The original files stay as they are."
         } else if s.compress() {
             "Add a file to see its preview and how small it gets."
         } else {
@@ -686,8 +667,6 @@ pub fn details_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect, 
     let facts = facts.unwrap_or_default();
     if result && s.merge() {
         y = merge_rows(c, s, x, y, w);
-    } else if result && s.bulk() {
-        y = super::bulk::result(c, s, x, y, w);
     } else if result {
         y = result_rows(c, s, x, y, w, format, &facts);
     } else {
