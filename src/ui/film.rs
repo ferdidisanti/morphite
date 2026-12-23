@@ -708,7 +708,7 @@ impl State {
             return Some(stop.0);
         }
         Some(match dial {
-            Dial::Speed => match SPEEDS.0 as f32 * (SPEEDS.1 as f32 / SPEEDS.0 as f32).powf(part) {
+            Dial::Speed => match speed_at(part) {
                 v if v < 100.0 => near(v, 5.0),
                 v if v < 1000.0 => near(v, 10.0),
                 v => near(v, 100.0),
@@ -965,12 +965,12 @@ impl State {
         Some((i, slot))
     }
 
-    /// Returns true if the mouse moved the current place.
-    pub fn release_film(&mut self) -> bool {
+    /// The mouse lets go of what it held on the timeline.
+    pub fn release_film(&mut self) {
         let slot = self.film_slot();
-        let Some(haul) = self.editor.film.haul.take() else { return false };
+        let Some(haul) = self.editor.film.haul.take() else { return };
         match haul.grab {
-            Grab::Seek => return true,
+            Grab::Seek => {}
             Grab::Clip(_) => {
                 if let Some((i, slot)) = slot {
                     self.move_clip(i, slot);
@@ -987,7 +987,6 @@ impl State {
             Grab::Loud(_) => self.cut_done(),
             Grab::Ink(..) | Grab::InkEdge(..) => self.ink_changed(),
         }
-        false
     }
 
     /// Drawings at the start of a clip stay when the clip starts later.
@@ -1046,13 +1045,28 @@ pub fn stops(dial: Dial) -> &'static [(f32, &'static str)] {
     }
 }
 
-/// Where a speed or a volume is on its slider, from 0 to 1. The speed is logarithmic, and so are decibels.
+/// Where a speed or a volume is on its slider, from 0 to 1.
+/// The marks of the speed have the same distance, and between two of them the speed is logarithmic.
 pub fn part_of(dial: Dial, value: f32) -> f32 {
     match dial {
-        Dial::Speed => (value / SPEEDS.0 as f32).ln() / (SPEEDS.1 as f32 / SPEEDS.0 as f32).ln(),
+        Dial::Speed => {
+            let marks = stops(dial);
+            let i = marks.iter().rposition(|m| m.0 <= value).unwrap_or(0).min(marks.len() - 2);
+            let (a, b) = (marks[i].0, marks[i + 1].0);
+            (i as f32 + (value / a).ln() / (b / a).ln()) / (marks.len() - 1) as f32
+        }
         _ if value < -60.0 => 0.0,
         _ => FLOOR + (value + 60.0) / 80.0 * (1.0 - FLOOR),
     }
+}
+
+/// The speed at a place on its slider.
+fn speed_at(part: f32) -> f32 {
+    let marks = stops(Dial::Speed);
+    let at = part.clamp(0.0, 1.0) * (marks.len() - 1) as f32;
+    let i = (at as usize).min(marks.len() - 2);
+    let (a, b) = (marks[i].0, marks[i + 1].0);
+    a * (b / a).powf(at - i as f32)
 }
 
 /// A volume in words, from tenths of a decibel.
@@ -1769,9 +1783,11 @@ mod tests {
                 assert!((s.film_dial_part(dial).unwrap() - part).abs() < 1e-3, "{value}");
             }
         }
-        // 5 is as far from 1 as 0.2 is.
-        let part = |v| part_of(Dial::Speed, v);
-        assert!((part(500.0) - part(100.0) - part(100.0) + part(20.0)).abs() < 1e-5);
+        // The marks have the same distance. Between 1x and 2x, the middle is the square root of 2.
+        for (i, (value, _)) in stops(Dial::Speed).iter().enumerate() {
+            assert!((part_of(Dial::Speed, *value) - i as f32 / 5.0).abs() < 1e-5);
+        }
+        assert!((speed_at(0.3) - 141.42).abs() < 0.01 && (part_of(Dial::Speed, 141.42) - 0.3).abs() < 1e-3);
         assert_eq!((decibels(SILENT), decibels(65), decibels(-600)), ("-\u{221E} dB".into(), "+6.5 dB".into(), "-60 dB".into()));
         assert_eq!((fastest(1.0), fastest(8.0)), (1000, 3000));
         // The preview keeps its picture.
