@@ -2,7 +2,7 @@
 
 ![The Morphite window with eight pictures, the recent files and the options for WEBP](assets/screenshot.png)
 
-A file converter for Windows 11 that works offline. It is one 8 MB program written in Rust. FFmpeg and LibreOffice do the video, audio and Office files.
+A file converter for Windows 11 that works offline. It is one 10 MB program written in Rust. FFmpeg and LibreOffice do the video, audio and Office files.
 
 ## Install
 
@@ -116,7 +116,7 @@ The editor of a PDF shows small copies of all pages at the left. A click on one 
 
 A second click on the active tool in the bar goes back to Select.
 
-The side panel at the right has the options of the tool or of the selected drawing. Draw and Shapes show their pens and shapes as icons, and the bar remembers the last one. Below them a small picture shows how the drawing will look. Color and Style are sections that open and close like the ones in the details. The plus after the colors opens a dialog for any other color. Morphite keeps the last nine of these. Point at one and click its small x to remove it. Rest the mouse on any color, here or in the settings, to see its hex code. Drawings keep their color. Lines have a thickness and an opacity. The pen, the highlighter, lines and arrows also have ends from square to round. Texts have a font, a size, bold, italic, underline, strikethrough and an alignment. The pages and the options can both be hidden. With the Select tool and no selected drawing, the panel changes the background of the preview: its color (with a plus for your own colors), its opacity, and how much the window behind it is blurred. Settings, Appearance has these options too. Delete removes the selected drawing. The arrow buttons in the bar, or Ctrl+Z and Ctrl+Y, undo and redo.
+The side panel at the right has the options of the tool or of the selected drawing. Draw and Shapes show their pens and shapes as icons, and the bar remembers the last one. Below them a small picture shows how the drawing will look. Color and Style are sections that open and close like the ones in the details. The plus after the colors opens a dialog for any other color. Morphite keeps the last nine of these. Point at one and click its small x to remove it. Rest the mouse on any color, here or in the settings, to see its hex code. Drawings keep their color. Lines have a thickness and an opacity. The pen, the highlighter, lines and arrows also have ends from square to round. Texts have a font, a size, bold, italic, underline, strikethrough and an alignment. The pages and the options can both be hidden. With the Select tool and no selected drawing, the panel changes the background of the preview: its color (with a plus for your own colors), its opacity, and how much the window behind it is blurred. Settings, Appearance has these options too. Delete removes the selected drawing. Ctrl+C, Ctrl+X, Ctrl+V and Ctrl+D copy, cut, paste and duplicate it, also to another page. A right click shows the same actions. The arrow buttons in the bar, or Ctrl+Z and Ctrl+Y, undo and redo.
 
 A drawing belongs to the page of its file, so it moves along when you turn the file, change the margin or put more pages on a sheet. The merge writes the drawings and texts into the new PDF as shapes. They stay sharp at every zoom, but a search does not find the texts. Your own files do not change. Morphite forgets the drawings of a file when you remove it from the list.
 
@@ -124,7 +124,10 @@ A drawing belongs to the page of its file, so it moves along when you turn the f
 
 A video opens in the same editor, with the same tools and a timeline below the picture. The timeline shows each clip with small pictures and the loudness of its sound, and the drawings above them. A click or a drag on it goes to that moment.
 
-- Split (S) cuts the clip at the line. Copy (Ctrl+D) puts the clip in a second time, and Remove (Delete) takes it out.
+- The icons above the timeline are Split (S), Delete left (Q), Delete right (W), Duplicate (Ctrl+D) and Delete. Rest the mouse on one to see its name. Delete left removes the part of the clip before the line, and Delete right the part after it.
+- Ctrl+C, Ctrl+X and Ctrl+V copy, cut and paste a clip. It goes between the two clips nearest to the line.
+- Right-click a clip or a drawing for all of these. Paste in this menu goes where you clicked.
+- With a chosen text or drawing, all of these work on it and not on the clip. A click on an empty part of the timeline lets it go.
 - Drag a clip to move it. Drag one of its ends to make it shorter or longer. The parts of a video can also go between other videos.
 - Click a clip to see its options: start, end, speed from 0.25x to 4x with the same pitch, a turn, a mirror, brightness, contrast, color strength, and volume from 0 to 200%. "Use for all" gives all clips the same speed, look and volume, and Reset sets them back.
 - The plus and minus buttons, or Ctrl and the mouse wheel over the timeline, zoom it. The wheel alone scrolls it.

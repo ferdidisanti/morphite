@@ -91,6 +91,9 @@ pub fn list_area(kind: MenuKind) -> Rect {
     if kind == MenuKind::Folder {
         // As high as its rows, so it never scrolls.
         rect(0.0, 0.0, FOLDER_MENU_SIZE.0, FOLDER_ACTIONS.len() as f32 * ROW)
+    } else if kind == MenuKind::Track {
+        // The menu is as high as its rows.
+        rect(0.0, 0.0, 216.0, 20.0 * ROW)
     } else if kind == MenuKind::Preset {
         super::presets::list(super::presets::ROWS)
     } else if kind == MenuKind::Font {

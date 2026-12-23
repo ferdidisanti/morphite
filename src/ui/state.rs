@@ -311,6 +311,8 @@ pub enum MenuKind {
     /// The right-click menu of a folder.
     Folder,
     Preset,
+    /// The right-click menu of the editor.
+    Track,
 }
 
 pub const FOLDER_ACTIONS: [&str; 4] = ["Open folder", "Move left", "Move right", "Delete from list"];
@@ -1958,7 +1960,7 @@ impl State {
                 let lossy = quality(self.source(), fmt).0 == Quality::Lossy;
                 self.fits(fmt) && !(self.settings.on(Flag::Lossless) && lossy)
             }
-            MenuKind::Font | MenuKind::Folder | MenuKind::Preset => false,
+            MenuKind::Font | MenuKind::Folder | MenuKind::Preset | MenuKind::Track => false,
         }
     }
 
@@ -1997,7 +1999,11 @@ impl State {
         let mut menu = Menu { kind, tab: 0, query: String::new(), selected: 0, scroll: 0.0 };
         let chosen = if kind == MenuKind::Source { self.source() } else { self.target };
         self.caret = true;
-        if matches!(kind, MenuKind::Folder | MenuKind::Preset) {
+        if matches!(kind, MenuKind::Folder | MenuKind::Preset | MenuKind::Track) {
+            if kind == MenuKind::Track {
+                // No row is chosen until the mouse or an arrow key reaches one.
+                menu.selected = usize::MAX;
+            }
             self.menu = Some(menu);
             return;
         }
@@ -2028,6 +2034,7 @@ impl State {
             MenuKind::Font => self.font_rows(&menu).len(),
             MenuKind::Folder => FOLDER_ACTIONS.len(),
             MenuKind::Preset => self.preset_rows().len(),
+            MenuKind::Track => self.track_rows().len(),
             _ => self.rows(&menu).len(),
         };
         menu.selected = menu.selected.min(count.saturating_sub(1));

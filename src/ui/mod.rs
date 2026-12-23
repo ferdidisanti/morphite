@@ -1062,6 +1062,7 @@ impl Ui {
         let state = &self.state;
         let _ = self.gfx.paint(self.popup, scale(self.popup), theme, |c| match &state.menu {
             Some(m) if m.kind == MenuKind::Folder => view::folder_menu(c, state, m, &mut hits),
+            Some(m) if m.kind == MenuKind::Track => editor::track_menu(c, state, m.selected, &mut hits),
             Some(m) if m.kind == MenuKind::Preset => presets::menu(c, state, m, &mut hits),
             Some(m) if m.kind == MenuKind::Font => view::font_menu(c, state, m, &mut hits),
             Some(m) => view::format_menu(c, state, m, &mut hits),
@@ -1138,6 +1139,7 @@ impl Ui {
             MenuKind::Font => view::FONT_MENU_SIZE,
             MenuKind::Folder => view::FOLDER_MENU_SIZE,
             MenuKind::Preset => presets::menu_size(&self.state),
+            MenuKind::Track => editor::track_menu_size(&self.state),
             _ => view::MENU_SIZE,
         };
         unsafe {
@@ -1149,8 +1151,9 @@ impl Ui {
                 MenuKind::Font => self.state.font_anchor,
                 MenuKind::Folder => self.state.folder_anchor,
                 MenuKind::Preset => self.state.preset_anchor,
+                MenuKind::Track => gfx::rect(self.state.editor.mouse.0, self.state.editor.mouse.1, 0.0, 0.0),
             };
-            let gap = (6.0 * k) as i32;
+            let gap = if kind == MenuKind::Track { 2 } else { (6.0 * k) as i32 };
             let mut top = POINT { x: (anchor.x * k) as i32, y: (anchor.y * k) as i32 };
             let _ = ClientToScreen(self.main, &mut top);
             let area = work_area(self.main);
@@ -1177,6 +1180,7 @@ impl Ui {
                 self.commit_edit();
             }
             self.state.menu = None;
+            self.state.editor.spot = None;
             self.state.gone_preset = None;
             unsafe {
                 let _ = ShowWindow(self.popup, SW_HIDE);
@@ -1222,6 +1226,16 @@ impl Ui {
         if kind == MenuKind::Folder {
             self.hide_menu();
             return self.folder_action(row);
+        }
+        if kind == MenuKind::Track {
+            if let Some((what, .., true)) = self.state.track_rows().get(row).copied().flatten() {
+                let spot = self.state.editor.spot;
+                self.hide_menu();
+                self.state.editor.spot = spot;
+                self.edit_ink(what);
+                self.state.editor.spot = None;
+            }
+            return None;
         }
         if kind == MenuKind::Preset {
             // One that does not fit the files leaves the menu open.
@@ -1293,6 +1307,24 @@ impl Ui {
         self.state.folder_menu = i - 1;
         self.state.folder_anchor = self.areas[0].iter().find(|a| a.1 == hit).map(|a| a.0).unwrap_or_default();
         self.show_menu(MenuKind::Folder);
+    }
+
+    /// A right click in the window.
+    fn right_click(&mut self, lparam: LPARAM) {
+        let hit = self.hit(0, lparam);
+        if !matches!(hit, Hit::Look | Hit::Slide(Knob::Track)) {
+            return self.open_folder_menu(hit);
+        }
+        let (x, y) = self.point(lparam);
+        self.hide_menu();
+        self.commit_edit();
+        if self.drag.is_none() && self.state.edits() {
+            self.stop_player();
+            if self.state.press_right(x, y) {
+                self.show_menu(MenuKind::Track);
+            }
+            self.redraw();
+        }
     }
 
     fn select_folder(&mut self, i: usize) {
@@ -1908,8 +1940,8 @@ impl Ui {
                     self.play();
                 }
             }
-            // A click next to the pages goes back to the files. The video stays, as its clips are below it.
-            Knob::Pan if std::mem::take(&mut self.state.editor.blank) && !self.state.film() => self.show_large(false),
+            // A click next to the pages or the video goes back to the files.
+            Knob::Pan if std::mem::take(&mut self.state.editor.blank) => self.show_large(false),
             Knob::Dial(_) => self.state.end_dial(),
             Knob::Edge(_) | Knob::Pages | Knob::Options => self.save_settings(),
             Knob::Option(_) if self.state.options != self.old_options => self.options_changed(),
@@ -1980,7 +2012,7 @@ impl Ui {
     }
 
     fn edit_ink(&mut self, what: Do) {
-        if matches!(what, Do::Split | Do::CopyClip | Do::DropClip) {
+        if matches!(what, Do::Split | Do::CutLeft | Do::CutRight | Do::Cut | Do::Copy | Do::Paste | Do::Double | Do::Delete) {
             self.stop_player();
         }
         let flag = match what {
@@ -2375,6 +2407,16 @@ impl Ui {
             match key {
                 VK_ESCAPE => self.hide_menu(),
                 VK_RETURN => return self.choose(chosen),
+                VK_UP | VK_DOWN if self.state.menu.as_ref().is_some_and(|m| m.kind == MenuKind::Track) => {
+                    // Lines and actions that are not possible are skipped.
+                    let rows = self.state.track_rows();
+                    let can = |i: &usize| matches!(rows[*i], Some((.., true)));
+                    let next = if key == VK_UP { (0..chosen.min(rows.len())).rev().find(can) } else { (chosen.wrapping_add(1)..rows.len()).find(can) };
+                    if let Some(next) = next {
+                        self.state.edit_menu(|m| m.selected = next);
+                        redraw(self.popup);
+                    }
+                }
                 VK_UP | VK_DOWN => {
                     self.state.edit_menu(|m| m.selected = if key == VK_UP { chosen.saturating_sub(1) } else { chosen + 1 });
                     self.state.keep_visible();
@@ -2500,13 +2542,16 @@ impl Ui {
             VK_RETURN if !ctrl && !pressed.alt => {}
             VK_S if ctrl || pressed.alt => return false,
             VK_S if film => {
-                self.stop_player();
-                self.state.act_ink(Do::Split);
+                self.edit_ink(Do::Split);
             }
-            VK_D if film && ctrl => {
-                self.stop_player();
-                self.state.act_ink(Do::CopyClip);
-            }
+            VK_B if film && ctrl => self.edit_ink(Do::Split),
+            VK_Q if film && !ctrl && !pressed.alt => self.edit_ink(Do::CutLeft),
+            VK_W if film && !ctrl && !pressed.alt => self.edit_ink(Do::CutRight),
+            VK_D if ctrl && (film || picked) => self.edit_ink(Do::Double),
+            VK_C if ctrl && (film || picked) => self.edit_ink(Do::Copy),
+            // Without a chosen thing, Cut must not take the clip that only shows now.
+            VK_X if ctrl && (picked || film && s.editor.film.clip.is_some()) => self.edit_ink(Do::Cut),
+            VK_V if ctrl && s.can_paste() => self.edit_ink(Do::Paste),
             VK_ESCAPE if film && s.editor.film.clip.is_some() => s.editor.film.clip = None,
             VK_DELETE | VK_BACK if film && !picked => {
                 if s.editor.film.clip.is_some() {
@@ -2594,7 +2639,7 @@ impl Ui {
 
     /// Goes to the next category of the menu that has formats.
     fn next_tab(&mut self, back: bool) -> Option<Later> {
-        let menu = self.state.menu.as_ref().filter(|m| !matches!(m.kind, MenuKind::Font | MenuKind::Folder | MenuKind::Preset))?;
+        let menu = self.state.menu.as_ref().filter(|m| !matches!(m.kind, MenuKind::Font | MenuKind::Folder | MenuKind::Preset | MenuKind::Track))?;
         let count = 1 + crate::formats::Cat::ALL.len();
         let step = if back { count - 1 } else { 1 };
         let next = (1..=count).map(|n| (menu.tab + n * step) % count).find(|t| !self.state.rows_of(menu, *t).is_empty())?;
@@ -3263,7 +3308,7 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                 return LRESULT(0);
             }
             WM_RBUTTONDOWN => {
-                with(|ui| ui.open_folder_menu(ui.hit(0, lparam)));
+                with(|ui| ui.right_click(lparam));
                 return LRESULT(0);
             }
             WM_LBUTTONUP => {
