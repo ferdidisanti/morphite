@@ -77,7 +77,7 @@ fn parts(scope: &str) -> Parts {
         _ => Parts {
             controls: &[],
             nums: &[Num::MergeSound, Num::MergeSoundJoin, Num::MergeSoundCross, Num::MergeFade],
-            flags: &[Flag::MergeLevel, Flag::MergeTrim, Flag::MergeChapters, Flag::Strip],
+            flags: &[Flag::MergeLevel, Flag::MergeTrim, Flag::SoundChapters, Flag::Strip],
             paints: &[],
         },
     }
@@ -254,7 +254,8 @@ fn words(p: &Preset) -> Vec<String> {
             "merge_level" => "same loudness".into(),
             "merge_mute" => "no sound".into(),
             "merge_trim" => "silence cut".into(),
-            "merge_chapters" => "no chapters".into(),
+            "merge_chapters" => "chapters".into(),
+            "merge_sound_chapters" => "no chapters".into(),
             _ => continue,
         };
         all.push(word);

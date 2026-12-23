@@ -130,7 +130,7 @@ pub enum Group {
     /// The part or the pages of a file.
     Part,
     Pages,
-    /// The sheets and the page numbers of a merged PDF.
+    /// The sheets of a merged PDF.
     Layout,
     /// Closed at first: what happens between the files of a merge.
     Transitions,
@@ -140,6 +140,8 @@ pub enum Group {
     InkColor,
     InkLook,
     Backdrop,
+    /// The page numbers of a merged PDF, in its editor.
+    Numbers,
 }
 
 /// What a slider changes.
@@ -444,8 +446,9 @@ pub const MERGE_NUMS: [Num; 16] = [
 ];
 /// The colors that only Merge uses.
 pub const MERGE_PAINTS: [Paint; 2] = [Paint::Page, Paint::Bars];
-pub const MERGE_FLAGS: [Flag; 4] = [
+pub const MERGE_FLAGS: [Flag; 5] = [
     Flag::MergeChapters,
+    Flag::SoundChapters,
     Flag::MergeLevel,
     Flag::MergeMute,
     Flag::MergeTrim,
@@ -1627,16 +1630,12 @@ impl State {
             let (w, h) = f.size;
             // The first clip of a file stands for it.
             let turn = self.part(i).1 + self.editor.film.cuts.iter().find(|c| c.file == self.files[i]).map_or(0, |c| c.turn);
-            Some((if turn % 2 == 0 { (w, h) } else { (h, w) }, if f.fps > 0.0 && f.fps <= 120.0 { f.fps } else { 30.0 }))
+            Some((if turn % 2 == 0 { (w, h) } else { (h, w) }, f.fps))
         };
         let all: Vec<_> = self.files.iter().enumerate().map(known).collect::<Option<_>>()?;
         let sizes: Vec<_> = all.iter().map(|a| a.0).collect();
-        let choice = self.settings.num(Num::MergeFps);
-        let fps = match media::RATES.iter().find(|r| r.0 == choice).map_or(0, |r| r.2) {
-            0 if choice == 4 => all.iter().map(|a| a.1).fold(1.0, f64::max),
-            0 => all.first()?.1,
-            fixed => fixed as f64,
-        };
+        all.first()?;
+        let fps = media::chosen_fps(all.iter().map(|a| a.1), self.settings.num(Num::MergeFps));
         Some((media::frame_size(&sizes, self.settings.num(Num::MergeFrame), self.settings.num(Num::MergeShape)), fps))
     }
 

@@ -40,7 +40,7 @@ pub enum Flag {
     Merge,
     /// Hides the recent files of Merge in the sidebar.
     FoldMerge,
-    /// Merge: a chapter for each video or sound.
+    /// Merge: a chapter for each video.
     MergeChapters,
     /// Merge: makes all files equally loud.
     MergeLevel,
@@ -58,6 +58,8 @@ pub enum Flag {
     Muted,
     /// In the timeline, moved things stop at the ends of the clips and at the current place.
     EditorSnap,
+    /// Merge: a chapter for each sound.
+    SoundChapters,
 }
 
 /// What the main window does with the files.
@@ -70,7 +72,7 @@ pub enum Tool {
     Merge,
 }
 
-const FLAGS: [(&str, bool); 29] = [
+const FLAGS: [(&str, bool); 30] = [
     ("quiet", false),
     ("strip_metadata", false),
     ("lossless_only", false),
@@ -91,7 +93,7 @@ const FLAGS: [(&str, bool); 29] = [
     ("fold_compress", false),
     ("merge", true),
     ("fold_merge", false),
-    ("merge_chapters", true),
+    ("merge_chapters", false),
     ("merge_level", false),
     ("merge_mute", false),
     ("merge_trim", false),
@@ -100,6 +102,7 @@ const FLAGS: [(&str, bool); 29] = [
     ("editor_bar_top", true),
     ("preview_muted", true),
     ("editor_snap", true),
+    ("merge_sound_chapters", true),
 ];
 
 /// Settings that hold a number. Choices store the index of the option. The order matches `NUMS`.
@@ -240,9 +243,9 @@ const NUMS: [Range; 46] = [
     range("pattern_strength", 5, 100, 35, "%"),
     range("panel_opacity", 0, 100, 85, "%"),
     range("radius", 0, 20, 12, " px"),
-    stepped(5, range("text_size", 85, 125, 100, "%")),
+    stepped(5, range("text_size", 75, 125, 100, "%")),
     range("weight", 0, 2, 1, ""),
-    stepped(5, range("zoom", 100, 200, 100, "%")),
+    stepped(5, range("zoom", 75, 200, 100, "%")),
     range("office", 0, 1, 0, ""),
     range("sidebar_width", 180, 420, 264, " px"),
     range("details_width", 248, 420, 264, " px"),
@@ -262,7 +265,7 @@ const NUMS: [Range; 46] = [
     range("merge_frame", 0, 11, 0, ""),
     range("merge_shape", 0, 11, 0, ""),
     range("merge_fill", 0, 2, 0, ""),
-    range("merge_fps", 0, 9, 0, ""),
+    range("merge_fps", 0, 10, 0, ""),
     stepped(5, range("merge_video_quality", 10, 100, 100, "")),
     range("merge_join", 0, 2, 0, ""),
     range("merge_cross", 1, 50, 10, SECONDS),
@@ -518,6 +521,10 @@ impl Settings {
         if text.contains("merge_bookmarks=") && s.num(Num::MergePaper) == 0 {
             s.set_num(Num::MergePaper, 2);
         }
+        // Until 0.32.0 videos and sounds had the same switch.
+        if text.contains("merge_chapters=0") && !text.contains("merge_sound_chapters=") {
+            s.set_flag(Flag::SoundChapters, false);
+        }
         // Version 0.1.0 had one folder and no list.
         if let Some(dir) = s.out_dir.clone() {
             s.add_folder(Tool::Convert, dir);
@@ -730,6 +737,14 @@ mod tests {
         assert_eq!(s.paint(Paint::Background), 0x0B0A10);
         assert_eq!(s.paint(Paint::Text), AUTO);
         assert!(s.on(Flag::Quiet));
+    }
+
+    #[test]
+    fn sounds_keep_their_old_choice_for_chapters() {
+        for (text, video, sound) in [("", false, true), ("merge_chapters=0", false, false), ("merge_chapters=1", true, true), ("merge_chapters=0\nmerge_sound_chapters=1", false, true)] {
+            let s = Settings::parse(text);
+            assert_eq!((s.on(Flag::MergeChapters), s.on(Flag::SoundChapters)), (video, sound), "{text}");
+        }
     }
 
     #[test]
