@@ -223,7 +223,7 @@ impl Desk {
             std::fs::create_dir_all(work.join("out")).map_err(err("Cannot write to the temporary folder"))?;
             let options = super::Options::default();
             let to = formats::by_name("pdf").unwrap();
-            let job = Job { src: path, from, to, stem: "part".into(), work, settings, options: &options, cancel, progress: &|_| {} };
+            let job = Job { src: path, from, to, stem: "part".into(), work, settings, options: &options, edits: None, cancel, progress: &|_| {} };
             super::dispatch(&job)?;
             job.out()
         };

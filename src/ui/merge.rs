@@ -15,7 +15,7 @@ use crate::settings::{Flag, Num, Paint, Settings};
 pub const PAPER_COLORS: &[u32] = &[0xFFFFFF, 0xF4ECD8, 0x000000];
 
 /// A choice, a slider or a switch among the options.
-enum Row {
+pub enum Row {
     Pick(&'static str, Num, &'static [&'static str]),
     Slide(&'static str, Num),
     Switch(&'static str, Flag),
@@ -347,7 +347,9 @@ fn shapes(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, w: f32, nu
     // The first card has the shape of the first video.
     let first = s.files.first().and_then(|f| s.facts.get(f)).filter(|f| f.ratio > 0.0);
     let first = first.map_or(16.0 / 9.0, |f| if s.part(0).1 % 2 == 0 { f.ratio } else { 1.0 / f.ratio });
-    let all = std::iter::once((0, "First", first)).chain(media::SHAPES.iter().map(|m| (m.0, m.1, m.2.0 as f32 / m.2.1 as f32)));
+    let bulk = num == Num::BulkShape;
+    let first = if bulk { s.current_facts().map(|f| f.ratio).filter(|r| *r > 0.0).unwrap_or(1.5).clamp(0.4, 2.5) } else { first };
+    let all = std::iter::once((0, if bulk { "Off" } else { "First" }, first)).chain(media::SHAPES.iter().map(|m| (m.0, m.1, m.2.0 as f32 / m.2.1 as f32)));
     // Twelve cards fill complete rows with each of these.
     let columns = [12, 6, 4].into_iter().find(|n| (w + GAP) / *n as f32 - GAP >= 34.0).unwrap_or(4);
     let step = (w + GAP) / columns as f32;
@@ -392,7 +394,7 @@ pub fn options(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, mut y: f32, w
 }
 
 /// Draws one option. Returns the end.
-fn row(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, mut y: f32, w: f32, row: Row) -> f32 {
+pub fn row(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, mut y: f32, w: f32, row: Row) -> f32 {
     let label = |c: &mut Canvas, text: &str, y: f32| c.text(text, rect(x, y, w, 22.0), Regular, 12.5, Left, c.t.ink(DIM + 0.15));
     match row {
         Row::Pick(name, num, names) => {
@@ -473,7 +475,7 @@ fn row(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, mut y: f32, w: f32, r
         Row::Shape(name, num) => {
             label(c, name, y);
             let value = s.settings.num(num);
-            let text = media::SHAPES.iter().find(|o| o.0 == value).map_or("As the first video", |o| o.1);
+            let text = media::SHAPES.iter().find(|o| o.0 == value).map_or(if num == Num::BulkShape { "Off" } else { "As the first video" }, |o| o.1);
             c.text(text, rect(x + 60.0, y, w - 60.0, 22.0), Regular, 12.5, Right, c.t.ink(TEXT));
             y += 26.0 + shapes(c, s, hits, x, y + 26.0, w, num) + 14.0;
         }
