@@ -127,7 +127,7 @@ fn inside(s: &State, kind: Kind, group: Group, list: &[Row]) -> String {
 }
 
 /// True if an option on screen has another value than at first.
-fn changed(s: &State, kind: Kind) -> bool {
+pub fn changed(s: &State, kind: Kind) -> bool {
     let first = Settings::default();
     rows(s, kind).iter().any(|row| match row {
         Row::Pick(_, num, _) | Row::Cards(_, num, _) | Row::Stops(_, num, _) | Row::Shape(_, num) | Row::Slide(_, num) | Row::Sheet(_, num) | Row::Spots(_, num) => s.settings.num(*num) != first.num(*num),
@@ -280,13 +280,6 @@ pub fn options(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, mut y: f32, w
         }
         y = if group == Group::File { file(c, hits, y) } else { y + 4.0 };
     }
-    if changed(s, kind) {
-        c.fill(rect(x - 15.0, y, w + 31.0, 1.0), 0.0, c.t.ink(0.08));
-        let r = rect(x, y + 6.0, w, 30.0);
-        let hover = hits.add(r, Hit::ResetMerge);
-        c.text("Reset these options", r, Regular, 12.5, Left, c.t.ink(if hover { TEXT } else { DIM }));
-        y += 42.0;
-    }
     y
 }
 
@@ -409,4 +402,27 @@ pub fn name_line(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect) {
     let hint = if s.files.is_empty() { "The name of the first file".into() } else { s.merge_name() };
     let x = r.x + 4.0 + from;
     field(c, s, hits, rect(x, r.y + 2.0, (end - x).max(60.0), 30.0), &s.name, &hint, Knob::Name);
+}
+
+/// How much wider the name in the large preview is than its text.
+pub const TITLE_MORE: f32 = 36.0;
+
+/// The name of the new file at the top of the large preview. A click lets the user type another one.
+pub fn title(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, room: f32) {
+    let name = panel::preview_name(s);
+    let ends = s.target.map(|t| format!(".{}", t.exts[0])).unwrap_or_default();
+    if let Some(edit) = s.edit.as_ref().filter(|e| e.knob == Knob::Name) {
+        // The ending stays, so it is not a part of the field.
+        let more = c.measure(&ends, Regular, 12.5) + 6.0;
+        let wide = (c.measure(&edit.text, Regular, 12.5) + 26.0).max(140.0).min(room + 8.0 - more).max(40.0);
+        field(c, s, hits, rect(x - 8.0, 8.0, wide, 28.0), "", "", Knob::Name);
+        return c.text(&ends, rect(x + wide - 4.0, 8.0, more, 28.0), Regular, 12.5, Left, c.t.ink(DIM));
+    }
+    let wide = (c.measure(&name, Medium, 14.0) + TITLE_MORE).min(room + 8.0);
+    let hover = s.running.is_none() && wide > 50.0 && hits.add(rect(x - 8.0, 8.0, wide, 28.0), Hit::Edit(Knob::Name, false));
+    if hover {
+        c.fill(rect(x - 8.0, 8.0, wide, 28.0), small_radius(c), c.t.ink(0.10));
+        c.icon('\u{E70F}', rect(x + wide - 32.0, 8.0, 20.0, 28.0), 11.0, c.t.ink(DIM));
+    }
+    c.text(&name, rect(x, 8.0, (wide - TITLE_MORE + 2.0).max(0.0), 28.0), Medium, 14.0, Left, c.t.ink(TEXT));
 }

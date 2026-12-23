@@ -54,8 +54,8 @@ pub enum Hit {
     RemoveFile(usize),
     /// Turns a file of a merge by a quarter to the right.
     Turn(usize),
-    /// Sets the options of Merge back to their first values.
-    ResetMerge,
+    /// Sets the options in the details back to their first values.
+    ResetOptions,
     Start,
     Stop,
     Reveal,
@@ -134,6 +134,10 @@ pub enum Group {
     Transitions,
     /// Closed at first: chapters and metadata.
     File,
+    /// The options of the drawings: their color and their look. Then the background of the large preview.
+    InkColor,
+    InkLook,
+    Backdrop,
 }
 
 /// What a slider changes.
@@ -1517,6 +1521,49 @@ impl State {
         self.settings.num(Num::Folded) >> group as i32 & 1 == 0
     }
 
+    /// The options of Convert and Compress on screen that have another value than at first.
+    fn own_changes(&self) -> (Vec<Control>, Vec<Num>) {
+        let first = Options::default();
+        let list = [Control::Side, Control::Fps, Control::Dpi, Control::Kbps, Control::Range];
+        let changed = |c: &Control| if *c == Control::Range { self.options.range.is_some() } else { self.value(*c) != first.get(*c) };
+        let controls = self.controls().into_iter().filter(|c| list.contains(c) && changed(c)).collect();
+        let methods = if self.compress() { self.method_rows() } else { vec![] };
+        let start = Settings::default();
+        let nums = methods.iter().filter_map(|m| match m.picks.first()?.hit {
+            Hit::Set(num, _) if self.settings.num(num) != start.num(num) => Some(num),
+            _ => None,
+        });
+        (controls, nums.collect())
+    }
+
+    /// True if an option in the details has another value than at first.
+    pub fn options_changed(&self) -> bool {
+        if self.merge() {
+            return self.merge_kind().is_some_and(|k| super::merge::changed(self, k));
+        }
+        let (controls, nums) = self.own_changes();
+        !self.files.is_empty() && !(controls.is_empty() && nums.is_empty())
+    }
+
+    /// Sets the options in the details back to their first values. The bar and the metadata keep theirs.
+    pub fn reset_options(&mut self) {
+        if self.merge() {
+            super::merge::reset(self);
+            return self.outdate();
+        }
+        let (controls, nums) = self.own_changes();
+        let (first, start) = (Options::default(), Settings::default());
+        for control in controls {
+            match control {
+                Control::Range => self.options.range = None,
+                _ => self.options.set(control, first.get(control)),
+            }
+        }
+        for num in nums {
+            self.settings.set_num(num, start.num(num));
+        }
+    }
+
     /// The volume of the preview, from 0 to 100.
     pub fn volume(&self) -> u32 {
         if self.settings.on(Flag::Muted) { 0 } else { self.settings.num(Num::Volume) as u32 }
@@ -2303,5 +2350,20 @@ mod tests {
         assert_eq!(s.verdict(), Some((Quality::Lossy, "Quality 70".into())));
         s.target = by_name("bmp");
         assert_eq!(s.verdict().unwrap().0, Quality::Lossless);
+    }
+
+    #[test]
+    fn the_details_reset() {
+        let mut s = with(&["a.jpg"]);
+        s.set_tool(Tool::Compress);
+        assert!(!s.options_changed());
+        s.options.side = 300;
+        s.settings.set_num(Num::JpgMethod, 1 - s.settings.num(Num::JpgMethod));
+        s.settings.set_num(Num::Quality, 40);
+        assert!(s.options_changed());
+        s.reset_options();
+        assert!(!s.options_changed() && s.options.side == 0);
+        // The quality is in the bar.
+        assert_eq!(s.settings.num(Num::Quality), 40);
     }
 }

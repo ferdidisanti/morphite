@@ -43,6 +43,10 @@ pub enum Kind {
     #[default]
     Pen,
     Marker,
+    /// Thin at both ends and wide between them.
+    Brush,
+    /// A pen with a slanted tip: thin upward, wide downward.
+    Nib,
     Line,
     Arrow,
     Box,
@@ -54,7 +58,7 @@ pub enum Kind {
 
 impl Kind {
     pub fn pen(self) -> bool {
-        matches!(self, Kind::Pen | Kind::Marker)
+        matches!(self, Kind::Pen | Kind::Marker | Kind::Brush | Kind::Nib)
     }
 }
 
@@ -263,6 +267,98 @@ fn solid(line: &[Point], width: f32, round: f32) -> Vec<Seg> {
     all
 }
 
+/// The outline around all these points.
+fn hull(mut all: Vec<Point>) -> Vec<Point> {
+    all.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    let half = |points: &mut dyn Iterator<Item = Point>| {
+        let mut side: Vec<Point> = vec![];
+        for p in points {
+            while let [.., a, b] = side[..]
+                && (b.0 - a.0) * (p.1 - a.1) - (b.1 - a.1) * (p.0 - a.0) <= 0.0
+            {
+                side.pop();
+            }
+            side.push(p);
+        }
+        side.pop();
+        side
+    };
+    let mut side = half(&mut all.iter().copied());
+    side.extend(half(&mut all.iter().rev().copied()));
+    side
+}
+
+/// Points along a line that are at most `step` apart, and not much closer.
+fn spread(line: &[Point], step: f32) -> Vec<Point> {
+    let mut all = vec![line[0]];
+    for (i, p) in line.iter().enumerate().skip(1) {
+        let from = all[all.len() - 1];
+        let long = (p.0 - from.0).hypot(p.1 - from.1);
+        if long < step / 3.0 && i + 1 < line.len() {
+            continue;
+        }
+        let count = (long / step).ceil().clamp(1.0, 1000.0);
+        all.extend((1..=count as i32).map(|n| (from.0 + (p.0 - from.0) * n as f32 / count, from.1 + (p.1 - from.1) * n as f32 / count)));
+    }
+    all
+}
+
+/// The way of a brush. All pieces run the same way, so together they are one area.
+fn brushed(line: &[Point], width: f32) -> Vec<Seg> {
+    let far = |a: Point, b: Point| (b.0 - a.0).hypot(b.1 - a.1);
+    let whole: f32 = line.windows(2).map(|w| far(w[0], w[1])).sum();
+    let line = spread(line, (width * 0.3).max(whole / 600.0));
+    let mut at = 0.0;
+    let mut dots = vec![(line[0], 0.0)];
+    for w in line.windows(2) {
+        at += far(w[0], w[1]);
+        dots.push((w[1], at));
+    }
+    // A short line gets less wide at its ends too, but a dot is round.
+    let slope = (width * 5.0).min(at * 0.45).max(1e-3);
+    let radius = |x: f32| {
+        let part = (x.min(at - x) / slope).clamp(0.0, 1.0);
+        width / 2.0 * if at < width * 0.1 { 1.0 } else { 0.15 + 0.85 * (part * std::f32::consts::FRAC_PI_2).sin() }
+    };
+    let mut all = vec![];
+    for (p, x) in &dots {
+        let r = radius(*x);
+        all.extend(ellipse([p.0 - r, p.1 - r, p.0 + r, p.1 + r]));
+    }
+    for w in dots.windows(2) {
+        let ((p, x), (q, y)) = (w[0], w[1]);
+        let long = far(p, q).max(1e-4);
+        let d = ((q.0 - p.0) / long, (q.1 - p.1) / long);
+        let side = |p: Point, r: f32| (p.0 - d.1 * r, p.1 + d.0 * r);
+        let (a, b) = (radius(x), radius(y));
+        all.extend([Seg::Move(side(p, a)), Seg::Line(side(q, b)), Seg::Line(side(q, -b)), Seg::Line(side(p, -a)), Seg::Close]);
+    }
+    all
+}
+
+/// The way of a slanted tip. All pieces run the same way, so together they are one area.
+fn slanted(line: &[Point], width: f32, turn: i32) -> Vec<Seg> {
+    let (long, thin) = (width / 2.0, width * 0.07);
+    let k = std::f32::consts::FRAC_1_SQRT_2;
+    let tip = [(long, thin), (long, -thin), (-long, -thin), (-long, thin)].map(|(x, y)| unturn(((x + y) * k, (y - x) * k), turn));
+    // Closer points would only make the file larger.
+    let mut line = line.to_vec();
+    let end = line[line.len() - 1];
+    line.dedup_by(|b, a| (a.0 - b.0).hypot(a.1 - b.1) < width * 0.06);
+    if line.len() > 1 {
+        line.push(end);
+    }
+    let mut all = vec![];
+    for i in 0..line.len().max(2) - 1 {
+        let ends = [line[i], line[(i + 1).min(line.len() - 1)]];
+        let area = hull(ends.iter().flat_map(|p| tip.map(|t| (p.0 + t.0, p.1 + t.1))).collect());
+        all.push(Seg::Move(area[0]));
+        all.extend(area[1..].iter().map(|p| Seg::Line(*p)));
+        all.push(Seg::Close);
+    }
+    all
+}
+
 /// The tip of an arrow whose ends are a bit round: from sharp to a half circle. `d` is its direction and
 /// `h` is half the width of its lines. It runs the same way as the pieces of `solid`.
 fn corner(p: Point, d: Point, h: f32, round: f32) -> Vec<Seg> {
@@ -411,6 +507,8 @@ impl Ink {
                 vec![shaft]
             }
             Kind::Line | Kind::Arrow => vec![line(p.clone(), false)],
+            Kind::Brush => vec![part(brushed(&self.way(), self.size), Paint::Fill)],
+            Kind::Nib => vec![part(slanted(&self.way(), self.size, self.turn), Paint::Fill)],
             Kind::Pen | Kind::Marker => vec![line(if self.round > 0.0 && self.round < 1.0 { self.way() } else { p.clone() }, true)],
         }
     }
@@ -994,5 +1092,24 @@ mod tests {
         let mut a = ink(Kind::Arrow, &[(0.0, 0.0), (10.0, 0.0)]);
         a.pull(Grip::End(1), (5.0, 5.0));
         assert_eq!((a.points[1], a.parts().len()), ((5.0, 5.0), 1));
+    }
+
+    #[test]
+    fn brush_and_slanted_pen() {
+        let make = |kind, points: &[Point]| Ink { kind, points: points.to_vec(), size: 10.0, round: 1.0, alpha: 1.0, unit: 1.0, ..Default::default() };
+        // The brush is wide in the middle and thin at its ends.
+        let brush = make(Kind::Brush, &[(0.0, 0.0), (100.0, 0.0)]);
+        assert!(brush.touches((50.0, 4.8), 0.01) && !brush.touches((50.0, 5.2), 0.01));
+        assert!(brush.touches((1.0, 0.5), 0.01) && !brush.touches((1.0, 3.0), 0.01));
+        // The tip of the other pen is thin upward to the right and wide downward to the right.
+        let (up, down) = (make(Kind::Nib, &[(0.0, 100.0), (100.0, 0.0)]), make(Kind::Nib, &[(0.0, 0.0), (100.0, 100.0)]));
+        assert!(!up.touches((52.0, 52.0), 0.01) && down.touches((52.0, 48.0), 0.01));
+        // A click leaves a spot, and a way back over itself has no holes.
+        for kind in [Kind::Brush, Kind::Nib] {
+            assert!(make(kind, &[(5.0, 5.0)]).touches((5.0, 5.0), 0.01));
+            let mut back = make(kind, &[(0.0, 0.0), (60.0, 0.0), (0.0, 1.0), (60.0, 2.0)]);
+            assert!((10..50).all(|x| back.touches((x as f32, 1.0), 0.01)));
+            assert!(back.erase((30.0, -20.0), (30.0, 20.0), 3.0) && !back.touches((30.0, 1.0), 0.01) && back.touches((20.0, 1.0), 0.01));
+        }
     }
 }

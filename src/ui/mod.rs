@@ -1868,7 +1868,7 @@ impl Ui {
         let flag = match what {
             Do::Pages => Flag::EditorPages,
             // A second click on a tool opens its options.
-            Do::Tool(tool) if tool == self.state.editor.tool && !self.state.settings.on(Flag::EditorOptions) => Flag::EditorOptions,
+            _ if self.state.tool_of(what) == Some(self.state.editor.tool) && !self.state.settings.on(Flag::EditorOptions) => Flag::EditorOptions,
             Do::Options => Flag::EditorOptions,
             Do::Bar => Flag::EditorTop,
             Do::Unmix(..) => {
@@ -1968,12 +1968,14 @@ impl Ui {
                     self.state.select(i);
                 }
             }
-            Hit::ResetMerge if self.state.running.is_none() => {
-                merge::reset(&mut self.state);
+            Hit::ResetOptions if self.state.running.is_none() => {
+                self.state.reset_options();
                 self.save_settings();
-                self.state.outdate();
+                if !self.state.merge() {
+                    self.options_changed();
+                }
             }
-            Hit::Turn(_) | Hit::ResetMerge => {}
+            Hit::Turn(_) | Hit::ResetOptions => {}
             Hit::Do(Do::Font) if open == Some(MenuKind::Font) => {}
             Hit::Do(Do::Mix) => return Some(Later::MixInk),
             Hit::Do(what) => self.edit_ink(what),
