@@ -469,6 +469,49 @@ fn audio_encoder(container: &str, codec: &str, kbps: u32) -> Vec<String> {
     v
 }
 
+/// The encoder for a sound of this many channels and samples per second. Vorbis stops at a bit rate that does not fit them.
+fn fitting_encoder(container: &str, codec: &str, kbps: u32, rate: u32, channels: u32) -> Vec<String> {
+    let mut v = audio_encoder(container, codec, kbps);
+    if kbps > 0 && v[0] == "libvorbis"
+        && let Some(at) = v.iter().position(|o| o == "-b")
+    {
+        if rate > 50_000 {
+            // Here Vorbis has no bit rates, only a quality.
+            let quality = match kbps {
+                224.. => "8",
+                160.. => "6",
+                112.. => "4",
+                80.. => "2",
+                _ => "0",
+            };
+            v.splice(at..at + 2, strings(&["-q", quality]));
+        } else {
+            // The bit rates of one channel.
+            let (low, high) = match rate {
+                0 | 40_000.. => (24, 240),
+                26_000.. => (32, 160),
+                19_000.. => (16, 80),
+                15_000.. => (16, 96),
+                9_000.. => (14, 48),
+                _ => (8, 40),
+            };
+            v[at + 1] = format!("{}k", kbps.clamp(low * channels, high * channels));
+        }
+    }
+    v
+}
+
+/// The encoder for one sound of a file.
+fn sound_encoder(container: &str, s: &Stream, kbps: u32) -> Vec<String> {
+    let count = match channels(&s.line) {
+        "mono" => 1,
+        c if c.starts_with("5.") => 6,
+        c if c.starts_with("7.") => 8,
+        _ => 2,
+    };
+    fitting_encoder(container, &s.codec, kbps, sample_rate(&s.line), count)
+}
+
 /// The name of the sound format that Compress writes in a container, such as "AAC".
 pub fn audio_codec_name(container: &str) -> &'static str {
     match best_audio_encoder(container, "")[0] {
@@ -769,7 +812,7 @@ fn stream_plan(to: &str, p: &Probe, copy: &[Kind], wish: &Wish, cut: bool) -> (V
                 [video_encoder(to, &s.line, wish.rate, wish.shrinks && s.codec == "hevc", wish.pick), vec!["-filter".into(), wish.filters()]].concat()
             }
             Kind::Audio => {
-                let e = audio_encoder(to, &s.codec, wish.kbps);
+                let e = sound_encoder(to, s, wish.kbps);
                 if e[0] != "alac" {
                     encoded.push("audio");
                 }
@@ -870,7 +913,7 @@ fn audio_plan(job: &Job, p: &Probe, s: &Stream) -> Res<Vec<String>> {
         ("m4a", _) if is_lossless_audio(from) => vec!["alac", "-sample_fmt", "s32p"],
         _ => vec![],
     };
-    let mut codec = if codec.is_empty() { audio_encoder(to, from, kbps) } else { strings(&codec) };
+    let mut codec = if codec.is_empty() { sound_encoder(to, s, kbps) } else { strings(&codec) };
     if to == "wma" && !copy && sample_rate(&s.line) > 48000 {
         codec.extend(strings(&["-ar", "48000"]));
     }
@@ -1335,8 +1378,8 @@ fn chapters(job: &Job, flag: Flag, a: &mut Vec<String>, input: usize, items: &[I
 }
 
 /// The sound encoder of a merge. The filter graph sets the channels, and FFmpeg allows no second filter behind it.
-fn merged_sound(to: &str, kbps: u32) -> Vec<String> {
-    let mut v = audio_encoder(to, "", kbps);
+fn merged_sound(to: &str, kbps: u32, rate: u32, channels: u32) -> Vec<String> {
+    let mut v = fitting_encoder(to, "", kbps, rate, channels);
     if let Some(at) = v.iter().position(|o| o == "-filter") {
         v.drain(at..at + 2);
     }
@@ -1962,7 +2005,7 @@ fn makers(path: &Path, p: &Probe, plan: &super::Plan, reached: Option<u32>, star
         codec.extend(["-filter".into(), rate + &wish.filters()]);
         args(codec, v.index, PICTURE_PIPE)
     });
-    let sound = first(Kind::Audio).filter(changes).map(|s| (audio_encoder(to.id, &s.codec, wish.kbps), s.index));
+    let sound = first(Kind::Audio).filter(changes).map(|s| (sound_encoder(to.id, s, wish.kbps), s.index));
     Ok([video, sound.filter(|s| s.0[0] != "alac").map(|(codec, index)| args(codec, index, SOUND_PIPE))])
 }
 
@@ -2306,7 +2349,7 @@ pub fn merge_video(job: &Job, items: &[Item]) -> Res<Option<String>> {
     push_codec(&mut a, 0, &video_encoder(to, &line, Rate::Quality(quality), v0.codec == "hevc", 0));
     if any_audio {
         a.extend(["-map".into(), label("a")]);
-        push_codec(&mut a, 1, &merged_sound(to, 0));
+        push_codec(&mut a, 1, &merged_sound(to, 0, 48000, 2));
     }
     a.extend(marks);
     title(job, &mut a);
@@ -2413,7 +2456,7 @@ pub fn merge_audio(job: &Job, items: &[Item]) -> Res<Option<String>> {
             ("m4a", _) if lossless && kbps == 0 => vec!["alac", "-sample_fmt", "s32p"],
             _ => vec![],
         };
-        let codec = if codec.is_empty() { merged_sound(to, kbps) } else { strings(&codec) };
+        let codec = if codec.is_empty() { merged_sound(to, kbps, rate, if layout == "mono" { 1 } else { 2 }) } else { strings(&codec) };
         push_codec(&mut a, 0, &codec);
         if to == "wma" && rate > 48000 {
             a.extend(strings(&["-ar", "48000"]));

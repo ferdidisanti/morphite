@@ -54,7 +54,7 @@ Compress in the sidebar makes files smaller and keeps their format. It works wit
 2. Choose Quality or Max size, and move the slider.
 3. Press Enter or click the button.
 
-Quality 75 is the first value. Lower numbers make smaller files. Max size keeps each file under a limit such as 500 KB or 8 MB. You can type the unit after the number: 300k or 2m.
+Quality 100 is the first value, and it keeps the most detail. Lower numbers make smaller files. Max size keeps each file under a limit such as 500 KB or 8 MB. You can type the unit after the number: 300k or 2m.
 
 The Sound section sets the bit rate of the sound in a video, from 32 to 256 kbps. Auto keeps sound with up to 200 kbps as it is, and encodes larger sound at 160 kbps, at 96 kbps below quality 50, or at 384 kbps for surround sound. Sound that already has fewer bits than you choose stays as it is.
 
@@ -198,7 +198,7 @@ Or, to make files smaller:
 morphite --compress --under 500 photo.jpg clip.mp4
 ```
 
-`--under` is the limit in KB. Without it, `--compress` uses quality 75, and `--quality` changes that. `--lossless` picks Optimize for JPG and PNG and Lossless for WebP. `--codec h264`, `h265` or `av1` picks the video format.
+`--under` is the limit in KB. Without it, `--compress` uses quality 100, and `--quality` changes that. `--lossless` picks Optimize for JPG and PNG and Lossless for WebP. `--codec h264`, `h265` or `av1` picks the video format.
 
 PowerShell does not wait for the program to finish. Add `| Out-Host` to make it wait.
 
