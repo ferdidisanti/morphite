@@ -334,6 +334,10 @@ pub fn tip_text(s: &State, hit: Hit) -> Option<String> {
         Hit::Close => ("Close", None),
         Hit::Minimize => ("Minimize", None),
         Hit::Maximize => ("Maximize or restore", None),
+        Hit::Paint(_, color) => return Some(super::editor::color_name(color)),
+        // The plus of the settings window also stands for a color that is not in its row.
+        Hit::PickPaint(paint) if s.page.is_some() => return Some(format!("Another color, now {}", super::editor::color_name(s.settings.paint(paint)))),
+        Hit::PickPaint(_) => ("Add another color", None),
         // The settings window has words next to everything.
         _ if s.page.is_some() || s.setup.is_some() => return None,
         Hit::Settings(_) => ("Settings", Some(Action::Settings)),
@@ -343,7 +347,6 @@ pub fn tip_text(s: &State, hit: Hit) -> Option<String> {
         Hit::Toggle(Flag::Panel) if s.details_shown => ("Hide the details", Some(Action::Details)),
         Hit::Toggle(Flag::Panel) => ("Show the details", Some(Action::Details)),
         Hit::AddFolder => ("Add a folder for new files", None),
-        Hit::PickPaint(_) => ("Add another color", None),
         Hit::Forget(_) | Hit::RemoveFile(_) => ("Take off the list", None),
         Hit::Start if s.can_start() => (tool_verb(s.tool), Some(Action::Convert)),
         Hit::Turn(_) => ("Turn right", None),

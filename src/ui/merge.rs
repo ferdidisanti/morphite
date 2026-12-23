@@ -11,9 +11,8 @@ use crate::engine::pages::PAPERS;
 use crate::formats::{Family, detect};
 use crate::settings::{Flag, Num, Paint, Settings};
 
-/// The colors for the paper of a PDF and for the bars of a video.
-pub const PAPER_COLORS: &[u32] = &[0xFFFFFF, 0xFBF4E4, 0xF1F3F5, 0xE6F0FB, 0xE7F5EA, 0xFCE8EC, 0xFFF8C5, 0x23252B, 0x000000];
-pub const BAR_COLORS: &[u32] = &[0x000000, 0x202124, 0x5F6368, 0xFFFFFF, 0xF4EFE6, 0x0C1A2B, 0x0F2E22, 0x35121F, 0x00B140];
+/// White, sepia and black, for the paper of a PDF and for the bars of a video. The user mixes the others.
+pub const PAPER_COLORS: &[u32] = &[0xFFFFFF, 0xF4ECD8, 0x000000];
 
 /// A choice, a slider or a switch among the options.
 enum Row {
@@ -67,7 +66,7 @@ fn sections(s: &State, kind: Kind) -> Vec<(Group, &'static str, Vec<Row>)> {
             ];
             // Only the bars have a color.
             if num(Num::MergeFill) == 0 {
-                picture.insert(3, Color("Color of the bars", Paint::Bars, BAR_COLORS));
+                picture.insert(3, Color("Color of the bars", Paint::Bars, PAPER_COLORS));
             }
             let mut between = vec![Pick("Between videos", Num::MergeJoin, &["Cut", "Crossfade", "Black"])];
             if num(Num::MergeJoin) > 0 {
@@ -169,78 +168,94 @@ pub fn reset(s: &mut State) {
 }
 
 /// The names of the page sizes, in the order of `Num::MergePaper`.
-const PAPER_NAMES: [&str; 8] = ["As they are", "Same width", "A4", "Letter", "A3", "A5", "Legal", "Tabloid / Ledger"];
+const PAPER_NAMES: [&str; 8] = ["As they are", "Same width", "A4", "Letter", "A3", "A5", "Legal", "Tabloid"];
 
 pub fn paper_name(value: i32) -> &'static str {
     PAPER_NAMES[value.clamp(0, 7) as usize]
 }
 
-/// The height of the drawing with all papers, the space inside it, and how large a point of a paper is.
-const STAGE: f32 = 164.0;
+/// The space around the papers, and how much of a drawing in full size a point of a paper gets.
 const EDGE: f32 = 12.0;
-const POINT: f32 = (STAGE - 2.0 * EDGE) / 1224.0;
+/// The line with the measures under the papers.
+const MEASURES: f32 = 30.0;
 
-/// The papers have their lower left corner in common. This is their size on the screen.
-fn paper_size(s: &State, value: i32) -> (f32, f32) {
+/// The papers in two groups, the ones from ISO 216 and the American ones, from small to large.
+const GROUPS: [[i32; 3]; 2] = [[5, 2, 4], [3, 6, 7]];
+
+/// The size of a paper in points, upright.
+fn points(value: i32) -> (f32, f32) {
     let (w, h) = PAPERS[(value - 2) as usize];
-    let (w, h) = (w as f32 * POINT, h as f32 * POINT);
-    if s.settings.num(Num::MergeTurn) == 2 { (h, w) } else { (w, h) }
+    (w as f32, h as f32)
 }
 
-/// The paper whose free corner is nearest to a place on the drawing.
-pub fn paper_at(s: &State, r: Rect, (x, y): (f32, f32)) -> i32 {
-    let away = |v: i32| {
-        let (w, h) = paper_size(s, v);
-        (x - r.x - EDGE - w).hypot(y - r.y - r.h + EDGE + h)
-    };
-    (2..2 + PAPERS.len() as i32).min_by(|a, b| away(*a).total_cmp(&away(*b))).unwrap_or(2)
+/// How large a point is, so that both groups fill the width.
+fn point(w: f32) -> f32 {
+    let wide: f32 = GROUPS.iter().map(|g| g.iter().map(|v| points(*v).0).fold(0.0, f32::max)).sum();
+    ((w - 3.0 * EDGE) / wide).min(0.17)
 }
 
-/// Draws all papers in their true proportions. The mouse pulls the corner of the chosen one to another size.
-fn papers(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, w: f32, num: Num) {
-    let r = rect(x, y, w, STAGE);
+/// The height of the drawing with all papers.
+fn stage(w: f32) -> f32 {
+    EDGE + points(7).1 * point(w) + MEASURES
+}
+
+/// Where each paper is. The papers of a group have their lower left corner in common.
+fn paper_places(r: Rect) -> Vec<(i32, Rect)> {
+    let k = point(r.w);
+    let wide = GROUPS.map(|g| points(g[2]).0.max(points(g[1]).0) * k);
+    // A wide panel leaves the same space beside and between the groups.
+    let gap = (r.w - wide[0] - wide[1]) / 3.0;
+    let mut all = vec![];
+    for (i, group) in GROUPS.iter().enumerate() {
+        let x = r.x + gap + if i == 1 { wide[0] + gap } else { 0.0 };
+        for v in group {
+            let (w, h) = points(*v);
+            all.push((*v, rect(x, r.y + r.h - MEASURES - h * k, w * k, h * k)));
+        }
+    }
+    all
+}
+
+/// The smallest paper under the mouse, or the nearest one.
+pub fn paper_at(r: Rect, (x, y): (f32, f32)) -> i32 {
+    let away = |p: &Rect| (p.x - x).max(x - p.x - p.w).max(0.0).hypot((p.y - y).max(y - p.y - p.h).max(0.0));
+    // The papers of a group come from small to large, and the first of equal ones wins.
+    paper_places(r).into_iter().min_by(|a, b| away(&a.1).total_cmp(&away(&b.1))).map_or(2, |p| p.0)
+}
+
+/// Draws all papers in their true proportions, each with its name on the part that no smaller one covers.
+/// A click takes the paper under the mouse.
+fn papers(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect, num: Num) {
     let hover = hits.add(r, Hit::Slide(Knob::Paper));
     c.fill(r, small_radius(c), c.t.ink(0.05));
     let now = s.settings.num(num);
-    let near = if hover { paper_at(s, r, s.editor.mouse) } else { now };
-    let place = |v: i32| {
-        let (w, h) = paper_size(s, v);
-        rect(r.x + EDGE, r.y + STAGE - EDGE - h, w, h)
-    };
+    let near = if hover { paper_at(r, s.editor.mouse) } else { now };
+    let places = paper_places(r);
     let accent = c.t.accent.alpha(1.0);
-    c.fill(place(now), 2.0, c.t.accent.alpha(0.24));
-    for v in 2..2 + PAPERS.len() as i32 {
-        c.stroke(place(v), 2.0, c.t.ink(if v == near { 0.7 } else { 0.22 }));
+    let ground = c.t.base.mix(c.t.ink, 0.05).alpha(1.0);
+    // The largest first, so that the smaller ones lie on top.
+    for (v, p) in places.iter().rev() {
+        let on = *v == now;
+        c.fill(*p, 2.5, ground);
+        c.fill(*p, 2.5, if on { c.t.accent.alpha(0.3) } else { c.t.ink(if *v == near { 0.16 } else { 0.05 }) });
+        c.stroke(*p, 2.5, if on { accent } else { c.t.ink(if *v == near { 0.6 } else { 0.26 }) });
+        let ink = c.t.ink(if on || *v == near { TEXT } else { DIM + 0.1 });
+        c.text(paper_name(*v), rect(p.x + 6.0, p.y + 2.0, p.w - 8.0, 17.0), if on { Medium } else { Regular }, 11.0, Left, ink);
     }
-    let own = place(now);
-    c.stroke(own, 2.0, accent);
-    let margin = s.settings.num(Num::MergeMargin) as f32 * 72.0 / 25.4 * POINT;
+    // The chosen one shows its whole edge, also where a smaller one covers it.
+    let own = places.iter().find(|p| p.0 == now).map_or(r, |p| p.1);
+    c.stroke(own, 2.5, accent);
+    let margin = s.settings.num(Num::MergeMargin) as f32 * 72.0 / 25.4 * point(r.w);
     if margin > 1.5 && own.w > margin * 2.0 + 4.0 {
         c.dashes(own.inset(margin, margin), 0.0, accent.alpha(0.8));
     }
-    for v in 2..2 + PAPERS.len() as i32 {
-        let p = place(v);
-        if v == now {
-            c.circle(p.x + p.w, p.y, 5.0, accent);
-            c.circle(p.x + p.w, p.y, 3.2, WHITE);
-        } else {
-            c.circle(p.x + p.w, p.y, if v == near { 3.6 } else { 2.0 }, c.t.ink(if v == near { 0.9 } else { 0.4 }));
-        }
-    }
-    // The size of the paper under the mouse, or of the chosen one.
-    let wide = s.settings.num(Num::MergeTurn) == 2;
+    // The measures of the paper under the mouse, or of the chosen one, the way it lies.
     let (a, b) = PAPERS[(near - 2) as usize];
-    let (a, b) = if wide { (b, a) } else { (a, b) };
-    let name = match near {
-        7 if wide => "Ledger",
-        7 => "Tabloid",
-        v => paper_name(v),
-    };
+    let (a, b) = if s.settings.num(Num::MergeTurn) == 2 { (b, a) } else { (a, b) };
     let inch = |v: f64| format!("{}", (v / 72.0 * 100.0).round() / 100.0);
-    let line = |c: &mut Canvas, text: &str, y: f32, font, size, ink| c.text(text, rect(r.x, r.y + y, r.w - 12.0, 18.0), font, size, Right, ink);
-    line(c, name, 7.0, Medium, 13.5, c.t.ink(TEXT));
-    line(c, &format!("{:.0} x {:.0} mm", a / 72.0 * 25.4, b / 72.0 * 25.4), 24.0, Regular, 12.0, c.t.ink(DIM + 0.15));
-    line(c, &format!("{} x {} in", inch(a), inch(b)), 39.0, Regular, 11.0, c.t.ink(DIM));
+    let line = rect(r.x + EDGE, r.y + r.h - MEASURES + 5.0, r.w - 2.0 * EDGE, 20.0);
+    c.text(&format!("{:.0} x {:.0} mm", a / 72.0 * 25.4, b / 72.0 * 25.4), line, Medium, 11.5, Left, c.t.ink(TEXT));
+    c.text(&format!("{} x {} in", inch(a), inch(b)), line, Regular, 11.0, Right, c.t.ink(DIM + 0.1));
 }
 
 /// Cards next to each other, each with an outline of its page. Returns the height.
@@ -392,10 +407,9 @@ fn row(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, mut y: f32, w: f32, r
             let item = |v: i32| (paper_name(v), now == v, Hit::Set(num, v));
             y += 25.0 + choices(c, hits, x, y + 25.0, w, &[item(0), item(1), ("Paper", now > 1, Hit::Set(num, now.max(2)))]);
             if now > 1 {
-                papers(c, s, hits, x, y + 8.0, w, num);
-                y += STAGE + 16.0;
-                y += choices(c, hits, x, y, w, &[5, 2, 4].map(item)) + 4.0;
-                y += choices(c, hits, x, y, w, &[3, 6, 7].map(item));
+                let r = rect(x, y + 8.0, w, stage(w));
+                papers(c, s, hits, r, num);
+                y += r.h + 8.0;
             }
             y += 14.0;
         }
@@ -408,9 +422,17 @@ fn row(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, mut y: f32, w: f32, r
                 spot_ring(c, hits, at, color == now, Hit::Paint(paint, color));
                 dot(c, at.0, at.1, 9.5, color);
             }
-            let own = &s.settings.backdrops;
+            // A color from a preset or from an older version may be in neither list.
+            let mut own = s.settings.backdrops.clone();
+            let stray = !colors.contains(&now) && !own.contains(&now);
             for (i, color) in own.iter().enumerate() {
                 own_spot(c, hits, spot(x, y, w, colors.len() + i), *color, *color == now, Some(paint));
+            }
+            if stray {
+                let at = spot(x, y, w, colors.len() + own.len());
+                spot_ring(c, hits, at, true, Hit::Paint(paint, now));
+                dot(c, at.0, at.1, 9.5, now);
+                own.push(now);
             }
             let count = colors.len() + own.len() + 1;
             mix_spot(c, hits, spot(x, y, w, count - 1), Hit::PickPaint(paint));
@@ -548,4 +570,21 @@ pub fn title(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, room: f32) {
         c.icon('\u{E70F}', rect(x + wide - 32.0, 8.0, 20.0, 28.0), 11.0, c.t.ink(DIM));
     }
     c.text(&name, rect(x, 8.0, (wide - TITLE_MORE + 2.0).max(0.0), 28.0), Medium, 14.0, Left, c.t.ink(TEXT));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_click_takes_the_paper_under_it() {
+        for w in [200.0, 280.0, 500.0] {
+            let r = rect(10.0, 20.0, w, stage(w));
+            for (v, p) in paper_places(r) {
+                // The upper right corner of a paper is the part that no smaller one covers.
+                assert_eq!(paper_at(r, (p.x + p.w - 1.0, p.y + 1.0)), v, "{} at {w}", paper_name(v));
+                assert!(p.x >= r.x && p.x + p.w <= r.x + r.w && p.y >= r.y, "{} at {w}", paper_name(v));
+            }
+        }
+    }
 }

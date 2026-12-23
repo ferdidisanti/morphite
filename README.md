@@ -78,7 +78,7 @@ A new file gets "-small" in its name, such as photo-small.jpg. If the new file w
 
 ### Merge
 
-Merge joins two or more files into one. The first file decides what it makes:
+Merge joins two or more files into one. A single video works too, once you have changed it in the video editor. The first file decides what it makes:
 
 | Files | New file | How |
 |---|---|---|
@@ -86,19 +86,21 @@ Merge joins two or more files into one. The first file decides what it makes:
 | Videos | One video in any video format | The streams are copied without loss if all videos have the same format, size, frame rate and sound. Otherwise Morphite encodes them once at quality 100 (or the one you choose), at the size of the first video, with black bars where a picture has another shape. A video without sound gets silence. |
 | Audio files | One audio file in any audio format | The sound is copied without loss if all files match and the format can hold it. Otherwise it is encoded once. WAV, AIFF and FLAC stay lossless. |
 
-Files of another kind stay out, and the line under the files says so. The target starts at the format of the first file, or PDF for pages. Merge joins the files from left to right, and each picture shows its place. Drag a file to another place, or press Alt+Left and Alt+Right. The round arrow on a page or a video turns it by 90 degrees. Type a name for the new file in the bar. Without one, it takes the name of the first file with "-merged", such as photo-merged.pdf. The details sidebar shows the new file before you merge: a PDF that you scroll page by page, the frames of a video, or the loudness of a sound over time. Click the PDF for a large preview, where you can also draw and write on the pages. The preview follows every option that changes the picture or the sound, also while you drag a slider, and the files in the middle show their paper, margin, turn, page number and place on a shared sheet. A click on a file moves the preview to its start. Result shows the pages or the length, and how the files join. Merge has its own folder and accent color in the settings. "Show Merge" in Settings, General hides it from the sidebar.
+Files of another kind stay out, and the line under the files says so. The target starts at the format of the first file, or PDF for pages. Merge joins the files from left to right, and each picture shows its place. Drag a file to another place, or press Alt+Left and Alt+Right. The round arrow on a page or a video turns it by 90 degrees. Type a name for the new file in the bar. Without one, it takes the name of the first file with "-merged", such as photo-merged.pdf. The details sidebar shows the new file before you merge: a PDF that you scroll page by page, the frames of a video, or the loudness of a sound over time. Click the PDF or the video to open the editor, where you can draw and write on it, and cut videos. The preview follows every option that changes the picture or the sound, also while you drag a slider, and the files in the middle show their paper, margin, turn, page number and place on a shared sheet. A click on a file moves the preview to its start. Result shows the pages or the length, and how the files join. Merge has its own folder and accent color in the settings. "Show Merge" in Settings, General hides it from the sidebar.
 
 The details sidebar has the options. For a file with pages, Selected file sets which of them go into the new file, such as 1-3, 8, or 5-1 for backwards. The other options apply to all files:
 
 | New file | Options |
 |---|---|
-| PDF | Orientation (auto, portrait or landscape), page size (A4 at the start, as they are, the width of the first page, A5, A3, Letter, Legal, Tabloid / Ledger), margin from 0 to 50 mm, the color of the pages, 1 to 16 pages on a sheet, and page numbers in one of eight places at the edges |
+| PDF | Orientation (auto, portrait or landscape), page size (A4 at the start, as they are, the width of the first page, A5, A3, Letter, Legal, Tabloid), margin from 0 to 50 mm, the color of the pages, 1 to 16 pages on a sheet, and page numbers in one of eight places at the edges |
 | Video | Size (first, smallest or largest video, 144p, 240p, 360p, 480p, 540p, 720p, 1080p, 2K, 4K), shape (21:9, 2:1, 16:9, 3:2, 4:3, 5:4, 1:1, 4:5, 3:4, 2:3, 9:16), bars in any color, blur or crop for videos of another shape, frame rate (first or highest of the videos, 10, 12, 15, 20, 24, 25, 30, 60), a cut, a crossfade or a fade through black between videos, fade in and out, quality, chapters, the same loudness for all, and no sound |
 | Audio | Crossfade or silence between files, fade in and out, bit rate, chapters, the same loudness for all, and a cut of the silence at both ends |
 
-The page size has a drawing with all papers in their true proportions. Drag the corner of the chosen one to another size, or click a name below. The drawing shows the size in millimeters and in inches. The page color goes under everything on the page. A page that brings its own white background, such as a scan, covers it.
+The page size has a drawing with all papers in their true proportions, A5, A4 and A3 at the left and Letter, Legal and Tabloid at the right. Click a paper to choose it. The line below shows its size in millimeters and in inches. The page color is white, sepia, black or a color of your own, and so are the bars of a video. The page color goes under everything on the page. A page that brings its own white background, such as a scan, covers it.
 
-The large preview of a PDF shows small copies of all pages at the left. A click on one goes to that page. Drag the edge of this panel to change its width. Click the title to give the new file another name. Ctrl and the mouse wheel zoom, and the button with the arrows changes between the whole page and its full width. A click next to the page or Esc closes the preview. The bar at the top holds the title, the page, the zoom and the tools. Its last button moves the tools to a bar at the bottom, and back. In a narrow window they are always at the bottom. These are the tools:
+#### The editor
+
+The editor of a PDF shows small copies of all pages at the left. A click on one goes to that page. Drag the edge of this panel to change its width. Click the title to give the new file another name. Ctrl and the mouse wheel zoom, and the button with the arrows changes between the whole page and its full width. A click next to the page or Esc closes the preview. The bar at the top holds the title, the page, the zoom and the tools. Its last button moves the tools to a bar at the bottom, and back. In a narrow window they are always at the bottom. These are the tools:
 
 | Tool | Key | What it does |
 | --- | --- | --- |
@@ -114,9 +116,25 @@ The large preview of a PDF shows small copies of all pages at the left. A click 
 
 A second click on the active tool in the bar goes back to Select.
 
-The side panel at the right has the options of the tool or of the selected drawing. Draw and Shapes show their pens and shapes as icons, and the bar remembers the last one. Below them a small picture shows how the drawing will look. Color and Style are sections that open and close like the ones in the details. The plus after the colors opens a dialog for any other color. Morphite keeps the last nine of these. Point at one and click its small x to remove it. Drawings keep their color. Lines have a thickness and an opacity. The pen, the highlighter, lines and arrows also have ends from square to round. Texts have a font, a size, bold, italic, underline, strikethrough and an alignment. The pages and the options can both be hidden. With the Select tool and no selected drawing, the panel changes the background of the preview: its color (with a plus for your own colors), its opacity, and how much the window behind it is blurred. Settings, Appearance has these options too. Delete removes the selected drawing. The arrow buttons in the bar, or Ctrl+Z and Ctrl+Y, undo and redo.
+The side panel at the right has the options of the tool or of the selected drawing. Draw and Shapes show their pens and shapes as icons, and the bar remembers the last one. Below them a small picture shows how the drawing will look. Color and Style are sections that open and close like the ones in the details. The plus after the colors opens a dialog for any other color. Morphite keeps the last nine of these. Point at one and click its small x to remove it. Rest the mouse on any color, here or in the settings, to see its hex code. Drawings keep their color. Lines have a thickness and an opacity. The pen, the highlighter, lines and arrows also have ends from square to round. Texts have a font, a size, bold, italic, underline, strikethrough and an alignment. The pages and the options can both be hidden. With the Select tool and no selected drawing, the panel changes the background of the preview: its color (with a plus for your own colors), its opacity, and how much the window behind it is blurred. Settings, Appearance has these options too. Delete removes the selected drawing. The arrow buttons in the bar, or Ctrl+Z and Ctrl+Y, undo and redo.
 
 A drawing belongs to the page of its file, so it moves along when you turn the file, change the margin or put more pages on a sheet. The merge writes the drawings and texts into the new PDF as shapes. They stay sharp at every zoom, but a search does not find the texts. Your own files do not change. Morphite forgets the drawings of a file when you remove it from the list.
+
+#### The video editor
+
+A video opens in the same editor, with the same tools and a timeline below the picture. The timeline shows each clip with small pictures and the loudness of its sound, and the drawings above them. A click or a drag on it goes to that moment.
+
+- Split (S) cuts the clip at the line. Copy (Ctrl+D) puts the clip in a second time, and Remove (Delete) takes it out.
+- Drag a clip to move it. Drag one of its ends to make it shorter or longer. The parts of a video can also go between other videos.
+- Click a clip to see its options: start, end, speed from 0.25x to 4x with the same pitch, a turn, a mirror, brightness, contrast, color strength, and volume from 0 to 200%. "Use for all" gives all clips the same speed, look and volume, and Reset sets them back.
+- The plus and minus buttons, or Ctrl and the mouse wheel over the timeline, zoom it. The wheel alone scrolls it.
+- Left and Right go one frame, with Shift one second. Home and End go to the start and the end.
+
+A text or a drawing shows for five seconds from the current moment. Change its length and its fade in the options, choose "Whole video", or drag its bar and the ends of the bar in the timeline. A drawing stays with its part of the video when you move, trim or speed up the clip. Drawings on videos start with larger letters and thicker lines than on pages.
+
+A crossfade or a fade through black goes between different clips. The parts of a split video follow each other without one. Any change in the editor means that Morphite encodes the videos once. Ctrl+Z also undoes the changes of clips.
+
+#### Pages, presets and the command line
 
 Links and bookmarks inside the PDFs keep working. The slider for pages on a sheet ends at the number of pages you have, up to 16. An odd number becomes the next even one, so 5 pages get a sheet for 6. With more than one page on a sheet the links on the pages go away. Pages that you leave out are not in the new file. Morphite keeps the options for the next merge. "Reset all options" at the bottom of the details sets them back. It is there only if an option has changed, also in Convert and Compress. It does not change the bar, the pages of a file or the metadata.
 
@@ -271,8 +289,8 @@ The installer is the same file as the program. It installs when its name contain
 ## Code
 
 - `src/formats.rs`: the format list and the rules for what converts to what
-- `src/engine/`: one file per group of formats, `merge.rs` for Merge, `pages.rs` for the pages of a merged PDF, `ink.rs` for the drawings on them, `draft.rs` for the preview of a merge, `options.rs` for the options, `preview.rs` for thumbnails, file details and the expected size, `parts.rs` for downloads and `setup.rs` for the installer
-- `src/ui/`: the window, drawn with Direct2D on the CPU. `gallery.rs` is the file view, `panel.rs` is the details sidebar and `editor.rs` is the large preview of a merged PDF
+- `src/engine/`: one file per group of formats, `merge.rs` for Merge, `pages.rs` for the pages of a merged PDF, `ink.rs` for the drawings on pages and videos, `draft.rs` for the preview of a merge, `options.rs` for the options, `preview.rs` for thumbnails, file details and the expected size, `parts.rs` for downloads and `setup.rs` for the installer
+- `src/ui/`: the window, drawn with Direct2D on the CPU. `gallery.rs` is the file view, `panel.rs` is the details sidebar, `editor.rs` is the editor of a merge and `film.rs` is the timeline of a video
 - `src/keys.rs`: the shortcuts
 
 ## Credits

@@ -272,7 +272,7 @@ const NUMS: [Range; 46] = [
     range("preview_blur", 0, 60, 20, " px"),
     range("options_width", 248, 420, 264, " px"),
     range("preview_volume", 0, 100, 70, "%"),
-    range("details_folded", 0, 2047, 0b1100_0000, ""),
+    range("details_folded", 0, 32767, 0b1100_0000, ""),
 ];
 
 #[derive(Clone, Copy, PartialEq, Debug)]

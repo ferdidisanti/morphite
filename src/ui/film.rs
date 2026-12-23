@@ -1,0 +1,1187 @@
+//! The editor of a merged video: its clips, the timeline below the picture, and the times of the drawings.
+
+use super::editor::{self, Dial, Do, InkTool};
+use super::gfx::{Align::*, Canvas, Color, Font::*, Rect, rect};
+use super::loader::Want;
+use super::panel;
+use super::state::{Hit, Knob, State};
+use super::view::*;
+use crate::engine::ink::{self, Ink};
+use crate::engine::media;
+use crate::engine::preview::clock;
+use crate::engine::merge::{Item, Kind, Touch};
+use std::path::PathBuf;
+
+/// A part of a video in the timeline. The same file can have several.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Cut {
+    pub file: PathBuf,
+    /// Seconds of the file. The end is infinite for the end of the file.
+    pub from: f64,
+    pub to: f64,
+    /// Quarter turns on top of the ones that the whole file has.
+    pub turn: i32,
+    pub touch: Touch,
+}
+
+impl Cut {
+    fn whole(file: PathBuf) -> Cut {
+        Cut { file, from: 0.0, to: f64::INFINITY, turn: 0, touch: Touch::default() }
+    }
+
+    fn speed(&self) -> f64 {
+        self.touch.speed.max(1) as f64 / 100.0
+    }
+}
+
+/// Where a clip is in the new video.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Track {
+    pub start: f64,
+    pub len: f64,
+    /// The seconds of its file.
+    pub from: f64,
+    pub to: f64,
+    pub speed: f64,
+}
+
+/// What the mouse finds in the timeline, and then holds.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Grab {
+    Seek,
+    Clip(usize),
+    /// The start (false) or the end of a clip.
+    Edge(usize, bool),
+    /// A drawing with its start and its end.
+    Ink(usize, (f64, f64)),
+    InkEdge(usize, bool, (f64, f64)),
+}
+
+#[derive(Clone, Copy)]
+struct Haul {
+    grab: Grab,
+    /// Where the mouse went down, and where it is now.
+    down: f32,
+    at: f32,
+    moved: bool,
+    /// The start and the end of the clip before.
+    old: (f64, f64),
+    /// The scale and the left end stay while the mouse holds something.
+    view: (f64, f64),
+}
+
+pub struct Film {
+    /// Empty until the user changes a clip. Then every file has at least one.
+    pub cuts: Vec<Cut>,
+    /// The chosen clip.
+    pub clip: Option<usize>,
+    /// How long the next drawing stays, and how it appears.
+    pub long: f64,
+    pub fade: f64,
+    pub always: bool,
+    /// The timeline without its buttons, from the last paint.
+    pub area: Rect,
+    /// 1 shows the whole video. `left` is the second at the left end.
+    zoom: f64,
+    left: f64,
+    haul: Option<Haul>,
+}
+
+impl Default for Film {
+    fn default() -> Self {
+        Film { cuts: vec![], clip: None, long: 5.0, fade: 0.0, always: false, area: Rect::default(), zoom: 1.0, left: 0.0, haul: None }
+    }
+}
+
+/// The shortest clip and the shortest drawing in seconds.
+const LEAST: f64 = 0.2;
+const HEAD: f32 = 42.0;
+const RULER: f32 = 20.0;
+const LANE: f32 = 22.0;
+const CLIP: f32 = 58.0;
+/// The space at both ends of the timeline.
+const PAD: f32 = 16.0;
+const MOST_ZOOM: f64 = 60.0;
+
+struct Bar {
+    ink: usize,
+    span: (f64, f64),
+    r: Rect,
+}
+
+/// The places of everything in the timeline.
+struct Plan {
+    /// Pixels in a second, and the second at the left end.
+    k: f64,
+    left: f64,
+    end: f64,
+    bars: Vec<Bar>,
+    clips: Vec<(Track, Rect)>,
+}
+
+impl Plan {
+    fn x(&self, area: Rect, t: f64) -> f32 {
+        area.x + PAD + ((t - self.left) * self.k) as f32
+    }
+
+    fn time(&self, area: Rect, x: f32) -> f64 {
+        (x - area.x - PAD) as f64 / self.k + self.left
+    }
+}
+
+impl State {
+    /// True if Merge makes a video.
+    pub fn film(&self) -> bool {
+        self.merge() && self.merge_kind() == Some(Kind::Video)
+    }
+
+    /// The clips of the new video. They follow the order of the files.
+    pub fn cuts(&self) -> Vec<Cut> {
+        let place = |c: &Cut| self.files.iter().position(|f| *f == c.file);
+        let mut all: Vec<Cut> = self.editor.film.cuts.iter().filter(|c| place(c).is_some()).cloned().collect();
+        for file in &self.files {
+            if !all.iter().any(|c| c.file == *file) {
+                all.push(Cut::whole(file.clone()));
+            }
+        }
+        let mut order: Vec<usize> = vec![];
+        for at in all.iter().filter_map(place) {
+            if !order.contains(&at) {
+                order.push(at);
+            }
+        }
+        // Parts of a file can be between other files. A new order of the files puts them together again.
+        if !order.is_sorted() {
+            all.sort_by_key(|c| place(c));
+        }
+        all
+    }
+
+    /// The clips as Merge wants them.
+    pub fn film_items(&self) -> Vec<Item> {
+        let item = |c: Cut| {
+            let part = match (c.from, c.to) {
+                (0.0, f64::INFINITY) => String::new(),
+                (from, f64::INFINITY) => format!("{from:.3}-"),
+                (from, to) => format!("{from:.3}-{to:.3}"),
+            };
+            let turn = self.parts.get(&c.file).map_or(0, |p| p.1);
+            Item { path: c.file, part, turn: (turn + c.turn).rem_euclid(4), touch: c.touch, inks: vec![] }
+        };
+        self.cuts().into_iter().map(item).collect()
+    }
+
+    /// The first clip of a file.
+    pub fn first_clip(&self, file: usize) -> usize {
+        if !self.film() {
+            return file;
+        }
+        self.cuts().iter().position(|c| Some(&c.file) == self.files.get(file)).unwrap_or(0)
+    }
+
+    /// Where the clips are in the new video, and its length. Nothing until all files are known.
+    pub fn tracks(&self) -> Option<(Vec<Track>, f64)> {
+        let mut all = vec![];
+        for c in self.cuts() {
+            let seconds = self.facts.get(&c.file).map(|f| f.seconds).filter(|s| *s > 0.0)?;
+            let (to, speed) = (c.to.min(seconds), c.speed());
+            all.push(Track { start: 0.0, len: ((to - c.from) / speed).max(0.0), from: c.from, to, speed });
+        }
+        let cuts = self.cuts();
+        let next = |i: usize| cuts.get(i + 1).is_some_and(|c| c.file == cuts[i].file && media::goes_on(all[i].to, c.from));
+        let parts: Vec<(f64, bool)> = all.iter().enumerate().map(|(i, t)| (t.len, next(i))).collect();
+        let (starts, end) = media::clip_times(&parts, &self.settings);
+        all.iter_mut().zip(starts).for_each(|(t, start)| t.start = start);
+        Some((all, end))
+    }
+
+    /// The clip that plays at a second of the new video.
+    fn clip_at(tracks: &[Track], t: f64) -> usize {
+        tracks.iter().rposition(|c| c.start <= t + 1e-6).unwrap_or(0)
+    }
+
+    /// The file and its second at a second of the new video. A drawing holds on to these.
+    fn anchor(&self, t: f64) -> Option<(PathBuf, f64)> {
+        let (tracks, _) = self.tracks()?;
+        let i = Self::clip_at(&tracks, t);
+        let c = tracks.get(i)?;
+        Some((self.cuts()[i].file.clone(), (c.from + (t - c.start).max(0.0) * c.speed).min(c.to - 1e-3)))
+    }
+
+    /// When a drawing shows in the new video. It shows again in each copy of its part.
+    pub fn spans(&self, file: &PathBuf, ink: &Ink) -> Vec<(f64, f64)> {
+        let Some((tracks, end)) = self.tracks() else { return vec![] };
+        if ink.always {
+            return vec![(0.0, end)];
+        }
+        let mine = |(c, t): (Cut, &Track)| {
+            let here = c.file == *file && ink.from >= t.from - 1e-3 && ink.from < t.to;
+            let a = t.start + (ink.from - t.from).max(0.0) / t.speed;
+            here.then(|| (a, (a + ink.long).min(end)))
+        };
+        self.cuts().into_iter().zip(&tracks).filter_map(mine).collect()
+    }
+
+    /// How much of a drawing shows now, from 0 to 1.
+    pub fn ink_share(&self, file: &PathBuf, ink: &Ink) -> f32 {
+        let at = self.place();
+        self.spans(file, ink).into_iter().map(|s| ink::share(ink.fade, s, at)).fold(0.0, f32::max)
+    }
+
+    pub fn ink_shows(&self, file: &PathBuf, ink: &Ink) -> bool {
+        let at = self.place();
+        self.spans(file, ink).iter().any(|s| at >= s.0 - 1e-6 && at < s.1)
+    }
+
+    /// Gives a new drawing its time.
+    pub fn time_ink(&self, ink: &mut Ink) -> Option<PathBuf> {
+        let film = &self.editor.film;
+        let (file, from) = self.anchor(self.place())?;
+        (ink.from, ink.long, ink.fade, ink.always) = (from, film.long, film.fade, film.always);
+        Some(file)
+    }
+
+    /// The drawings with their times in the new video, for the merge.
+    pub fn film_inks(&self) -> Vec<Ink> {
+        let one = |(file, ink): &(PathBuf, Ink)| {
+            let put = |(a, b): (f64, f64)| Ink { from: a, long: b - a, always: false, ..ink.clone() };
+            self.spans(file, ink).into_iter().map(put).collect::<Vec<_>>()
+        };
+        self.editor.inks.iter().flat_map(one).collect()
+    }
+
+    /// True if the user changed a clip or drew something, so that even one file gives a new one.
+    pub fn edited(&self) -> bool {
+        let clip = |c: &Cut| *c != Cut::whole(c.file.clone());
+        let film = &self.editor.film;
+        !self.editor.inks.is_empty() || self.film() && self.cuts().iter().any(clip) || self.film() && film.cuts.len() > self.files.len()
+    }
+
+    /// Goes to a second of the new video.
+    pub fn seek(&mut self, t: f64) {
+        let end = self.tracks().map_or(0.0, |t| t.1);
+        self.chosen_place = Some((t.clamp(0.0, (end - 0.1).max(0.0)) * 100.0).round() / 100.0);
+    }
+
+    /// One frame to the left or to the right.
+    pub fn step_frame(&mut self, by: f64) {
+        let fps = self.merged_frame().map_or(30.0, |f| f.1);
+        // Two decimals are enough to reach each frame of up to 60 in a second.
+        self.seek(self.place() + by / fps);
+    }
+
+    /// Before a change of the clips: from here on, the list of them counts, and the change can be undone.
+    fn cut_now(&mut self) -> bool {
+        if self.running.is_some() || !self.film() {
+            return false;
+        }
+        self.finish_text();
+        self.editor.film.cuts = self.cuts();
+        self.editor.save();
+        true
+    }
+
+    /// After a change of the clips.
+    fn cut_done(&mut self) {
+        self.match_files();
+        self.ink_changed();
+    }
+
+    /// Gives the files the order of the clips. One without a clip leaves the list, and an undo brings it back.
+    pub fn match_files(&mut self) {
+        let mut order: Vec<PathBuf> = vec![];
+        for c in &self.editor.film.cuts {
+            if !order.contains(&c.file) {
+                order.push(c.file.clone());
+            }
+        }
+        if order.is_empty() || order == self.files {
+            return;
+        }
+        let (editor, parts, place) = (std::mem::take(&mut self.editor), self.parts.clone(), self.chosen_place);
+        let (selected, name) = (self.files.get(self.selected).cloned(), self.name.clone());
+        let scroll = self.files_scroll;
+        self.set_files(order);
+        self.selected = selected.and_then(|f| self.files.iter().position(|g| *g == f)).unwrap_or(0);
+        (self.editor, self.parts, self.chosen_place, self.name, self.files_scroll) = (editor, parts, place, name, scroll);
+    }
+
+    /// The chosen clip, or else the one that shows now.
+    pub fn clip_now(&self) -> Option<usize> {
+        let (tracks, _) = self.tracks()?;
+        self.editor.film.clip.filter(|i| *i < tracks.len()).or_else(|| Some(Self::clip_at(&tracks, self.place())))
+    }
+
+    /// Where a cut at the current place would go: the clip and the second of its file.
+    fn split_place(&self) -> Option<(usize, f64)> {
+        let (tracks, _) = self.tracks()?;
+        let t = self.place();
+        let inside = |i: &usize| {
+            let c = &tracks[*i];
+            t - c.start >= LEAST / 2.0 && c.start + c.len - t >= LEAST / 2.0
+        };
+        let i = self.editor.film.clip.filter(|i| *i < tracks.len() && inside(i)).or(Some(Self::clip_at(&tracks, t)).filter(inside))?;
+        Some((i, tracks[i].from + (t - tracks[i].start) * tracks[i].speed))
+    }
+
+    pub fn can_split(&self) -> bool {
+        self.running.is_none() && self.split_place().is_some()
+    }
+
+    fn split(&mut self) {
+        let Some((i, second)) = self.split_place() else { return };
+        if !self.cut_now() {
+            return;
+        }
+        let second = (second * 1000.0).round() / 1000.0;
+        let cuts = &mut self.editor.film.cuts;
+        let mut right = cuts[i].clone();
+        (cuts[i].to, right.from) = (second, second);
+        cuts.insert(i + 1, right);
+        self.editor.film.clip = Some(i + 1);
+        self.cut_done();
+    }
+
+    fn copy_clip(&mut self) {
+        let Some(i) = self.clip_now().filter(|_| self.cut_now()) else { return };
+        let one = self.editor.film.cuts[i].clone();
+        self.editor.film.cuts.insert(i + 1, one);
+        self.editor.film.clip = Some(i + 1);
+        self.cut_done();
+        // The picture shows the same place of the copy, which the options change from here on.
+        if let Some((tracks, _)) = self.tracks() {
+            self.seek(self.place() + tracks[i + 1].start - tracks[i].start);
+        }
+    }
+
+    pub fn can_drop_clip(&self) -> bool {
+        self.running.is_none() && self.cuts().len() > 1
+    }
+
+    pub fn drop_clip(&mut self) {
+        if !self.can_drop_clip() {
+            return;
+        }
+        let Some(i) = self.clip_now().filter(|_| self.cut_now()) else { return };
+        let place = self.place();
+        self.editor.film.cuts.remove(i);
+        self.editor.film.clip = None;
+        self.cut_done();
+        self.seek(place);
+    }
+
+    /// Moves a clip in front of the one at `slot`.
+    pub fn move_clip(&mut self, i: usize, slot: usize) {
+        if slot == i || slot == i + 1 || !self.cut_now() {
+            return;
+        }
+        let to = if slot > i { slot - 1 } else { slot };
+        let one = self.editor.film.cuts.remove(i);
+        self.editor.film.cuts.insert(to, one);
+        self.editor.film.clip = Some(to);
+        self.cut_done();
+        if let Some((tracks, _)) = self.tracks() {
+            self.seek(tracks[to].start + 0.01);
+        }
+    }
+
+    /// Changes the chosen clip as one step.
+    pub fn change_clip(&mut self, change: impl FnOnce(&mut Cut)) {
+        let Some(i) = self.clip_now().filter(|_| self.cut_now()) else { return };
+        change(&mut self.editor.film.cuts[i]);
+        self.cut_done();
+    }
+
+    /// Runs a button of the video editor. Returns false if it is not one.
+    pub fn act_film(&mut self, what: Do) -> bool {
+        match what {
+            Do::Split => self.split(),
+            Do::CopyClip => self.copy_clip(),
+            Do::DropClip => self.drop_clip(),
+            Do::TurnClip => self.change_clip(|c| c.turn = (c.turn + 1) % 4),
+            Do::Mirror => self.change_clip(|c| c.touch.mirror = !c.touch.mirror),
+            Do::PlainClip => self.change_clip(|c| (c.turn, c.touch) = (0, Touch::default())),
+            Do::AllClips => {
+                if let Some(i) = self.clip_now().filter(|_| self.cut_now()) {
+                    let one = self.editor.film.cuts[i].clone();
+                    self.editor.film.cuts.iter_mut().for_each(|c| (c.turn, c.touch) = (one.turn, one.touch));
+                    self.cut_done();
+                }
+            }
+            Do::Always(on) => {
+                self.editor.film.always = on;
+                self.change_time(|ink| ink.always = on);
+            }
+            Do::Longer(on) => self.zoom_film(if on { 1.5 } else { 1.0 / 1.5 }, None),
+            _ => return false,
+        }
+        true
+    }
+
+    /// Changes the time of the chosen drawing as one step.
+    pub fn change_time(&mut self, change: impl FnOnce(&mut Ink)) {
+        let Some(i) = self.editor.target().filter(|_| self.running.is_none()) else { return };
+        let single = self.editor.typing.is_none() && !self.editor.sliding;
+        if single {
+            self.editor.save();
+        }
+        change(&mut self.editor.inks[i].1);
+        if single {
+            self.ink_changed();
+        }
+    }
+
+    /// True if this number belongs to a clip.
+    pub fn clip_dial(&self, dial: Dial) -> bool {
+        matches!(dial, Dial::Speed | Dial::Loud | Dial::Light | Dial::Contrast | Dial::Vivid | Dial::From | Dial::To)
+    }
+
+    pub fn save_clip(&mut self) {
+        self.cut_now();
+    }
+
+    /// The number of a clip or the time of a drawing, or nothing for the other numbers.
+    pub fn film_dial(&self, dial: Dial) -> Option<f32> {
+        if self.clip_dial(dial) {
+            let i = self.clip_now()?;
+            let (cut, track) = (self.cuts().get(i)?.clone(), *self.tracks()?.0.get(i)?);
+            return Some(match dial {
+                Dial::Speed => cut.touch.speed as f32,
+                Dial::Loud => cut.touch.volume as f32,
+                Dial::Light => cut.touch.light as f32,
+                Dial::Contrast => cut.touch.contrast as f32,
+                Dial::Vivid => cut.touch.vivid as f32,
+                Dial::From => track.from as f32,
+                _ => track.to as f32,
+            });
+        }
+        let (film, ink) = (&self.editor.film, self.editor.target().map(|i| &self.editor.inks[i].1));
+        match dial {
+            Dial::Long => Some(ink.map_or(film.long, |i| i.long) as f32),
+            Dial::Fade => Some(ink.map_or(film.fade, |i| i.fade) as f32),
+            _ => None,
+        }
+    }
+
+    /// Sets such a number. Returns false for the other ones.
+    pub fn set_film_dial(&mut self, dial: Dial, value: f32) -> bool {
+        if !self.clip_dial(dial) {
+            let v = (value as f64 * 100.0).round() / 100.0;
+            match dial {
+                Dial::Long => {
+                    let v = v.clamp(LEAST, 36_000.0);
+                    self.editor.film.long = v;
+                    self.change_time(|i| i.long = v);
+                }
+                Dial::Fade => {
+                    let v = v.clamp(0.0, 10.0);
+                    self.editor.film.fade = v;
+                    self.change_time(|i| i.fade = v);
+                }
+                _ => return false,
+            }
+            return true;
+        }
+        let Some((i, track)) = self.clip_now().and_then(|i| Some((i, *self.tracks()?.0.get(i)?))) else { return true };
+        let seconds = self.cuts().get(i).and_then(|c| self.facts.get(&c.file)).map_or(0.0, |f| f.seconds);
+        let whole = |low: i32, high: i32| (value.round() as i32).clamp(low, high);
+        let second = (value as f64 * 1000.0).round() / 1000.0;
+        let least = LEAST * track.speed.max(1.0);
+        let change = move |c: &mut Cut| match dial {
+            Dial::Speed => c.touch.speed = whole(25, 400),
+            Dial::Loud => c.touch.volume = whole(0, 200),
+            Dial::Light => c.touch.light = whole(-100, 100),
+            Dial::Contrast => c.touch.contrast = whole(-100, 100),
+            Dial::Vivid => c.touch.vivid = whole(-100, 100),
+            Dial::From => c.from = second.clamp(0.0, (track.to - least).max(0.0)),
+            _ => c.to = if second >= seconds - 0.05 { f64::INFINITY } else { second.max(track.from + least) },
+        };
+        if self.editor.sliding {
+            if let Some(cut) = self.editor.film.cuts.get_mut(i) {
+                change(cut);
+            }
+        } else {
+            self.change_clip(change);
+            if dial == Dial::From {
+                self.keep_inks(i, track.from, second);
+            }
+        }
+        true
+    }
+
+    /// Where such a number is on its slider, from 0 to 1.
+    pub fn film_dial_part(&self, dial: Dial) -> Option<f32> {
+        let value = self.film_dial(dial)?;
+        Some(match dial {
+            // Half and double the speed are at the same distance from the middle.
+            Dial::Speed => (value / 25.0).log2() / 4.0,
+            Dial::Loud => value / 200.0,
+            Dial::Long => ((value - 0.5) / 29.5).max(0.0).sqrt(),
+            Dial::Fade => value / 3.0,
+            _ => (value + 100.0) / 200.0,
+        }
+        .clamp(0.0, 1.0))
+    }
+
+    /// The number at a place on the slider.
+    pub fn film_value(&self, dial: Dial, part: f32) -> Option<f32> {
+        let near = |v: f32, step: f32| (v / step).round() * step;
+        Some(match dial {
+            Dial::Speed => match 25.0 * 2f32.powf(part * 4.0) {
+                v if (v / 100.0).log2().abs() < 0.1 => 100.0,
+                v => near(v, if v < 100.0 { 5.0 } else { 10.0 }),
+            },
+            Dial::Loud => near(part * 200.0, 5.0),
+            Dial::Light | Dial::Contrast | Dial::Vivid => near(part * 200.0 - 100.0, 5.0),
+            Dial::Long => near(0.5 + part * part * 29.5, if part < 0.5 { 0.1 } else { 0.5 }),
+            Dial::Fade => near(part * 3.0, 0.1),
+            _ => return None,
+        })
+    }
+
+    fn bars(&self, end: f64) -> Vec<(usize, (f64, f64), usize)> {
+        let all = self.editor.inks.iter().enumerate();
+        let mut all: Vec<_> = all.flat_map(|(i, (f, ink))| self.spans(f, ink).into_iter().map(move |s| (i, (s.0, s.1.min(end))))).collect();
+        all.sort_by(|a, b| a.1.0.total_cmp(&b.1.0).then(a.0.cmp(&b.0)));
+        // Each one takes the first line that is free at its time.
+        let mut free: Vec<f64> = vec![];
+        let line = |(i, s): (usize, (f64, f64))| {
+            let at = free.iter().position(|f| *f <= s.0 + 1e-6).unwrap_or(free.len());
+            if at == free.len() {
+                free.push(0.0);
+            }
+            free[at] = s.1;
+            (i, s, at)
+        };
+        all.into_iter().map(line).collect()
+    }
+
+    fn lanes(&self) -> usize {
+        self.tracks().map_or(0, |t| self.bars(t.1).iter().map(|b| b.2 + 1).max().unwrap_or(0))
+    }
+
+    /// The height of the timeline with its buttons.
+    pub fn film_height(&self) -> f32 {
+        HEAD + RULER + self.lanes().clamp(1, 3) as f32 * LANE + 6.0 + CLIP + 12.0
+    }
+
+    fn film_plan(&self) -> Option<Plan> {
+        let f = &self.editor.film;
+        let (tracks, end) = self.tracks()?;
+        let fit = (f.area.w - PAD * 2.0).max(1.0) as f64 / end.max(0.1);
+        let (k, left) = f.haul.map_or((fit * f.zoom, f.left), |h| h.view);
+        let mut plan = Plan { k, left, end, bars: vec![], clips: vec![] };
+        // While the mouse pulls a start, the clip stays where its end is.
+        let shift = match f.haul {
+            Some(Haul { grab: Grab::Edge(i, false), old, .. }) => Some((i, (self.cuts()[i].from - old.0) / self.cuts()[i].speed())),
+            _ => None,
+        };
+        let count = self.lanes();
+        let lane = if count <= 3 { LANE } else { LANE * 3.0 / count as f32 };
+        let top = f.area.y + RULER;
+        for (ink, span, line) in self.bars(end) {
+            let (a, b) = (plan.x(f.area, span.0), plan.x(f.area, span.1));
+            plan.bars.push(Bar { ink, span, r: rect(a, top + line as f32 * lane, (b - a).max(4.0), (lane - 2.0).max(2.0)) });
+        }
+        let y = top + count.clamp(1, 3) as f32 * LANE + 4.0;
+        for (i, t) in tracks.iter().enumerate() {
+            let more = shift.filter(|s| i >= s.0).map_or(0.0, |s| s.1);
+            // With a crossfade, two clips share some time. The next one starts on top.
+            let stop = tracks.get(i + 1).map_or(end, |n| n.start.min(t.start + t.len));
+            let (a, b) = (plan.x(f.area, t.start + more), plan.x(f.area, stop + more));
+            plan.clips.push((*t, rect(a, y, (b - a - 2.0).max(2.0), CLIP)));
+        }
+        Some(plan)
+    }
+
+    /// What is under the mouse.
+    pub fn film_grab(&self, x: f32, y: f32) -> Grab {
+        let Some(plan) = self.film_plan() else { return Grab::Seek };
+        let near = |r: Rect| (r.w / 4.0).clamp(2.0, 7.0);
+        for b in plan.bars.iter().rev().filter(|b| b.r.inset(-3.0, 0.0).contains(x, y)) {
+            let e = near(b.r);
+            return match () {
+                _ if x > b.r.x + b.r.w - e => Grab::InkEdge(b.ink, true, b.span),
+                _ if x < b.r.x + e => Grab::InkEdge(b.ink, false, b.span),
+                _ => Grab::Ink(b.ink, b.span),
+            };
+        }
+        for (i, (_, r)) in plan.clips.iter().enumerate().filter(|c| c.1.1.inset(-1.0, 0.0).contains(x, y)) {
+            let e = near(*r);
+            return match () {
+                _ if x > r.x + r.w - e => Grab::Edge(i, true),
+                _ if x < r.x + e => Grab::Edge(i, false),
+                _ => Grab::Clip(i),
+            };
+        }
+        Grab::Seek
+    }
+
+    /// True if the mouse can pull an end here, so the cursor shows it.
+    pub fn film_pulls(&self) -> bool {
+        let e = &self.editor;
+        let grab = e.film.haul.map_or_else(|| self.film_grab(e.mouse.0, e.mouse.1), |h| h.grab);
+        matches!(grab, Grab::Edge(..) | Grab::InkEdge(..))
+    }
+
+    /// The mouse goes down on the timeline. Returns true if it moves the current place.
+    pub fn press_film(&mut self, x: f32, y: f32) -> bool {
+        self.finish_text();
+        let Some(plan) = self.film_plan() else { return false };
+        let grab = if self.running.is_some() { Grab::Seek } else { self.film_grab(x, y) };
+        let t = plan.time(self.editor.film.area, x);
+        let place = self.place();
+        let mut old = (0.0, 0.0);
+        match grab {
+            Grab::Seek => self.seek(t),
+            Grab::Clip(i) | Grab::Edge(i, _) => {
+                self.pick_tool(InkTool::Select);
+                self.editor.film.clip = Some(i);
+                let track = plan.clips[i].0;
+                // The picture shows the clip that the options change.
+                if place < track.start || place >= track.start + track.len {
+                    self.seek(t.clamp(track.start + 0.01, track.start + track.len - 0.05));
+                }
+                if matches!(grab, Grab::Edge(..)) && self.cut_now() {
+                    old = (track.from, track.to);
+                }
+            }
+            Grab::Ink(i, span) | Grab::InkEdge(i, _, span) => {
+                self.pick_tool(InkTool::Select);
+                self.editor.film.clip = None;
+                self.editor.picked = Some(i);
+                self.editor.show_style(i);
+                if place < span.0 || place >= span.1 {
+                    self.seek(t.clamp(span.0 + 0.01, (span.1 - 0.01).max(span.0)));
+                }
+                self.editor.save();
+            }
+        }
+        self.editor.film.haul = Some(Haul { grab, down: x, at: x, moved: false, old, view: (plan.k, plan.left) });
+        grab == Grab::Seek
+    }
+
+    /// A time close to an end of a clip or to the current place becomes the same.
+    fn snap_time(&self, plan: &Plan, t: f64) -> f64 {
+        let ends = plan.clips.iter().map(|c| c.0.start).chain([plan.end, self.place()]);
+        let near = ends.min_by(|a, b| (a - t).abs().total_cmp(&(b - t).abs()));
+        near.filter(|n| (n - t).abs() * plan.k < 6.0).unwrap_or(t)
+    }
+
+    pub fn drag_film(&mut self, x: f32) {
+        let Some(mut haul) = self.editor.film.haul else { return };
+        haul.at = x;
+        haul.moved |= (x - haul.down).abs() > 3.0;
+        self.editor.film.haul = Some(haul);
+        let Some(plan) = self.film_plan() else { return };
+        let area = self.editor.film.area;
+        let by = (x - haul.down) as f64 / plan.k;
+        match haul.grab {
+            Grab::Seek => self.seek(plan.time(area, x)),
+            _ if !haul.moved => {}
+            Grab::Clip(_) => {}
+            Grab::Edge(i, end) => {
+                let Some(cut) = self.editor.film.cuts.get(i).cloned() else { return };
+                let seconds = self.facts.get(&cut.file).map_or(0.0, |f| f.seconds);
+                let (speed, room) = (cut.speed(), 6.0 / plan.k * cut.speed());
+                let new = haul.old.0 * !end as i32 as f64 + haul.old.1 * end as i32 as f64 + by * speed;
+                let least = LEAST * speed.max(1.0);
+                let cut = &mut self.editor.film.cuts[i];
+                let new = (new * 100.0).round() / 100.0;
+                if end {
+                    let new = new.max(haul.old.0 + least);
+                    // The whole rest of the file, also if its length is not exact.
+                    cut.to = if new > seconds - room { f64::INFINITY } else { new };
+                } else {
+                    let new = new.min(haul.old.1 - least);
+                    cut.from = if new < room { 0.0 } else { new };
+                }
+                // The picture shows the first or the last frame of the clip.
+                if let Some((tracks, _)) = self.tracks() {
+                    let t = tracks[i];
+                    self.seek(if end { t.start + t.len - 0.06 } else { t.start + 0.01 });
+                }
+            }
+            Grab::Ink(i, span) => {
+                if self.editor.inks[i].1.always {
+                    return;
+                }
+                let long = span.1 - span.0;
+                let (a, b) = (self.snap_time(&plan, span.0 + by), self.snap_time(&plan, span.1 + by));
+                // The end that found a neighbor decides.
+                let a = if a != span.0 + by { a } else { b - long };
+                self.set_span(i, a.clamp(0.0, (plan.end - LEAST).max(0.0)), None);
+            }
+            Grab::InkEdge(i, end, span) => {
+                self.editor.inks[i].1.always = false;
+                let t = self.snap_time(&plan, if end { span.1 } else { span.0 } + by).clamp(0.0, plan.end);
+                let (a, b) = if end { (span.0, t.max(span.0 + LEAST)) } else { (t.min(span.1 - LEAST).max(0.0), span.1) };
+                self.set_span(i, a, Some(b - a));
+                self.editor.film.always = false;
+                self.editor.film.long = b - a;
+            }
+        }
+    }
+
+    /// Puts a drawing at a second of the new video.
+    fn set_span(&mut self, i: usize, start: f64, long: Option<f64>) {
+        let Some((file, from)) = self.anchor(start) else { return };
+        let (own, ink) = &mut self.editor.inks[i];
+        (*own, ink.from) = (file, from);
+        if let Some(long) = long {
+            ink.long = long;
+        }
+    }
+
+    /// The place in the list where a moved clip lands.
+    fn film_slot(&self) -> Option<(usize, usize)> {
+        let haul = self.editor.film.haul.filter(|h| h.moved)?;
+        let Grab::Clip(i) = haul.grab else { return None };
+        let plan = self.film_plan()?;
+        let slot = plan.clips.iter().take_while(|c| c.1.x + c.1.w / 2.0 < haul.at).count();
+        Some((i, slot))
+    }
+
+    /// Returns true if the mouse moved the current place.
+    pub fn release_film(&mut self) -> bool {
+        let slot = self.film_slot();
+        let Some(haul) = self.editor.film.haul.take() else { return false };
+        match haul.grab {
+            Grab::Seek => return true,
+            Grab::Clip(_) => {
+                if let Some((i, slot)) = slot {
+                    self.move_clip(i, slot);
+                }
+            }
+            Grab::Edge(i, end) => {
+                if let Some(cut) = self.editor.film.cuts.get(i).cloned()
+                    && !end
+                {
+                    self.keep_inks(i, haul.old.0, cut.from);
+                }
+                self.cut_done();
+            }
+            Grab::Ink(..) | Grab::InkEdge(..) => self.ink_changed(),
+        }
+        false
+    }
+
+    /// Drawings at the start of a clip stay when the clip starts later.
+    fn keep_inks(&mut self, i: usize, old: f64, new: f64) {
+        let film = &self.editor.film;
+        let file = film.cuts[i].file.clone();
+        let other: Vec<(f64, f64)> = film.cuts.iter().enumerate().filter(|c| c.0 != i && c.1.file == file).map(|c| (c.1.from, c.1.to)).collect();
+        for (f, ink) in &mut self.editor.inks {
+            if *f == file && ink.from >= old && ink.from < new && !other.iter().any(|o| ink.from >= o.0 && ink.from < o.1) {
+                ink.from = new;
+            }
+        }
+    }
+
+    /// Changes how much of the video the timeline shows. The time under `at` stays there, or else the current place.
+    pub fn zoom_film(&mut self, by: f64, at: Option<f32>) {
+        let Some(plan) = self.film_plan() else { return };
+        let area = self.editor.film.area;
+        let t = at.map_or_else(|| self.place(), |x| plan.time(area, x));
+        let x = plan.x(area, t);
+        let film = &mut self.editor.film;
+        film.zoom = (film.zoom * by).clamp(1.0, MOST_ZOOM);
+        let k = (area.w - PAD * 2.0).max(1.0) as f64 / plan.end.max(0.1) * film.zoom;
+        film.left = t - (x - area.x - PAD) as f64 / k;
+        self.scroll_film(0.0);
+    }
+
+    pub fn scroll_film(&mut self, by: f32) {
+        let Some(plan) = self.film_plan() else { return };
+        let film = &mut self.editor.film;
+        let shown = (film.area.w - PAD * 2.0).max(1.0) as f64 / plan.k;
+        film.left = (film.left + by as f64 / plan.k).clamp(0.0, (plan.end - shown).max(0.0));
+    }
+}
+
+/// The distance between two times of the ruler, so that their texts have room.
+fn step_of(k: f64) -> f64 {
+    [0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0, 600.0, 1800.0].into_iter().find(|s| s * k >= 62.0).unwrap_or(3600.0)
+}
+
+/// How many small pictures a file gets.
+fn stills(seconds: f64) -> u32 {
+    (seconds / 1.5).ceil().clamp(1.0, 40.0) as u32
+}
+
+/// The height of the small pictures in pixels.
+pub const STILL: u32 = 96;
+
+/// Draws the timeline with its buttons.
+pub fn timeline(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
+    hits.add(area, Hit::Modal);
+    c.fill(area, 0.0, editor::panel_color(c));
+    c.fill(rect(area.x, area.y, area.w, 1.0), 0.0, c.t.ink(0.13));
+    head(c, s, hits, rect(area.x, area.y, area.w, HEAD));
+    let body = rect(area.x, area.y + HEAD, area.w, area.h - HEAD);
+    s.editor.film.area = body;
+    if s.editor.film.haul.is_none() {
+        s.scroll_film(0.0);
+    }
+    let Some(plan) = s.film_plan() else {
+        return c.text("Reading the videos...", body, Regular, 12.5, Center, c.t.ink(FAINT));
+    };
+    if s.playing.is_some() && s.editor.film.zoom > 1.0 {
+        // The timeline follows the video.
+        let x = plan.x(body, s.place());
+        if x > body.x + body.w - 30.0 || x < body.x {
+            s.scroll_film(x - body.x - 60.0);
+        }
+    }
+    let over = hits.add(body, Hit::Slide(Knob::Track));
+    let (mx, my) = s.editor.mouse;
+    let haul = s.editor.film.haul;
+    let under = match haul {
+        Some(h) => Some(h.grab),
+        None if over => Some(s.film_grab(mx, my)),
+        None => None,
+    };
+    c.clip(body);
+    // The ruler.
+    let step = step_of(plan.k);
+    let mut n = (plan.left / step).floor().max(0.0);
+    while n * step <= plan.end + 1e-6 {
+        let x = plan.x(body, n * step);
+        if x > body.x + body.w {
+            break;
+        }
+        c.fill(rect(x, body.y + 12.0, 1.0, 6.0), 0.0, c.t.ink(0.22));
+        let text = if step < 1.0 { panel::precise(n * step + 1e-6) } else { clock(n * step) };
+        // The last text must not be cut in half.
+        if x + 34.0 < body.x + body.w {
+            c.text(&text, rect(x + 4.0, body.y + 2.0, 60.0, 16.0), Regular, 10.5, Left, c.t.ink(FAINT));
+        }
+        n += 1.0;
+    }
+    // The drawings.
+    let accent = c.t.accent.alpha(1.0);
+    if plan.bars.is_empty() {
+        let line = rect(body.x + PAD, body.y + RULER, body.w - PAD * 2.0, LANE - 2.0);
+        c.fill(line, 4.0, c.t.ink(0.03));
+        c.text("Texts and drawings get their time here", line.inset(8.0, 0.0), Regular, 11.0, Left, c.t.ink(FAINT));
+    }
+    for b in &plan.bars {
+        let (_, one) = &s.editor.inks[b.ink];
+        let on = s.editor.target() == Some(b.ink);
+        let hover = matches!(under, Some(Grab::Ink(i, _) | Grab::InkEdge(i, ..)) if i == b.ink);
+        let paint = Color::rgb(one.color);
+        let radius = (b.r.h / 3.0).min(5.0);
+        c.fill(b.r, radius, c.t.base.mix(paint, if hover || on { 0.62 } else { 0.48 }).alpha(1.0));
+        c.stroke(b.r, radius, if on { accent } else { c.t.ink(0.2) });
+        if b.r.h > 14.0 {
+            let name = if one.text.trim().is_empty() || one.kind == ink::Kind::Step { editor::kind_name(one.kind).into() } else { one.text.replace('\n', " ") };
+            // The name stays in view while the bar is longer than the timeline.
+            let x = b.r.x.max(body.x) + 8.0;
+            let back = c.t.base.mix(paint, 0.55).alpha(1.0);
+            c.text(&name, rect(x, b.r.y, (b.r.x + b.r.w - x - 6.0).max(0.0), b.r.h), Regular, 11.0, Left, back.contrast());
+        }
+        if hover || on {
+            grips(c, b.r, if on { accent } else { c.t.ink(0.5) });
+        }
+    }
+    // The clips.
+    let cuts = s.cuts();
+    let slot = s.film_slot();
+    for (i, (track, r)) in plan.clips.iter().enumerate() {
+        if r.x > body.x + body.w || r.x + r.w < body.x {
+            continue;
+        }
+        let on = s.editor.film.clip == Some(i);
+        let hover = matches!(under, Some(Grab::Clip(j) | Grab::Edge(j, _)) if j == i);
+        clip(c, s, &cuts[i], track, *r, body);
+        if slot.is_some_and(|s| s.0 == i) {
+            c.fill(*r, 6.0, c.t.base.alpha(0.6));
+        }
+        if on {
+            c.stroke(r.inset(0.5, 0.5), 6.0, accent);
+            c.stroke(r.inset(1.5, 1.5), 5.0, accent);
+        } else if hover {
+            c.stroke(*r, 6.0, c.t.ink(0.6));
+        }
+        if on || hover {
+            grips(c, *r, if on { accent } else { WHITE });
+        }
+    }
+    if let Some((i, slot)) = slot {
+        let x = match plan.clips.get(slot) {
+            Some(next) => next.1.x - 1.5,
+            None => plan.clips.last().map_or(0.0, |l| l.1.x + l.1.w + 0.5),
+        };
+        let r = plan.clips[i].1;
+        c.fill(rect(x - 1.5, r.y - 3.0, 3.0, r.h + 6.0), 1.5, accent);
+        let wide = r.w.min(120.0);
+        let ghost = rect(mx - wide / 2.0, r.y + 6.0, wide, r.h - 12.0);
+        c.fill(ghost, 6.0, c.t.accent.alpha(0.5));
+        c.text(&file_name(&cuts[i]), ghost.inset(8.0, 0.0), Medium, 11.0, Center, WHITE);
+    }
+    // The current place.
+    let x = plan.x(body, s.place());
+    let ink = c.t.ink(TEXT);
+    c.fill(rect(x - 0.75, body.y + 6.0, 1.5, body.h - 12.0), 0.0, ink);
+    c.circle(x, body.y + 7.0, 5.0, ink);
+    c.unclip();
+}
+
+fn file_name(cut: &Cut) -> String {
+    cut.file.file_name().unwrap_or_default().to_string_lossy().into_owned()
+}
+
+/// The two ends that the mouse can pull.
+fn grips(c: &Canvas, r: Rect, ink: Color) {
+    if r.w < 14.0 || r.h < 8.0 {
+        return;
+    }
+    let h = (r.h * 0.45).min(20.0);
+    for x in [r.x + 3.0, r.x + r.w - 5.5] {
+        c.fill(rect(x, r.y + (r.h - h) / 2.0, 2.5, h), 1.2, ink);
+    }
+}
+
+/// Small pictures along a clip, how loud it is, its name and what the user changed.
+fn clip(c: &mut Canvas, s: &mut State, cut: &Cut, track: &Track, r: Rect, view: Rect) {
+    const SOUND: f32 = 16.0;
+    let facts = s.facts.get(&cut.file).map_or((0.0, 0.0), |f| (f.seconds, f.ratio));
+    let (seconds, ratio) = (facts.0.max(0.1), if facts.1 > 0.0 { facts.1 } else { 1.7 });
+    c.fill(r, 6.0, c.t.base.mix(c.t.ink, 0.16).alpha(1.0));
+    let film = rect(r.x, r.y, r.w, r.h - SOUND);
+    let count = stills(seconds);
+    let wide = (film.h * ratio).max(8.0);
+    let second = |x: f32| track.from + ((x - r.x) / r.w.max(1.0)) as f64 * (track.to - track.from);
+    let mut x = r.x + ((view.x - r.x).max(0.0) / wide).floor() * wide;
+    while x < (r.x + r.w).min(view.x + view.w) {
+        let n = ((second(x + wide / 2.0).clamp(0.0, seconds) / seconds * count as f64) as u32).min(count - 1);
+        let key = (cut.file.clone(), n);
+        match s.stills.get(&key) {
+            Some(Some(b)) => {
+                let place = rect(x, film.y, wide, film.h);
+                let left = x.max(view.x);
+                let part = rect(left, film.y, (x + wide).min(r.x + r.w).min(view.x + view.w) - left, film.h);
+                c.picture_part(b, place, film, part, 5.0);
+            }
+            Some(None) => {}
+            None => s.wants.push(Want::Still(cut.file.clone(), n, ((n as f64 + 0.5) / count as f64 * seconds * 1000.0) as u32)),
+        }
+        x += wide;
+    }
+    // The loudness.
+    match s.waves.get(&cut.file) {
+        Some(all) if !all.is_empty() => {
+            let volume = cut.touch.volume as f32 / 100.0;
+            let low = r.y + r.h - 2.0;
+            let mut x = r.x.max(view.x);
+            while x < (r.x + r.w - 2.0).min(view.x + view.w) {
+                let at = |x: f32| ((second(x) / seconds * all.len() as f64) as usize).min(all.len() - 1);
+                let loud = all[at(x)..=at(x + 2.0)].iter().fold(0.0f32, |a, b| a.max(*b));
+                let h = (loud * volume).min(1.0) * (SOUND - 4.0);
+                c.fill(rect(x, low - h.max(1.0), 1.5, h.max(1.0)), 0.0, c.t.ink(0.5));
+                x += 2.0;
+            }
+        }
+        Some(_) => {}
+        None => s.wants.push(Want::Wave(cut.file.clone())),
+    }
+    let t = cut.touch;
+    let mut words = vec![];
+    if t.speed != 100 {
+        words.push(format!("{}x", t.speed as f64 / 100.0));
+    }
+    if t.volume != 100 {
+        words.push(if t.volume == 0 { "Muted".into() } else { format!("{}% sound", t.volume) });
+    }
+    let text = std::iter::once(file_name(cut)).chain(words).collect::<Vec<_>>().join("  ");
+    let left = r.x.max(view.x) + 5.0;
+    let w = (c.measure(&text, Medium, 10.5) + 12.0).min(r.x + r.w - left - 5.0);
+    if w > 26.0 {
+        let pill = rect(left, r.y + 5.0, w, 17.0);
+        c.fill(pill, 4.0, BLACK.alpha(0.6));
+        c.text(&text, pill.inset(6.0, 0.0), Medium, 10.5, Left, WHITE.alpha(0.95));
+    }
+}
+
+/// The buttons above the timeline.
+fn head(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect) {
+    let y = r.y + 7.0;
+    let mut x = r.x + 12.0;
+    panel::play_button(c, s, hits, rect(x, y, 40.0, 28.0));
+    x += 50.0;
+    let end = s.tracks().map_or(0.0, |t| t.1);
+    let now = panel::precise(s.place());
+    let wide = panel::number_width(c, s, &now, Knob::Place, false).max(50.0);
+    panel::number(c, hits, s, x + wide, y + 2.0, &now, Knob::Place, false);
+    x += wide + 6.0;
+    let of = format!("of {}", panel::precise(end));
+    let of_w = c.measure(&of, Regular, 12.0) + 14.0;
+    if r.w > 430.0 {
+        c.text(&of, rect(x, y, of_w, 28.0), Regular, 12.0, Left, c.t.ink(DIM));
+        x += of_w;
+    }
+    let buttons = [
+        (Do::Split, "Split", s.can_split()),
+        (Do::CopyClip, "Copy", s.running.is_none()),
+        (Do::DropClip, "Remove", s.can_drop_clip()),
+    ];
+    // Words if there is room, else only the drawings.
+    let words = r.w >= 700.0;
+    for (what, name, can) in buttons {
+        let w = if words { c.measure(name, Regular, 12.5) + 40.0 } else { 34.0 };
+        let b = rect(x, y, w, 28.0);
+        let hover = can && hits.add(b, Hit::Do(what));
+        if hover {
+            c.fill(b, small_radius(c), c.t.ink(0.10));
+        }
+        let ink = c.t.ink(if !can { 0.25 } else if hover { TEXT } else { DIM + 0.12 });
+        let (mx, my) = (b.x + 17.0, b.y + 14.0);
+        match what {
+            Do::Split => {
+                c.sketch(mx, my, &[(0.0, -7.0), (0.0, 7.0)], false, 1.5, ink);
+                c.sketch(mx, my, &[(-3.0, -4.0), (-7.0, -4.0), (-7.0, 4.0), (-3.0, 4.0)], false, 1.4, ink);
+                c.sketch(mx, my, &[(3.0, -4.0), (7.0, -4.0), (7.0, 4.0), (3.0, 4.0)], false, 1.4, ink);
+            }
+            Do::CopyClip => c.icon('\u{E8C8}', rect(b.x, b.y, 34.0, 28.0), 13.0, ink),
+            _ => c.icon('\u{E74D}', rect(b.x, b.y, 34.0, 28.0), 13.0, ink),
+        }
+        if words {
+            c.text(name, rect(b.x + 31.0, b.y, w - 31.0, 28.0), Regular, 12.5, Left, ink);
+        }
+        x += w + 2.0;
+    }
+    let mut right = r.x + r.w - 12.0;
+    if right - x > panel::VOLUME + 70.0 {
+        for (icon, longer) in [(glyph::ADD, true), (glyph::LESS, false)] {
+            right -= 30.0;
+            icon_button(c, hits, rect(right, y, 28.0, 28.0), icon, 11.0, Hit::Do(Do::Longer(longer)));
+        }
+        right -= 12.0;
+    }
+    if right - x > panel::VOLUME {
+        panel::volume(c, s, hits, right, y);
+    } else if right - x > 34.0 {
+        icon_button(c, hits, rect(right - 30.0, y, 30.0, 28.0), if s.volume() == 0 { glyph::MUTE } else { glyph::VOLUME }, 14.0, Hit::Mute);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::VIDEO_TEST;
+    use crate::engine::preview::Facts;
+    use crate::settings::{Num, Settings, Tool};
+
+    /// a.mp4 with 8 seconds and b.mp4 with 6 seconds. A second is 10 pixels wide.
+    fn open() -> State {
+        VIDEO_TEST.set(true);
+        let mut s = State::new(Settings::default());
+        s.tool = Tool::Merge;
+        s.set_files(vec!["a.mp4".into(), "b.mp4".into()]);
+        for (file, seconds) in [("a.mp4", 8.0), ("b.mp4", 6.0)] {
+            s.facts.insert(file.into(), Facts { seconds, ratio: 1.5, ..Default::default() });
+        }
+        s.editor.film.area = rect(0.0, 0.0, 140.0 + PAD * 2.0, 200.0);
+        s
+    }
+
+    fn names(s: &State) -> String {
+        s.cuts().iter().map(|c| c.file.to_string_lossy()[..1].to_string()).collect()
+    }
+
+    fn starts(s: &State) -> Vec<f64> {
+        s.tracks().unwrap().0.iter().map(|t| (t.start * 100.0).round() / 100.0).collect()
+    }
+
+    fn draw(s: &mut State, at: f64) {
+        s.seek(at);
+        let mut ink = Ink::default();
+        let file = s.time_ink(&mut ink).unwrap();
+        s.editor.inks.push((file, ink));
+    }
+
+    #[test]
+    fn splits_moves_and_undoes() {
+        let mut s = open();
+        assert!(s.film() && !s.edited());
+        s.seek(3.0);
+        s.act_film(Do::Split);
+        assert_eq!((names(&s), starts(&s)), ("aab".into(), vec![0.0, 3.0, 8.0]));
+        // A second split at the same place would make an empty clip.
+        assert!(!s.can_split());
+        s.move_clip(2, 0);
+        assert_eq!((names(&s), starts(&s)), ("baa".into(), vec![0.0, 6.0, 9.0]));
+        assert_eq!(s.files, [PathBuf::from("b.mp4"), "a.mp4".into()]);
+        s.move_clip(0, 2);
+        assert_eq!(names(&s), "aba");
+        for expected in ["baa", "aab", "ab"] {
+            s.undo_ink(false);
+            assert_eq!(names(&s), expected);
+        }
+        s.undo_ink(true);
+        assert_eq!(names(&s), "aab");
+    }
+
+    #[test]
+    fn a_file_without_clips_comes_back() {
+        let mut s = open();
+        s.editor.film.clip = Some(1);
+        s.drop_clip();
+        assert_eq!((names(&s), s.files.len()), ("a".into(), 1));
+        assert!(!s.can_drop_clip());
+        s.undo_ink(false);
+        assert_eq!((names(&s), s.files.len()), ("ab".into(), 2));
+    }
+
+    #[test]
+    fn a_split_gets_no_crossfade() {
+        let mut s = open();
+        s.settings.set_num(Num::MergeJoin, 1);
+        s.settings.set_num(Num::MergeCross, 10);
+        let end = s.tracks().unwrap().1;
+        s.seek(3.0);
+        s.act_film(Do::Split);
+        assert_eq!(s.tracks().unwrap().1, end);
+        // Without the first second of the second part, there is a jump, and it gets one.
+        s.change_clip(|c| c.from = 4.0);
+        assert!(s.tracks().unwrap().1 < end - 1.5);
+    }
+
+    #[test]
+    fn drawings_follow_their_clip() {
+        let mut s = open();
+        draw(&mut s, 9.0);
+        assert_eq!((s.editor.inks[0].0.to_str(), s.film_inks()[0].from), (Some("b.mp4"), 9.0));
+        s.move_clip(1, 0);
+        assert_eq!(s.film_inks()[0].from, 1.0);
+        s.editor.film.clip = Some(0);
+        assert!(s.set_film_dial(Dial::Speed, 200.0));
+        assert_eq!((s.film_inks()[0].from, s.film_inks()[0].long), (0.5, 5.0));
+        // A copy of the clip shows the drawing again.
+        s.act_film(Do::CopyClip);
+        assert_eq!(s.film_inks().iter().map(|i| i.from).collect::<Vec<_>>(), [0.5, 3.5]);
+        s.editor.inks[0].1.always = true;
+        assert_eq!(s.film_inks().iter().map(|i| (i.from, i.long)).collect::<Vec<_>>(), [(0.0, 14.0)]);
+    }
+
+    #[test]
+    fn the_mouse_trims_a_clip() {
+        let mut s = open();
+        let y = RULER + LANE + 20.0;
+        assert_eq!(s.film_grab(PAD + 40.0, y), Grab::Clip(0));
+        assert_eq!(s.film_grab(PAD + 77.0, y), Grab::Edge(0, true));
+        assert_eq!(s.film_grab(PAD + 40.0, 5.0), Grab::Seek);
+        s.press_film(PAD + 77.0, y);
+        s.drag_film(PAD + 57.0);
+        s.release_film();
+        assert_eq!(starts(&s), [0.0, 6.0]);
+        assert_eq!(s.film_items()[0].part, "0.000-6.000");
+        // A click alone changes nothing.
+        let steps = s.film_items();
+        s.press_film(PAD + 30.0, y);
+        s.release_film();
+        assert_eq!(s.film_items(), steps);
+        s.undo_ink(false);
+        assert_eq!((starts(&s), s.edited()), (vec![0.0, 8.0], false));
+    }
+}
