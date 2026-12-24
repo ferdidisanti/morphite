@@ -357,7 +357,10 @@ fn play(s: &Arc<Shared>, ask: &Ask, tell: &dyn Fn(Event)) -> super::Res<()> {
 fn pictures(s: &Arc<Shared>, film: &media::Pictures, ask: &Ask, has_sound: bool, tell: &dyn Fn(Event)) -> bool {
     let ((w, h), fps, start) = (film.size, film.fps, ask.start);
     let begun = Instant::now();
-    let Some((mut child, lead)) = s.spawn(&film.args, film.maker.as_deref(), start) else { return false };
+    let mut args = film.args.clone();
+    let _script = media::shorten(&mut args);
+    let Ok(_pipes) = film.rewinds.iter().cloned().map(|r| r.start()).collect::<super::Res<Vec<_>>>() else { return false };
+    let Some((mut child, lead)) = s.spawn(&args, film.maker.as_deref(), start) else { return false };
     let Some(mut out) = child.stdout.take() else { return false };
     let half = (w * h * 4) as usize;
     let mut bytes = vec![0u8; if film.both { half * 2 } else { half }];
@@ -430,7 +433,9 @@ fn strength(volume: u32) -> f32 {
 /// Plays the sound that FFmpeg gives. Returns at its end, or if Windows has no speakers.
 fn sound(s: &Arc<Shared>, film: &media::Sound, start: f64, has_pictures: bool) {
     let open = |args: &[String], maker| s.spawn(args, maker, start).and_then(|mut c| c.0.stdout.take());
-    let Some(mut out) = open(&film.args, film.maker.as_deref()) else { return };
+    let mut args = film.args.clone();
+    let _script = media::shorten(&mut args);
+    let Some(mut out) = open(&args, film.maker.as_deref()) else { return };
     // The next part of a long merge gets ready while the one before it plays.
     let mut more = film.more.iter();
     let mut after = more.next().and_then(|args| open(args, None));

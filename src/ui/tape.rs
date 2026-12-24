@@ -10,7 +10,8 @@ use super::panel;
 use super::state::{Group, Hit, Knob, State};
 use super::view::*;
 use crate::engine::media::tape as sound;
-use crate::engine::merge::{BLENDS, DIP, EFFECTS, Join, Kind, OVERLAPS, PLAIN, QUIET, SILENCE, Touch};
+use crate::engine::merge::{BLENDS, DIP, Join, Kind, PLAIN, QUIET, SILENCE, Touch};
+use crate::engine::effects::{Chosen, EFFECTS, Effect, LOOKS};
 use crate::engine::player::{BANDS, HERTZ, Meter};
 use crate::settings::Flag;
 
@@ -23,7 +24,7 @@ const NAME: f32 = 18.0;
 /// The shortest pause that goes away, and the shortest sound that stays, in seconds.
 const PAUSE: f64 = 0.6;
 const LEAST: f64 = 0.2;
-/// A sound that plays backwards must fit into the memory.
+/// The sound of a clip that plays backwards must fit into the memory.
 const LONGEST_BACK: f64 = 600.0;
 
 impl State {
@@ -34,7 +35,9 @@ impl State {
 
     /// True once the timeline knows the loudness of all files.
     pub fn tapes_ready(&self) -> bool {
-        self.files.iter().all(|f| self.tapes.get(f).is_some_and(|w| !w.is_empty()))
+        let known = |f: &std::path::PathBuf| self.tapes.get(f);
+        // A video can be without sound.
+        self.files.iter().all(|f| known(f).is_some_and(|w| self.film() || !w.is_empty())) && self.files.iter().any(|f| known(f).is_some_and(|w| !w.is_empty()))
     }
 
     /// Takes the pauses out of the chosen sound, or out of all of them.
@@ -43,7 +46,9 @@ impl State {
         let (chosen, place) = (self.editor.film.clip, self.place());
         let (mut all, mut count): (Vec<Cut>, usize) = (vec![], 0);
         for (i, (cut, track)) in self.cuts().into_iter().zip(&tracks).enumerate() {
-            let found = if chosen.is_none_or(|c| c == i) { sound::pauses(&self.tapes[&cut.file], track.from, track.to, PAUSE) } else { vec![] };
+            // The pictures of a clip that plays backwards take too much work for many small parts.
+            let (wave, whole) = (&self.tapes[&cut.file], self.film() && cut.touch.back);
+            let found = if chosen.is_none_or(|c| c == i) && !wave.is_empty() && !whole { sound::pauses(wave, track.from, track.to, PAUSE) } else { vec![] };
             // What is left between the pauses.
             let (mut parts, mut from) = (vec![], cut.from);
             for (a, b) in &found {
@@ -72,8 +77,8 @@ impl State {
                 }
                 if n < last {
                     one.touch.fall = 0;
-                    // The option for all files puts nothing between the parts of one.
-                    one.join = Some(Join { kind: PLAIN, ..Default::default() });
+                    // The option for all sounds puts nothing between the parts of one.
+                    one.join = self.tape().then(|| Join { kind: PLAIN, ..Default::default() });
                 }
                 all.push(one);
             }
@@ -101,15 +106,31 @@ pub fn give(tab: usize, a: &Touch, b: &mut Touch) {
 }
 
 /// The options of the open tab of a sound.
-pub fn clip_tab(tab: usize) -> Vec<Row> {
+pub fn clip_tab(s: &State) -> Vec<Row> {
+    let mut rows = rows_of(s, s.editor.film.tab);
+    rows.push(Row::Acts);
+    rows
+}
+
+pub fn rows_of(s: &State, tab: usize) -> Vec<Row> {
     let slider = |name, dial| Row::Slider(name, dial);
-    let mut rows = match tab {
+    match tab {
         0 => vec![slider("Volume", Dial::Loud), slider("Fade in", Dial::Rise), slider("Fade out", Dial::Fall), slider("Left and right", Dial::Side)],
         1 => vec![slider("Bass", Dial::Bass), slider("Middle", Dial::Middle), slider("Treble", Dial::Treble), slider("Less noise", Dial::Clean), slider("Even loudness", Dial::Even)],
-        2 => vec![Row::Effects, slider("Pitch in semitones", Dial::Pitch)],
+        2 => effect_rows(s),
         _ => vec![slider("Speed", Dial::Speed), Row::Ends, Row::Pauses],
-    };
-    rows.push(Row::Acts);
+    }
+}
+
+/// The effects of a sound with the options of the chosen one, and its pitch.
+fn effect_rows(s: &State) -> Vec<Row> {
+    let mut rows = vec![Row::Effects(false)];
+    let tunes = EFFECTS[s.effect_now(false).kind].tunes;
+    if !tunes.is_empty() {
+        rows.push(Row::Pad);
+        rows.extend(tunes.iter().enumerate().map(|(i, t)| Row::Slider(t.name, Dial::Tune(i))));
+    }
+    rows.push(Row::Slider("Pitch in semitones", Dial::Pitch));
     rows
 }
 
@@ -138,26 +159,28 @@ pub fn pauses(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, w: f32
     53.0
 }
 
-/// The effects as cards with a small drawing of a wave. Returns the height.
-pub fn effects(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, w: f32) -> f32 {
+/// The effects as cards with a small drawing. Returns the height.
+pub fn effects(c: &mut Canvas, s: &State, hits: &mut Hits, look: bool, x: f32, y: f32, w: f32) -> f32 {
     const GAP: f32 = 8.0;
     let columns = ((w + GAP) / 84.0).floor().clamp(3.0, 5.0) as usize;
     let wide = (w + GAP) / columns as f32 - GAP;
     let high = 44.0;
-    let now = s.clip_now().and_then(|i| s.cuts().get(i).map(|c| c.touch.effect)).unwrap_or(0);
-    for (i, (name, _)) in EFFECTS.iter().enumerate() {
+    let now = s.effect_now(look).kind;
+    let list = if look { LOOKS } else { EFFECTS };
+    for (i, Effect { name, .. }) in list.iter().enumerate() {
         let r = rect(x + (i % columns) as f32 * (wide + GAP), y + (i / columns) as f32 * (high + 26.0), wide, high);
-        let hover = hits.add(rect(r.x, r.y, r.w, high + 20.0), Hit::Do(Do::Effect(i)));
+        let hover = hits.add(rect(r.x, r.y, r.w, high + 20.0), Hit::Do(if look { Do::Look(i) } else { Do::Effect(i) }));
         let on = now == i;
         c.fill(r, 5.0, if on { c.t.accent.alpha(0.22) } else { c.t.ink(if hover { 0.10 } else { 0.055 }) });
         if on {
             c.stroke(r, 5.0, c.t.accent.alpha(1.0));
         }
         let ink = if on { c.t.accent.mix(c.t.ink, 0.3).alpha(1.0) } else { c.t.ink(if hover { TEXT } else { DIM + 0.1 }) };
-        effect_picture(c, i, r.x + r.w / 2.0, r.y + r.h / 2.0, ink);
+        let (mx, my) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+        if look { look_picture(c, i, mx, my, ink) } else { effect_picture(c, i, mx, my, ink) }
         c.text(name, rect(r.x - 3.0, r.y + high + 1.0, wide + 6.0, 20.0), Regular, 11.0, Center, c.t.ink(if on || hover { TEXT } else { DIM + 0.1 }));
     }
-    EFFECTS.len().div_ceil(columns) as f32 * (high + 26.0)
+    list.len().div_ceil(columns) as f32 * (high + 26.0)
 }
 
 fn effect_picture(c: &Canvas, effect: usize, x: f32, y: f32, ink: Color) {
@@ -166,7 +189,7 @@ fn effect_picture(c: &Canvas, effect: usize, x: f32, y: f32, ink: Color) {
             c.fill(rect(x + at - 1.0, y - h, 2.0, h * 2.0), 1.0, ink.alpha(ink.3 * k));
         }
     };
-    match EFFECTS[effect].0 {
+    match EFFECTS[effect].name {
         "None" => {
             c.ring(x, y, 8.0, 1.4, ink);
             c.sketch(x, y, &[(-5.6, 5.6), (5.6, -5.6)], false, 1.4, ink);
@@ -180,8 +203,237 @@ fn effect_picture(c: &Canvas, effect: usize, x: f32, y: f32, ink: Color) {
             let one = |i: usize| (-16.0 + i as f32 * 3.2, 12.0 * 0.8f32.powi(i as i32), 1.0 - i as f32 * 0.07);
             bars(&std::array::from_fn::<_, 11, _>(one));
         }
+        "Rotate" => {
+            // A head, and a sound that goes around it.
+            c.circle(x, y, 4.5, ink);
+            let round = |i: i32| (15.0 * (i as f32 * 0.1).sin(), -10.0 * (i as f32 * 0.1).cos());
+            c.sketch(x, y, &(4..=52).map(round).collect::<Vec<_>>(), false, 1.4, ink);
+            c.sketch(x, y, &[(-17.5, -7.5), (-12.5, -5.5), (-12.0, -11.0)], false, 1.4, ink);
+        }
         _ => c.sketch(x, y, &[(-16.0, 7.0), (-16.0, -7.0), (-8.0, -7.0), (-8.0, 7.0), (0.0, 7.0), (0.0, -7.0), (8.0, -7.0), (8.0, 7.0), (16.0, 7.0), (16.0, -7.0)], false, 1.5, ink),
     }
+}
+
+/// The effects of a picture on a small frame.
+fn look_picture(c: &Canvas, look: usize, x: f32, y: f32, ink: Color) {
+    let r = rect(x - 18.0, y - 12.0, 36.0, 24.0);
+    let soft = |k: f32| ink.alpha(ink.3 * k);
+    // The same spots each time.
+    let spots = |count: i32, k: f32| {
+        for i in 0..count {
+            let (a, b) = ((i * 37 % 97) as f32 / 97.0, (i * 53 % 89) as f32 / 89.0);
+            c.fill(rect(r.x + 2.0 + a * (r.w - 5.0), r.y + 2.0 + b * (r.h - 5.0), 1.4, 1.4), 0.0, soft(k));
+        }
+    };
+    match LOOKS[look].name {
+        "None" => effect_picture(c, 0, x, y, ink),
+        "Blur" => (0..5).for_each(|i| c.circle(x, y, 11.0 - i as f32 * 2.0, soft(0.22))),
+        "Glow" => {
+            c.circle(x, y, 4.5, ink);
+            (0..3).for_each(|i| c.circle(x, y, 7.0 + i as f32 * 2.5, soft(0.18)));
+        }
+        "Vignette" => {
+            c.fill(r, 3.0, soft(0.75));
+            (0..4).for_each(|i| c.stroke(r.inset(0.75 + i as f32 * 1.5, 0.75 + i as f32 * 1.5), 3.0, c.t.base.alpha(0.8 - i as f32 * 0.18)));
+            c.stroke(r, 3.0, ink);
+        }
+        "Grain" => {
+            c.stroke(r, 3.0, ink);
+            spots(44, 0.8);
+        }
+        "Old film" => {
+            c.stroke(r, 2.0, ink);
+            for i in 0..6 {
+                for side in [r.y + 2.5, r.y + r.h - 5.5] {
+                    c.fill(rect(r.x + 3.0 + i as f32 * 5.6, side, 3.0, 3.0), 0.5, ink);
+                }
+            }
+        }
+        "VHS" => {
+            for (i, (by, wide)) in [(0.0, 34.0), (3.0, 30.0), (-3.0, 30.0), (1.0, 34.0), (0.0, 34.0)].into_iter().enumerate() {
+                c.fill(rect(x - wide / 2.0 + by, y - 11.0 + i as f32 * 4.8, wide, 2.4), 0.5, soft(if i % 2 == 0 { 1.0 } else { 0.55 }));
+            }
+        }
+        "Pixels" => {
+            for i in 0..15 {
+                let k = [0.9, 0.35, 0.6, 0.2, 0.75, 0.45, 1.0, 0.3, 0.8, 0.5, 0.25, 0.7, 0.4, 0.95, 0.55][i as usize];
+                c.fill(rect(x - 17.5 + (i % 5) as f32 * 7.0, y - 10.5 + (i / 5) as f32 * 7.0, 7.0, 7.0), 0.0, soft(k));
+            }
+        }
+        _ => {
+            let r = r.inset(4.0, 3.0);
+            c.stroke(rect(r.x - 3.0, r.y - 2.0, r.w, r.h), 2.0, soft(0.35));
+            c.stroke(rect(r.x + 3.0, r.y + 2.0, r.w, r.h), 2.0, soft(0.35));
+            c.stroke(r, 2.0, ink);
+        }
+    }
+}
+
+/// The height of the picture of an effect.
+const PAD: f32 = 104.0;
+
+/// What a handle in that picture changes from side to side.
+#[derive(Clone, Copy)]
+enum Side {
+    /// An option from its lowest to its highest value.
+    Own(usize),
+    /// An option on the scale of all tones.
+    Tone(usize),
+    /// An option on a line of 1.7 seconds.
+    Time(usize),
+}
+
+impl Side {
+    fn option(self) -> usize {
+        match self {
+            Side::Own(n) | Side::Tone(n) | Side::Time(n) => n,
+        }
+    }
+
+    fn place(self, one: &Chosen) -> f32 {
+        let n = self.option();
+        let value = one.tune[n] as f32;
+        match self {
+            Side::Own(_) => EFFECTS[one.kind].tunes[n].part(value),
+            Side::Tone(_) => (value / HERTZ.0).ln() / (HERTZ.1 / HERTZ.0).ln(),
+            Side::Time(_) => value / 1700.0,
+        }
+    }
+
+    fn value(self, one: &Chosen, x: f32) -> i32 {
+        let tune = &EFFECTS[one.kind].tunes[self.option()];
+        match self {
+            Side::Own(_) => tune.at(x),
+            Side::Tone(_) => tune.near(HERTZ.0 * (HERTZ.1 / HERTZ.0).powf(x)),
+            Side::Time(_) => tune.near(x * 1700.0),
+        }
+    }
+}
+
+/// The handles of an effect: what each one changes from side to side, and the option that goes up and down.
+fn grips(one: &Chosen) -> Vec<(Side, usize)> {
+    match EFFECTS[one.kind].name {
+        "Phone" | "Radio" => vec![(Side::Tone(0), 2), (Side::Tone(1), 2)],
+        "Muffled" => vec![(Side::Tone(0), 1)],
+        "Echo" => vec![(Side::Time(0), 1)],
+        "None" => vec![],
+        _ => vec![(Side::Own(0), 1)],
+    }
+}
+
+/// How high the lowest share is in the picture and what the highest one adds, so that the handle stays inside.
+fn heights(one: &Chosen) -> (f32, f32) {
+    // A band is there also without its third option.
+    if matches!(EFFECTS[one.kind].name, "Phone" | "Radio") { (0.5, 0.45) } else { (0.1, 0.85) }
+}
+
+impl State {
+    /// The mouse takes the nearest handle.
+    pub fn press_pad(&mut self, r: Rect, x: f32, y: f32) {
+        let (one, r) = (self.effect_now(false), r.inset(10.0, 8.0));
+        let (low, tall) = heights(&one);
+        let away = |(side, up): &(Side, usize)| {
+            let at = (r.x + side.place(&one) * r.w, r.y + r.h * (1.0 - low - tall * one.tune[*up] as f32 / 100.0));
+            // The handles of a band have the same height, so the place between them counts.
+            (at.0 - x).hypot((at.1 - y) * 0.5)
+        };
+        let all: Vec<f32> = grips(&one).iter().map(away).collect();
+        self.editor.film.grip = (0..all.len()).min_by(|a, b| all[*a].total_cmp(&all[*b])).unwrap_or(0);
+    }
+
+    pub fn drag_pad(&mut self, r: Rect, x: f32, y: f32) {
+        let (one, r) = (self.effect_now(false), r.inset(10.0, 8.0));
+        let Some((side, up)) = grips(&one).get(self.editor.film.grip).copied() else { return };
+        let (low, tall) = heights(&one);
+        let high = (1.0 - (y - r.y) / r.h - low) / tall;
+        let value = side.value(&one, ((x - r.x) / r.w).clamp(0.0, 1.0));
+        self.slide_dial(Dial::Tune(up), high.clamp(0.0, 1.0));
+        let scale = EFFECTS[one.kind].tunes[side.option()].scale();
+        self.set_dial(Dial::Tune(side.option()), value as f32 / scale);
+    }
+}
+
+/// What the chosen effect does to a sound. The mouse pulls its handles. Returns the height.
+pub fn pad(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, w: f32) -> f32 {
+    let r = rect(x, y, w, PAD);
+    let hover = hits.add(r, Hit::Slide(Knob::Pad));
+    c.fill(r, small_radius(c), c.t.ink(if hover { 0.075 } else { 0.055 }));
+    let one = s.effect_now(false);
+    let r = r.inset(10.0, 8.0);
+    let (bright, pale) = (c.t.accent.alpha(0.9), c.t.ink(0.16));
+    let share = |n: usize| one.tune[n] as f32 / 100.0;
+    let (low, tall) = heights(&one);
+    let height = |k: f32| (low + tall * k) * r.h;
+    let bar = |at: f32, h: f32, ink: Color| {
+        if (0.0..=1.0).contains(&at) && h > 0.5 {
+            c.fill(rect(r.x + at * r.w - 1.0, r.y + r.h - h, 2.0, h), 1.0, ink);
+        }
+    };
+    let bump = [0.86f32, 1.0, 0.92, 0.78, 0.97, 0.88, 1.0, 0.82];
+    let count = (r.w / 4.0) as usize;
+    match EFFECTS[one.kind].name {
+        name @ ("Phone" | "Radio" | "Muffled") => {
+            let place = |n: usize| HERTZ.0.max(one.tune[n] as f32);
+            let steep = if name == "Radio" { 4 } else { 8 };
+            for i in 0..count {
+                let at = (i as f32 + 0.5) / count as f32;
+                let tone = HERTZ.0 * (HERTZ.1 / HERTZ.0).powf(at);
+                let below = |high: f32| 1.0 / (1.0 + (tone / high).powi(steep)).sqrt();
+                let (level, most) = if name == "Muffled" {
+                    (1.0 - share(1) + share(1) * below(place(0)), 0.9)
+                } else {
+                    (below(place(1)) / (1.0 + (place(0) / tone).powi(steep)).sqrt(), share(2))
+                };
+                bar(at, height(most) * bump[i % 8], pale);
+                bar(at, height(most) * bump[i % 8] * level, bright);
+            }
+        }
+        "Echo" => {
+            // Each sound is a short group of bars.
+            let group = |at: f32, h: f32, ink: Color| (0..5).for_each(|i| bar(at + i as f32 * 4.0 / r.w, h * [1.0, 0.75, 0.85, 0.5, 0.3][i], ink));
+            group(0.004, r.h * 0.95, c.t.ink(0.5));
+            for i in (1..=one.tune[2]).rev() {
+                let h = if i == 1 { height(share(1)) } else { r.h * 0.95 * share(1).powi(i) };
+                group(one.tune[0] as f32 * i as f32 / 1700.0, h, bright.alpha(0.95 - 0.08 * i as f32));
+            }
+        }
+        "Hall" => {
+            let long = 0.12 + 0.5 * share(0);
+            for i in 0..count {
+                let at = (i as f32 + 0.5) / count as f32;
+                bar(at, height(share(1)) * (-at / long).exp() * bump[i * 5 % 8], bright);
+            }
+            bar(0.004, r.h * 0.95, c.t.ink(0.6));
+        }
+        name => {
+            // The left and the right side of a round, or the sharp steps of a robot.
+            let (at, middle) = (grips(&one)[0].0.place(&one), r.y + r.h / 2.0);
+            let round = name == "Rotate";
+            let long = if round { 0.10 + 0.9 * at } else { 0.22 - 0.17 * at };
+            let line = |turn: f32, ink: Color| {
+                let wave = |i: usize| {
+                    let k = i as f32 / 160.0;
+                    let v = ((k / long + turn) * std::f32::consts::TAU).sin();
+                    // A share of the plain wave stays without the full strength.
+                    let v = if round { v * share(1) } else { v * (1.0 - share(1)) + v.signum() * share(1) };
+                    (r.x + k * r.w, middle - v * r.h * 0.42)
+                };
+                c.lines(&(0..=160).map(wave).collect::<Vec<_>>(), 1.6, ink);
+            };
+            if round {
+                line(0.5, c.t.ink(0.35));
+            }
+            line(0.0, bright);
+        }
+    }
+    let held = s.held.is_some_and(|h| h.0 == Knob::Pad);
+    for (i, (side, up)) in grips(&one).into_iter().enumerate() {
+        let (x, y) = (r.x + side.place(&one) * r.w, r.y + r.h - height(share(up)));
+        let on = held && s.editor.film.grip == i;
+        c.circle(x, y, if on { 8.0 } else { 7.0 }, c.t.base.alpha(0.7));
+        c.circle(x, y, if on { 6.5 } else { 5.5 }, c.t.ink(1.0));
+    }
+    PAD
 }
 
 /// How loud both sounds are at a part of a transition, from 0 to 1.
@@ -190,10 +442,8 @@ fn levels(kind: usize, part: f64) -> (f32, f32) {
     let touch = Touch::default();
     let none = (None, 0.0);
     let (a, b) = match kind {
-        k if k < OVERLAPS => (sound::strength(&touch, [none, (join, 1.0)], 9.0 + part, 10.0), sound::strength(&touch, [(join, 1.0), none], part, 10.0)),
-        // Each side has half of the time.
-        DIP if part < 0.5 => (sound::strength(&touch, [none, (join, 0.0)], 9.5 + part, 10.0), 0.0),
-        DIP => (0.0, sound::strength(&touch, [(join, 0.0), none], part - 0.5, 10.0)),
+        // The cut is in the middle.
+        k if k <= DIP => (sound::strength(&touch, [none, (join, 1.0)], 9.5 + part, 10.0), sound::strength(&touch, [(join, 1.0), none], part - 0.5, 10.0)),
         _ => ((part < 0.25) as u8 as f64, (part > 0.75) as u8 as f64),
     };
     (a as f32, b as f32)
@@ -226,14 +476,14 @@ fn paint(c: &Canvas, s: &State, cut: &Cut) -> Color {
     c.t.base.mix(c.t.accent, [0.30, 0.20][file % 2]).mix(c.t.ink, [0.0, 0.05][file % 2]).alpha(1.0)
 }
 
-pub fn ground(c: &Canvas, s: &State, cuts: &[Cut], i: usize, r: Rect) {
+fn ground(c: &Canvas, s: &State, cuts: &[Cut], i: usize, r: Rect) {
     c.fill(r, 6.0, paint(c, s, &cuts[i]));
     c.fill(rect(r.x, r.y + NAME, r.w, r.h - NAME), 6.0, c.t.base.alpha(0.35));
 }
 
 /// The transitions at both ends of a clip, with the seconds that they cover.
 fn sides(cuts: &[Cut], clips: &[(Track, Rect)], i: usize) -> [(Option<Join>, f64); 2] {
-    let side = |i: usize| (cuts[i].join, sound::overlap(cuts[i].join, clips[i].0.len, clips[i + 1].0.len));
+    let side = |i: usize| (cuts[i].join, clips[i].0.cross.half * 2.0);
     [if i > 0 { side(i - 1) } else { (None, 0.0) }, if i + 1 < cuts.len() { side(i) } else { (None, 0.0) }]
 }
 
@@ -241,6 +491,7 @@ fn sides(cuts: &[Cut], clips: &[(Track, Rect)], i: usize) -> [(Option<Join>, f64
 pub fn clip(c: &mut Canvas, s: &mut State, cuts: &[Cut], clips: &[(Track, Rect)], i: usize, view: Rect) {
     let (cut, (track, r)) = (&cuts[i], clips[i]);
     let t = cut.touch;
+    ground(c, s, cuts, i, r);
     let wave = s.tapes.get(&cut.file).cloned();
     if wave.is_none() {
         s.wants.push(Want::Tape(cut.file.clone()));
@@ -281,16 +532,11 @@ pub fn clip(c: &mut Canvas, s: &mut State, cuts: &[Cut], clips: &[(Track, Rect)]
     if t.back {
         words.push("Backwards".into());
     }
-    if t.effect > 0 {
-        words.push(EFFECTS[t.effect].0.into());
+    if t.effect.kind > 0 {
+        words.push(EFFECTS[t.effect.kind].name.into());
     }
-    // A transition covers the end of the name.
-    let shared = |i: usize| (clips[i].0.start + clips[i].0.len - clips[i + 1].0.start).max(0.0);
-    let before = if i > 0 { shared(i - 1) } else { 0.0 };
-    let left = (r.x + (before / track.len.max(1e-3)) as f32 * r.w).max(view.x) + 9.0;
-    let next = if i + 1 < clips.len() { shared(i) } else { 0.0 };
-    let end = r.x + r.w - (next / track.len.max(1e-3)) as f32 * r.w;
-    let room = end.min(view.x + view.w) - left - 9.0;
+    let left = r.x.max(view.x) + 9.0;
+    let room = (r.x + r.w).min(view.x + view.w) - left - 9.0;
     while words.len() > 1 && c.measure(&words.join("   "), Medium, 10.5) > room {
         words.pop();
     }
@@ -302,7 +548,6 @@ pub fn clip(c: &mut Canvas, s: &mut State, cuts: &[Cut], clips: &[(Track, Rect)]
 /// The place of a transition in the timeline, with the way that both volumes go.
 pub fn crossing(c: &Canvas, join: Option<Join>, r: Rect, view: Rect, strong: bool) {
     let Some(kind) = join.map(|j| j.kind) else { return };
-    let r = rect(r.x, r.y + NAME, r.w, r.h - NAME);
     c.fill(r, 4.0, c.t.ink(if strong { 0.13 } else { 0.07 }));
     if kind == SILENCE {
         let y = r.y + r.h / 2.0;
@@ -469,7 +714,7 @@ mod tests {
         let mut s = open();
         s.settings.set_num(Num::MergeSoundCross, 20);
         s.settings.set_num(Num::MergeSoundJoin, 1);
-        assert_eq!(starts(&s), [0.0, 6.0]);
+        assert_eq!(starts(&s), [0.0, 7.0]);
         // Without its transition, a cut stays plain, also in the merge.
         s.pick_joint(0);
         s.drop_joint();
@@ -486,7 +731,7 @@ mod tests {
         s.settings.set_num(Num::MergeSoundJoin, 1);
         s.seek(5.0);
         s.act_film(Do::Split);
-        assert_eq!(starts(&s), [0.0, 5.0, 7.0]);
+        assert_eq!(starts(&s), [0.0, 5.0, 7.5]);
     }
 
     #[test]
@@ -522,10 +767,10 @@ mod tests {
 
     #[test]
     fn each_tab_gives_its_own_values() {
-        let from = Touch { volume: 30, pan: -20, bass: 4, clean: 50, effect: 2, pitch: 3, speed: 150, ..Default::default() };
+        let from = Touch { volume: 30, pan: -20, bass: 4, clean: 50, effect: Chosen::of(EFFECTS, 2), pitch: 3, speed: 150, ..Default::default() };
         let mut to = Touch::default();
         give(1, &from, &mut to);
-        assert_eq!((to.bass, to.clean, to.volume, to.effect, to.speed), (4, 50, 0, 0, 100));
+        assert_eq!((to.bass, to.clean, to.volume, to.effect.kind, to.speed), (4, 50, 0, 0, 100));
         (0..CLIP_TABS.len()).for_each(|t| give(t, &from, &mut to));
         assert_eq!(to, from);
     }

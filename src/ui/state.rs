@@ -153,6 +153,11 @@ pub enum Group {
     Backdrop,
     /// The page numbers of a merged PDF, in its editor.
     Numbers,
+    /// Of a clip in the video editor: the colors of its picture. The next two are closed at first: the tone of its
+    /// sound, and the effect of its sound.
+    Colors,
+    Tone,
+    Voice,
 }
 
 /// What a slider changes.
@@ -186,6 +191,8 @@ pub enum Knob {
     Paper,
     /// A type of transition. The mouse drags it to the timeline.
     Join(usize),
+    /// The picture of an effect.
+    Pad,
     /// The timeline of a video, and how much of the video it shows.
     Track,
     TrackZoom,
@@ -615,7 +622,6 @@ pub struct State {
     pub same_sound: bool,
     /// For the timeline of a video: small pictures of each file, and how loud it is over time.
     pub stills: HashMap<(PathBuf, u32), Option<Pixels>>,
-    pub waves: HashMap<PathBuf, Vec<f32>>,
     /// The same for the sounds of a merge, in more detail, and what the options for their loudness and silence found.
     pub tapes: HashMap<PathBuf, crate::engine::media::tape::Wave>,
     pub ears: HashMap<PathBuf, crate::engine::media::tape::Ear>,
@@ -893,7 +899,6 @@ impl State {
             hear_after: true,
             same_sound: false,
             stills: HashMap::new(),
-            waves: HashMap::new(),
             tapes: HashMap::new(),
             ears: HashMap::new(),
             wave: None,
@@ -1391,7 +1396,6 @@ impl State {
         }
         self.thumbs.retain(|p, _| self.files.contains(p));
         self.stills.retain(|p, _| self.files.contains(&p.0));
-        self.waves.retain(|p, _| self.files.contains(p));
         self.tapes.retain(|p, _| self.files.contains(p));
         self.ears.retain(|p, _| self.files.contains(p));
         self.files_scroll = 0.0;

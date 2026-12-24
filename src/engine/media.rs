@@ -1,11 +1,12 @@
 //! Video, audio, subtitles and animations. FFmpeg runs as a separate program.
 
+mod rewind;
 pub mod tape;
 
 use super::draft::At;
 use super::ink::{self, Ink};
 use super::merge::{Item, Join, LONGEST_JOIN, SPEEDS, Touch};
-use super::{Job, Res, process};
+use super::{Job, Res, effects, process};
 use crate::formats::Family;
 use crate::settings::{Flag, Num, Paint, Settings};
 use std::collections::HashMap;
@@ -1097,12 +1098,12 @@ mod tests {
         let clip = |speed, loud| Clip { speed, loud, ..Clip::of(1.0) };
         let product = |f: String| f.split(',').filter_map(|p| p.strip_prefix("atempo=")?.parse::<f64>().ok()).product::<f64>();
         for speed in [0.1, 0.5, 0.75, 1.0, 1.8, 2.0, 5.0, 10.0, 30.0] {
-            assert!((product(clip(speed, 1.0).tempo()) - speed).abs() < 1e-4, "{speed}");
+            assert!((product(tempo(speed)) - speed).abs() < 1e-4, "{speed}");
         }
-        assert_eq!(clip(1.0, 1.0).tempo() + &clip(1.0, 1.0).volume(), "");
+        assert_eq!(tempo(1.0) + &clip(1.0, 1.0).volume(), "");
         let gain = |volume| Touch { volume, ..Default::default() }.gain();
         assert_eq!((gain(super::super::merge::SILENT), gain(0), gain(200)), (0.0, 1.0, 10.0));
-        assert_eq!(clip(1.0, gain(200)).volume(), "volume=10.000000,alimiter=limit=0.97:level=0,");
+        assert_eq!(clip(1.0, gain(200)).volume(), "volume=10.000000,alimiter=limit=0.97:level=0:latency=1,");
     }
 
     #[test]
@@ -1193,7 +1194,8 @@ pub fn time_part(text: &str, seconds: f64) -> Res<(f64, f64)> {
     Ok((start, end))
 }
 
-/// The part of a file that goes into the merge.
+/// The part of a file that goes into the merge. For one that plays backwards, the file starts at its end.
+#[derive(Clone)]
 struct Clip {
     start: f64,
     len: f64,
@@ -1250,13 +1252,13 @@ impl Clip {
     fn volume(&self) -> String {
         let mut f = String::new();
         if self.gain != 0.0 {
-            f += &format!("volume={:.2}dB,alimiter=limit=0.89:level=0,", self.gain);
+            f += &format!("volume={:.2}dB,alimiter=limit=0.89:level=0:latency=1,", self.gain);
         }
         if self.loud != 1.0 {
             f += &format!("volume={:.6},", self.loud);
         }
         if self.loud > 1.0 {
-            f += "alimiter=limit=0.97:level=0,";
+            f += "alimiter=limit=0.97:level=0:latency=1,";
         }
         f
     }
@@ -1274,10 +1276,6 @@ impl Clip {
     /// The pictures of a fast clip that the new video leaves out. Without them the other filters have less to do.
     fn skim(&self, fps: &impl std::fmt::Display) -> String {
         if self.speed > 1.0 { format!("{}fps={fps}:start_time=0,", self.pace()) } else { String::new() }
-    }
-
-    fn tempo(&self) -> String {
-        tempo(self.speed)
     }
 }
 
@@ -1298,6 +1296,7 @@ fn clips(items: &[Item], probes: &[Probe]) -> Res<Vec<Clip>> {
         let (start, end) = time_part(&i.part, p.seconds).map_err(|e| format!("{}: {e}", i.name()))?;
         let speed = i.touch.speed.clamp(SPEEDS.0, SPEEDS.1) as f64 / 100.0;
         let (rise, fall) = (i.touch.rise.max(0) as f64 / 10.0, i.touch.fall.max(0) as f64 / 10.0);
+        let (start, end) = if i.touch.back && p.video().is_some() { ((p.seconds - end).max(0.0), p.seconds - start) } else { (start, end) };
         Ok(Clip { start, cut: start > 0.0 || end < p.seconds - 0.05, speed, loud: i.touch.gain(), rise, fall, last: (p.seconds - 0.05).max(0.0), ..Clip::of((end - start) / speed) })
     };
     items.iter().zip(probes).map(clip).collect()
@@ -1774,9 +1773,10 @@ impl Reel {
         // `earlier` is for the last frame, which can start a little before the end of the clip.
         let shown = |earlier: f64| {
             let one = |(i, own, _): &(usize, f64, f64)| {
-                let clip = &clips[*i];
-                let second = ((clip.start + (own - clip.wait).max(0.0) * clip.speed).min(clip.last) - earlier).max(clip.start);
-                (&items[*i], second, sizes[*i])
+                let (clip, p) = (&clips[*i], &self.probes[&items[*i].path]);
+                let second = (clip.start + (own - clip.wait).max(0.0) * clip.speed).min(clip.last);
+                let second = if items[*i].touch.back { (p.seconds - second - 1.0 / own_rate(p) - earlier).max(0.0) } else { (second - earlier).max(clip.start) };
+                (&items[*i], second, sizes[*i], *own)
             };
             // Inside a transition two clips show. The share of the second one says how far it is.
             let join = shares.last().filter(|_| shares.len() > 1).and_then(|l| Some((items[l.0 - 1].join?, l.2)));
@@ -1793,17 +1793,20 @@ impl Reel {
 }
 
 /// One frame of a clip inside the frame of the merge, or of two clips and the part of their transition that is over.
-/// Each clip has its second and its size.
-fn merged_frame(clips: &[(&Item, f64, (u32, u32))], join: Option<(Join, f64)>, frame: (u32, u32), fill: Fill, limit: u32) -> Option<image::DynamicImage> {
+/// Each clip has its second in the file, its size, and its second in the new video.
+fn merged_frame(clips: &[(&Item, f64, (u32, u32), f64)], join: Option<(Join, f64)>, frame: (u32, u32), fill: Fill, limit: u32) -> Option<image::DynamicImage> {
     let k = (limit as f64 / frame.0.max(frame.1) as f64).min(1.0);
     let small = |v: u32| ((v as f64 * k).round() as u32).max(2);
     let mut cmd = process::command(process::ffmpeg()?);
     cmd.args(["-v", "error"]);
     let mut graph = String::new();
-    for (i, (item, second, size)) in clips.iter().enumerate() {
+    for (i, (item, second, size, own)) in clips.iter().enumerate() {
         cmd.args(["-ss", &format!("{second:.3}")]).args(input(&item.path));
         let filled = fill_frame(&format!("t{i}"), &format!("s{i}"), *size, frame, fill, &item.touch);
-        graph += &format!("[{i}:v:0]{}null[t{i}];{filled}[s{i}]scale={}:{}:flags=lanczos[o{i}];", look_filter(item), small(frame.0), small(frame.1));
+        graph += &format!("[{i}:v:0]{}null[t{i}];{filled}[s{i}]scale={}:{}:flags=lanczos[{}{i}];", look_filter(item), small(frame.0), small(frame.1), if item.touch.look.kind > 0 { "w" } else { "o" });
+        if item.touch.look.kind > 0 {
+            graph += &format!("[w{i}]format=yuv444p[z{i}];{}", looked(&format!("z{i}"), &format!("o{i}"), &item.touch, (small(frame.0), small(frame.1)), *own, "yuv444p"));
+        }
     }
     match join {
         Some((join, part)) => {
@@ -1853,6 +1856,8 @@ pub struct Pictures {
     pub both: bool,
     pub size: (u32, u32),
     pub fps: f64,
+    /// The clips that play backwards. Something must fill their pipes while the first FFmpeg runs.
+    pub rewinds: Vec<rewind::Rewind>,
 }
 
 pub struct Sound {
@@ -1904,7 +1909,7 @@ pub fn film(what: &What, start: f64, end: f64, limit: u32, cancel: &AtomicBool) 
                 let mut args = open();
                 args.extend(["-map".into(), "0:v:0".into(), "-vf".into(), format!("fps={fps}:start_time=0,scale={w}:{h}")]);
                 pictures_out(&mut args, seconds);
-                Pictures { args, maker: None, both: false, size: (w, h), fps }
+                Pictures { args, maker: None, both: false, size: (w, h), fps, rewinds: vec![] }
             });
             let sound = p.streams.iter().any(|s| s.kind == Kind::Audio).then(|| {
                 let mut args = open();
@@ -2063,6 +2068,182 @@ fn shifted(audio: bool, by: f64, inner: &str) -> String {
     if inner.is_empty() || by <= 0.0 { inner.into() } else { format!("{set}=PTS+{by:.3}/TB,{inner},{set}=PTS-{by:.3}/TB") }
 }
 
+/// Clips that one input can give: a clip, or parts of the same file one after the other with nothing else between
+/// them. FFmpeg then reads the file once, and a video without its pauses stays as fast as the whole one.
+struct Block {
+    /// The first and the last clip in it.
+    first: usize,
+    last: usize,
+    clip: Clip,
+    /// The parts of the file: their start and their length in seconds.
+    picks: Vec<(f64, f64)>,
+}
+
+fn blocks(items: &[Item], clips: &[Clip], over: &[f64]) -> Vec<Block> {
+    let mut all: Vec<Block> = vec![];
+    for (i, (item, clip)) in items.iter().zip(clips).enumerate() {
+        let pick = (clip.start, (clip.len - clip.wait) * clip.speed);
+        let plain = |t: &Touch| Touch { rise: 0, fall: 0, ..*t };
+        if let Some(b) = all.last_mut()
+            && let before = &items[i - 1]
+            && over[i - 1] <= 0.0
+            && (&before.path, before.turn, plain(&before.touch)) == (&item.path, item.turn, plain(&item.touch))
+            && (before.touch.fall, item.touch.rise, item.touch.back) == (0, 0, false)
+            && let Some(last) = b.picks.last_mut()
+            && pick.0 >= last.0 + last.1 - 1e-3
+        {
+            if pick.0 - last.0 - last.1 < 2e-3 {
+                last.1 = pick.0 + pick.1 - last.0;
+            } else {
+                b.picks.push(pick);
+            }
+            b.last = i;
+            b.clip = Clip { len: b.clip.len + clip.len, tail: clip.tail, fall: clip.fall, cut: true, ..b.clip.clone() };
+            continue;
+        }
+        all.push(Block { first: i, last: i, clip: clip.clone(), picks: vec![pick] });
+    }
+    all
+}
+
+impl Block {
+    /// What is left of the parts when the block starts `skip` seconds late.
+    fn picks(&self, skip: f64) -> Vec<(f64, f64)> {
+        let mut gone = (skip - self.clip.wait).max(0.0) * self.clip.speed;
+        let mut all = vec![];
+        for (a, long) in &self.picks {
+            let by = gone.min(*long);
+            gone -= by;
+            if long - by > 1e-3 {
+                all.push((a + by, long - by));
+            }
+        }
+        if all.is_empty() { self.picks.last().map(|p| (p.0 + p.1 - 0.01, 0.01)).into_iter().collect() } else { all }
+    }
+}
+
+/// The options that read the file from the first of its parts to the end of the last one.
+fn picks_input(path: &Path, picks: &[(f64, f64)]) -> Vec<String> {
+    let (from, last) = (picks[0].0, picks[picks.len() - 1]);
+    let mut a = vec!["-ss".into(), format!("{from:.3}"), "-t".into(), format!("{:.3}", last.0 + last.1 - from)];
+    a.extend(input(path));
+    a
+}
+
+/// Adds terms up. FFmpeg refuses more than 100 terms in one row, so brackets halve a long row.
+fn sum(terms: &[String]) -> String {
+    if terms.len() <= 50 {
+        return terms.join("+");
+    }
+    let (left, right) = terms.split_at(terms.len() / 2);
+    format!("({})+({})", sum(left), sum(right))
+}
+
+/// The filters that keep only the pictures of the parts. The parts begin with the input.
+fn picks_filter(picks: &[(f64, f64)], rate: f64) -> String {
+    if picks.len() < 2 {
+        return String::new();
+    }
+    let frame = |t: f64| (t * rate).round() as i64;
+    let mut past = 0.0;
+    let one = |(a, long): &(f64, f64)| {
+        // The number of pictures follows the whole time, so that the sound never drifts away.
+        let count = frame(past + long) - frame(past);
+        past += long;
+        let first = frame(a - picks[0].0);
+        format!("between(n,{first},{})", first + count - 1)
+    };
+    let all: Vec<String> = picks.iter().map(one).collect();
+    format!("fps={rate:.6}:start_time=0,select='{}',settb=AVTB,setpts=N/({rate:.6}*TB),", sum(&all))
+}
+
+/// The same for the sound, from one label to another one. Groups keep the work small for a file with many parts.
+fn picks_sound(from: &str, to: &str, picks: &[(f64, f64)], zero: f64) -> String {
+    const MOST: usize = 24;
+    let n = picks.len();
+    let groups: Vec<&[(f64, f64)]> = if n <= MOST { picks.chunks(1).collect() } else { picks.chunks(n.div_ceil(MOST)).collect() };
+    let mut graph = format!("[{from}]asplit={}", groups.len());
+    (0..groups.len()).for_each(|i| graph += &format!("[{to}i{i}]"));
+    graph.push(';');
+    for (i, g) in groups.iter().enumerate() {
+        let (a, last) = (g[0].0 - zero, g[g.len() - 1]);
+        let part = format!("[{to}i{i}]atrim=start={a:.4}:end={:.4}", last.0 + last.1 - zero);
+        if g.len() == 1 {
+            graph += &format!("{part},asetpts=PTS-STARTPTS[{to}o{i}];");
+        } else {
+            graph += &format!("{part}[{to}g{i}];");
+            graph += &picks_sound(&format!("{to}g{i}"), &format!("{to}o{i}"), g, zero);
+        }
+    }
+    (0..groups.len()).for_each(|i| graph += &format!("[{to}o{i}]"));
+    graph + &format!("concat=n={}:v=0:a=1[{to}];", groups.len())
+}
+
+/// The part of the file that a clip plays backwards, from the second `skip` of the clip on.
+fn back_part(clip: &Clip, seconds: f64, skip: f64) -> (f64, f64) {
+    let begun = (skip - clip.wait).max(0.0);
+    let end = (seconds - clip.start - begun * clip.speed).clamp(0.02, seconds.max(0.02));
+    let long = ((clip.len - clip.wait - begun) * clip.speed).clamp(0.02, end);
+    (end - long, long)
+}
+
+/// The color space of a video as FFmpeg writes it, for pictures that lost it in a pipe.
+fn color_tags(line: &str) -> String {
+    let inside = line.split_once(pixel_format(line)).and_then(|p| p.1.strip_prefix('(')?.split_once(')')).map_or("", |p| p.0);
+    let known = |t: &str| ["bt709", "smpte170m", "bt470bg", "bt2020nc"].contains(&t);
+    let space = inside.split(',').map(|t| t.trim().split('/').next().unwrap_or("")).find(|t| known(t));
+    space.map_or(String::new(), |s| format!("setparams=range=tv:colorspace={s},"))
+}
+
+/// The pictures of a clip that plays backwards. `most` is the longest side that they need.
+#[allow(clippy::too_many_arguments)]
+fn rewind(item: &Item, clip: &Clip, p: &Probe, fps: f64, skip: f64, most: Option<f64>, pixels: &'static str) -> rewind::Rewind {
+    let (w, h) = p.size().unwrap_or((1280, 720));
+    let k = most.map_or(1.0, |m| (m * item.touch.zoom.max(100) as f64 / 100.0 / w.min(h).max(1) as f64).min(1.0));
+    let side = |v: u32| (v as f64 * k).round() as u32;
+    let rate = own_rate(p).min(fps / clip.speed);
+    let (from, long) = back_part(clip, p.seconds, skip);
+    rewind::Rewind::new(&item.path, (side(w), side(h)), rate, pixels, from + long, long)
+}
+
+fn own_rate(p: &Probe) -> f64 {
+    p.video().and_then(Stream::fps).filter(|f| *f > 0.0 && *f <= 120.0).unwrap_or(30.0)
+}
+
+/// The sound of a clip from the label `from` to `to`, with everything that the user changed. `len` is its length
+/// after `skip` seconds of it are over.
+fn clip_sound((from, to): (&str, &str), clip: &Clip, touch: &Touch, picks: &[(f64, f64)], back: Option<f64>, skip: f64, len: f64) -> String {
+    let comma = |f: String| if f.is_empty() { f } else { format!(",{f}") };
+    let mut graph = format!("[{from}]aresample=48000:async=1:first_pts=0");
+    if let Some(long) = back {
+        // The sound can end before the pictures do, and that silence comes first now.
+        graph += &format!(",apad=whole_dur={long:.4},atrim=duration={long:.4},areverse,asetpts=PTS-STARTPTS");
+    }
+    if picks.len() > 1 {
+        graph += &format!("[{to}p];{}[{to}q]anull", picks_sound(&format!("{to}p"), &format!("{to}q"), picks, picks[0].0));
+    }
+    let quiet = quiet_start(clip.wait - skip);
+    let swell = comma(shifted(true, skip, &clip.swell().join(",")));
+    graph + &format!(",{}{quiet},apad,atrim=duration={len:.3}{swell}[{to}];", tape::changed(touch, clip, 48000, "stereo", skip))
+}
+
+/// The filters behind the fade for clips whose sound an effect can make too loud.
+fn soften(items: &[Item]) -> &'static str {
+    if items.iter().any(|i| tape::louder(&i.touch)) { ",alimiter=limit=0.98:level=0:latency=1" } else { "" }
+}
+
+/// A picture with its effect, from the label `from` to `to`.
+fn looked(from: &str, to: &str, touch: &Touch, size: (u32, u32), at: f64, pixels: &str) -> String {
+    let look = effects::look(touch.look, size, at, to).map_or("null".into(), |l| format!("{l},setsar=1,settb=AVTB,format={pixels}"));
+    format!("[{from}]{look}[{to}];")
+}
+
+/// The loudness of a clip for the option that makes all of them equal.
+fn level_part(clip: &Clip, item: &Item, seconds: f64) -> Clip {
+    let start = if item.touch.back { (seconds - clip.start - clip.len * clip.speed).max(0.0) } else { clip.start };
+    Clip { start, ..clip.clone() }
+}
+
 /// The merge from the second `from`, with the same frame, turns, fades and volumes as the new file.
 fn merged_film(items: &[Item], s: &Settings, from: f64, seconds: f64, limit: u32, cancel: &AtomicBool) -> Res<Film> {
     let probes = probe_all(items)?;
@@ -2077,25 +2258,21 @@ fn merged_film(items: &[Item], s: &Settings, from: f64, seconds: f64, limit: u32
     let level = s.on(Flag::MergeLevel);
     for ((item, clip), p) in items.iter().zip(&mut clips).zip(&probes) {
         if level && speaks(p) {
-            let len = clip.len;
-            heard(item, clip, level, false, s, cancel)?;
-            clip.len = len;
+            let mut ear = level_part(clip, item, p.seconds);
+            heard(item, &mut ear, level, false, s, cancel)?;
+            clip.gain = ear.gain;
         }
     }
     let over = widen(&mut clips, items);
+    let all = blocks(items, &clips, &over);
+    let over: Vec<f64> = all.iter().filter_map(|b| over.get(b.last).copied()).collect();
+    let clips: Vec<Clip> = all.iter().map(|b| b.clip.clone()).collect();
     let mixes = over.iter().any(|o| *o > 0.0);
     let (starts, end) = timeline(&clips, &over);
     let live = live(&clips, &starts, &over, from);
     let comma = |f: String| if f.is_empty() { f } else { format!(",{f}") };
     let fade = s.seconds(Num::MergeFade).min(end / 2.0);
     let ends = |name: &str| if fade > 0.0 { format!("{name}=t=in:d={fade:.3},{name}=t=out:st={:.3}:d={fade:.3}", end - fade) } else { String::new() };
-    let mut inputs = vec![];
-    for (i, skip) in &live {
-        let clip = &clips[*i];
-        let begun = (skip - clip.wait).max(0.0);
-        inputs.extend(["-ss".into(), format!("{:.3}", clip.start + begun * clip.speed), "-t".into(), format!("{:.3}", (clip.len - clip.wait - begun) * clip.speed)]);
-        inputs.extend(input(&items[*i].path));
-    }
     let n = live.len();
     // Joins the labels `x0`, `x1` and so on into `x`.
     let joined = |kind: &str| {
@@ -2108,8 +2285,9 @@ fn merged_film(items: &[Item], s: &Settings, from: f64, seconds: f64, limit: u32
         }
         let name = |k: usize| if k == 0 { format!("{kind}0") } else if k == n - 1 { kind.to_string() } else { format!("{kind}x{k}") };
         let one = |k: usize| {
-            let (d, at) = (over[live[k - 1].0], starts[live[k].0] - from);
-            let filter = if d <= 0.0 { plain_join(kind) } else if kind == "v" { mixed(&items[live[k - 1].0], d, at) } else { format!("acrossfade=d={d:.3}") };
+            let (b, at) = (live[k - 1].0, starts[live[k].0] - from);
+            let d = over[b];
+            let filter = if d <= 0.0 { plain_join(kind) } else if kind == "v" { mixed(&items[all[b].last], d, at) } else { format!("acrossfade=d={d:.3}") };
             format!("[{}][{kind}{k}]{filter}[{}];", name(k - 1), name(k))
         };
         (1..n).map(one).collect()
@@ -2118,42 +2296,77 @@ fn merged_film(items: &[Item], s: &Settings, from: f64, seconds: f64, limit: u32
     let sizes: Vec<_> = items.iter().zip(&probes).map(|(i, p)| upright(i, p)).collect();
     let size = small_size(frame_size(&sizes, s.num(Num::MergeFrame), s.num(Num::MergeShape)), limit);
     let fps = merged_fps(&probes.iter().collect::<Vec<_>>(), s.num(Num::MergeFps)).min(PREVIEW_FPS);
-    let mut graph = String::new();
-    for (k, (i, skip)) in live.iter().enumerate() {
-        graph += &format!("[{k}:v:0]{}{}null[t{k}];", clips[*i].skim(&fps), look_filter(&items[*i]));
-        graph += &fill_frame(&format!("t{k}"), &format!("s{k}"), sizes[*i], size, Fill::new(s), &items[*i].touch);
-        let len = clips[*i].len - skip;
-        let pace = clips[*i].slow();
-        let still = still_start(clips[*i].wait - skip);
-        graph += &format!("[s{k}]{pace}fps={fps}:start_time=0,tpad={still}stop=-1:stop_mode=clone,trim=duration={len:.3},setpts=PTS-STARTPTS,settb=AVTB,format=yuv420p[v{k}];");
+    let (mut graph, mut args, mut rewinds) = (String::new(), vec![], vec![]);
+    for (k, (b, skip)) in live.iter().enumerate() {
+        let (block, item, p) = (&all[*b], &items[all[*b].first], &probes[all[*b].first]);
+        let clip = &block.clip;
+        let mut head = String::new();
+        if item.touch.back {
+            let one = rewind(item, clip, p, fps, *skip, Some(size.0.max(size.1) as f64), "yuv420p");
+            args.extend(one.input());
+            rewinds.push(one);
+            head += "settb=AVTB,";
+            head += &p.video().map_or(String::new(), |v| color_tags(&v.line));
+        } else {
+            let picks = block.picks(*skip);
+            args.extend(picks_input(&item.path, &picks));
+            head += &picks_filter(&picks, own_rate(p));
+        }
+        graph += &format!("[{k}:v:0]{head}{}{}null[t{k}];", clip.skim(&fps), look_filter(item));
+        graph += &fill_frame(&format!("t{k}"), &format!("s{k}"), sizes[block.first], size, Fill::new(s), &item.touch);
+        let len = clip.len - skip;
+        let still = still_start(clip.wait - skip);
+        graph += &format!("[s{k}]{}fps={fps}:start_time=0,tpad={still}stop=-1:stop_mode=clone,trim=duration={len:.3},setpts=PTS-STARTPTS,settb=AVTB,format=yuv420p[w{k}];", clip.slow());
+        graph += &looked(&format!("w{k}"), &format!("v{k}"), &item.touch, size, *skip, "yuv420p");
     }
     graph += &joined("v");
     graph += &format!("[v]null{}[o]", comma(shifted(false, from, &ends("fade"))));
-    let mut args = inputs.clone();
     args.extend(["-filter_complex".into(), graph, "-map".into(), "[o]".into()]);
     pictures_out(&mut args, seconds);
-    film.pictures = Some(Pictures { args, maker: None, both: false, size, fps });
+    film.pictures = Some(Pictures { args, maker: None, both: false, size, fps, rewinds });
     if any_sound {
-        let form = "aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo";
-        let mut graph = String::new();
-        for (k, (i, skip)) in live.iter().enumerate() {
-            let len = clips[*i].len - skip;
-            if !speaks(&probes[*i]) {
-                graph += &format!("anullsrc=r=48000:cl=stereo,atrim=duration={:.3},{form}[a{k}];", len.max(0.1));
+        let (mut graph, mut args, mut count) = (String::new(), vec![], 0);
+        for (k, (b, skip)) in live.iter().enumerate() {
+            let (block, item, p) = (&all[*b], &items[all[*b].first], &probes[all[*b].first]);
+            let clip = &block.clip;
+            let len = clip.len - skip;
+            if !speaks(p) {
+                graph += &format!("anullsrc=r=48000:cl=stereo,atrim=duration={:.3},aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo[a{k}];", len.max(0.1));
                 continue;
             }
-            let swell = comma(shifted(true, *skip, &clips[*i].swell().join(",")));
-            let quiet = quiet_start(clips[*i].wait - skip);
-            graph += &format!("[{k}:a:0]aresample=48000:async=1:first_pts=0,{}{}{form}{quiet},apad,atrim=duration={len:.3}{swell}[a{k}];", clips[*i].tempo(), clips[*i].volume());
+            let back = item.touch.back.then(|| back_part(clip, p.seconds, *skip));
+            let picks = back.map_or_else(|| block.picks(*skip), |b| vec![b]);
+            args.extend(picks_input(&item.path, &picks));
+            graph += &clip_sound((&format!("{count}:a:0"), &format!("a{k}")), clip, &item.touch, &picks, back.map(|b| b.1), *skip, len);
+            count += 1;
         }
         graph += &joined("a");
-        graph += &format!("[a]anull{}[o]", comma(shifted(true, from, &ends("afade"))));
-        let mut args = inputs;
+        graph += &format!("[a]anull{}{}[o]", comma(shifted(true, from, &ends("afade"))), soften(items));
         args.extend(["-filter_complex".into(), graph, "-map".into(), "[o]".into()]);
         sound_out(&mut args, seconds);
         film.sound = Some(Sound { args, maker: None, more: vec![], both: false });
     }
     Ok(film)
+}
+
+/// A graph for many clips is longer than a command may be, so it goes into a file. The file goes away with this.
+pub struct Script(PathBuf);
+
+impl Drop for Script {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// Moves a long graph out of the arguments.
+pub fn shorten(args: &mut [String]) -> Option<Script> {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let at = args.iter().position(|a| a == "-filter_complex").filter(|i| args[i + 1].len() > 12_000)?;
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let file = std::env::temp_dir().join(format!("morphite-{}-{n}.txt", std::process::id()));
+    std::fs::write(&file, &args[at + 1]).ok()?;
+    (args[at], args[at + 1]) = ("-/filter_complex".into(), file.to_string_lossy().into_owned());
+    Some(Script(file))
 }
 
 /// The highest value of a sound in each part of a second, from 0 to 1.
@@ -2229,39 +2442,58 @@ pub fn merge_video(job: &Job, items: &[Item]) -> Res<Option<String>> {
     if level {
         for ((item, p), clip) in items.iter().zip(&probes).zip(&mut clips).filter(|((_, p), _)| audio(p).is_some()) {
             // The picture decides the length here.
-            let (len, _) = (clip.len, p.seconds);
-            listen(job, &item.path, clip, true, false)?;
-            clip.len = len;
+            let mut ear = level_part(clip, item, p.seconds);
+            listen(job, &item.path, &mut ear, true, false)?;
+            clip.gain = ear.gain;
         }
     }
     let over = widen(&mut clips, items);
     let (starts, end) = timeline(&clips, &over);
+    let places = cuts(&starts, &clips);
+    let all = blocks(items, &clips, &over);
+    let over: Vec<f64> = all.iter().filter_map(|b| over.get(b.last).copied()).collect();
+    let starts: Vec<f64> = all.iter().map(|b| starts[b.first]).collect();
     let deep = probes.iter().all(|p| depth(&p.video().unwrap().line) > 8 || pixel_format(&p.video().unwrap().line).contains("p10"));
     let pixels = if deep { "yuv420p10le" } else { "yuv420p" };
-    let mut a = vec![];
-    for (item, clip) in items.iter().zip(&clips) {
-        a.extend(clip.input(&item.path));
-    }
-    let marks = chapters(job, Flag::MergeChapters, &mut a, items.len(), items, &cuts(&starts, &clips), end)?;
-    let mut graph = String::new();
-    for (i, (p, clip)) in probes.iter().zip(&clips).enumerate() {
-        let (turn, pace) = (look_filter(&items[i]), clip.slow());
+    let (mut a, mut graph, mut rewinds) = (vec![], String::new(), vec![]);
+    let mut count = 0;
+    for (k, block) in all.iter().enumerate() {
+        let (i, clip) = (block.first, &block.clip);
+        let (item, p) = (&items[i], &probes[i]);
+        let picks = &block.picks;
+        let back = item.touch.back.then(|| back_part(clip, p.seconds, 0.0));
+        let mut head = String::new();
+        if back.is_some() {
+            let one = rewind(item, clip, p, fps, 0.0, None, pixels);
+            a.extend(one.input());
+            rewinds.push(one);
+            head += "settb=AVTB,";
+            head += &color_tags(&p.video().unwrap().line);
+        } else {
+            a.extend(if picks.len() > 1 { picks_input(&item.path, picks) } else { clip.input(&item.path) });
+            head += &picks_filter(picks, own_rate(p));
+        }
         // Every clip gets the exact length that the sound and the fades count with.
         let exact = if clip.len > 0.0 { format!("tpad={}stop=-1:stop_mode=clone,trim=duration={:.3},setpts=PTS-STARTPTS,", still_start(clip.wait), clip.len) } else { String::new() };
-        graph += &format!("[{i}:v:0]{}{turn}null[t{i}];", clip.skim(&fps));
-        graph += &fill_frame(&format!("t{i}"), &format!("s{i}"), sizes[i], (w, h), Fill::new(s), &items[i].touch);
-        graph += &format!("[s{i}]{pace}fps={fps}:start_time=0,{exact}settb=AVTB,format={pixels}[v{i}];");
-        if any_audio {
-            let form = "aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo";
-            if audio(p).is_some() {
-                let exact = if clip.len > 0.0 { format!("{},apad,atrim=duration={:.3}", quiet_start(clip.wait), clip.len) } else { String::new() };
-                graph += &format!("[{i}:a:0]aresample=48000:async=1:first_pts=0,{}{}{form}{exact}{}[a{i}];", clip.tempo(), clip.volume(), clip.swell().iter().map(|s| format!(",{s}")).collect::<String>());
-            } else {
-                graph += &format!("anullsrc=r=48000:cl=stereo,atrim=duration={:.3},{form}[a{i}];", clip.len.max(0.1));
+        graph += &format!("[{count}:v:0]{head}{}{}null[t{k}];", clip.skim(&fps), look_filter(item));
+        graph += &fill_frame(&format!("t{k}"), &format!("s{k}"), sizes[i], (w, h), Fill::new(s), &item.touch);
+        graph += &format!("[s{k}]{}fps={fps}:start_time=0,{exact}settb=AVTB,format={pixels}[w{k}];", clip.slow());
+        graph += &looked(&format!("w{k}"), &format!("v{k}"), &item.touch, (w, h), 0.0, pixels);
+        if any_audio && audio(p).is_some() {
+            if let Some(part) = back {
+                // The pictures come through a pipe, so the sound has an input of its own.
+                count += 1;
+                a.extend(picks_input(&item.path, &[part]));
             }
+            let from = format!("{count}:a:0");
+            graph += &clip_sound((&from, &format!("a{k}")), clip, &item.touch, picks, back.map(|b| b.1), 0.0, clip.len);
+        } else if any_audio {
+            graph += &format!("anullsrc=r=48000:cl=stereo,atrim=duration={:.3},aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo[a{k}];", clip.len.max(0.1));
         }
+        count += 1;
     }
-    let n = items.len();
+    let marks = chapters(job, Flag::MergeChapters, &mut a, count, items, &places, end)?;
+    let n = all.len();
     if n == 1 {
         graph += &format!("[v0]null[v];{}", if any_audio { "[a0]anull[a];" } else { "" });
     } else if over.iter().all(|o| *o <= 0.0) {
@@ -2275,7 +2507,7 @@ pub fn merge_video(job: &Job, items: &[Item]) -> Res<Option<String>> {
             let d = over[i - 1];
             let (mut picture, mut sound) = (plain_join("v"), plain_join("a"));
             if d > 0.0 {
-                picture = mixed(&items[i - 1], d, starts[i]);
+                picture = mixed(&items[all[i - 1].last], d, starts[i]);
                 sound = format!("acrossfade=d={d:.3}");
             }
             graph += &format!("[{}][v{i}]{picture}[{}];", name("v", i - 1), name("v", i));
@@ -2291,7 +2523,11 @@ pub fn merge_video(job: &Job, items: &[Item]) -> Res<Option<String>> {
             graph += &format!("[a]afade=t=in:d={d:.3},afade=t=out:st={:.3}:d={d:.3}[af];", end - d);
         }
     }
-    let label = |l: &str| format!("[{l}{}]", if d > 0.0 { "f" } else { "" });
+    let soft = if any_audio { soften(items) } else { "" };
+    if !soft.is_empty() {
+        graph += &format!("[a{0}]anull{soft}[as{0}];", if d > 0.0 { "f" } else { "" });
+    }
+    let label = |l: &str| format!("[{l}{}{}]", if l == "a" && !soft.is_empty() { "s" } else { "" }, if d > 0.0 { "f" } else { "" });
     let inks: Vec<Ink> = items.iter().flat_map(|i| i.inks.iter().cloned()).collect();
     let mut picture = label("v");
     if !inks.is_empty() {
@@ -2312,11 +2548,17 @@ pub fn merge_video(job: &Job, items: &[Item]) -> Res<Option<String>> {
         a.extend(["-map".into(), label("a")]);
         push_codec(&mut a, 1, &merged_sound(to, 0, 48000, 2));
     }
+    if over.iter().any(|o| *o > 0.0) {
+        // A transition can add one picture at the end.
+        a.extend(["-t".into(), format!("{end:.3}")]);
+    }
     a.extend(marks);
     title(job, &mut a);
     if matches!(to, "mp4" | "mov" | "m4v") {
         a.extend(strings(&["-movflags", "+faststart"]));
     }
+    let _script = shorten(&mut a);
+    let _pipes = rewinds.into_iter().map(rewind::Rewind::start).collect::<Res<Vec<_>>>()?;
     run(job, end, &a, &out)?;
     let why = if !alike && plain { ", because the files differ" } else { "" };
     Ok(Some(format!("Encoded again at quality {quality} and {w}x{h}{why}")))
@@ -2392,6 +2634,24 @@ mod merge_tests {
         assert_eq!(timeline(&clips, &over), (vec![0.0, 9.5, 10.0], 18.0));
         let shares = Shares { starts: &[0.0, 9.5, 10.0], clips: &clips, over: &over };
         assert_eq!(shares.at(9.75).iter().map(|s| (s.0, s.2)).collect::<Vec<_>>(), [(0, 0.5), (1, 0.5)]);
+    }
+
+    #[test]
+    fn parts_of_a_file_share_an_input() {
+        let part = |path: &str, part: &str| Item { path: path.into(), part: part.into(), ..Default::default() };
+        let mut items = vec![part("a", "0-2"), part("a", "3-4"), part("a", "4-6"), part("b", "0-1"), part("a", "1-2")];
+        items[2].touch.fall = 5;
+        let clips: Vec<Clip> = [(0.0, 2.0), (3.0, 1.0), (4.0, 2.0), (0.0, 1.0), (1.0, 1.0)].map(|(start, len)| Clip { start, ..Clip::of(len) }).into();
+        let all = blocks(&items, &clips, &[0.0; 4]);
+        assert_eq!(all.iter().map(|b| (b.first, b.last, b.clip.len)).collect::<Vec<_>>(), [(0, 2, 5.0), (3, 3, 1.0), (4, 4, 1.0)]);
+        assert_eq!((all[0].picks.clone(), all[0].picks(2.5)), (vec![(0.0, 2.0), (3.0, 3.0)], vec![(3.5, 2.5)]));
+        assert!(picks_filter(&all[0].picks, 10.0).contains("between(n,0,19)+between(n,30,59)"));
+        let many: Vec<String> = (0..280).map(|i| i.to_string()).collect();
+        assert!(sum(&many).split(['(', ')']).all(|row| row.matches('+').count() < 100));
+        // A transition or another speed needs an input of its own.
+        assert_eq!(blocks(&items, &clips, &[1.0, 0.0, 0.0, 0.0])[0].last, 0);
+        items[1].touch.speed = 200;
+        assert_eq!(blocks(&items, &clips, &[0.0; 4]).len(), 5);
     }
 
     #[test]
