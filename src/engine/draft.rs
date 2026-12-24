@@ -254,7 +254,7 @@ impl Desk {
                     Page::Open(doc) => doc.clone(),
                     Page::Large(path) => read(path, &item.name())?,
                 };
-                sources.push(pages::Source { doc, name: item.name(), part: item.part.clone(), turn: item.turn, inks: vec![] });
+                sources.push(pages::Source { doc, name: item.name(), part: item.part.clone(), turn: item.turn, inks: vec![], papers: item.papers.clone() });
             }
             self.joined = Some((ask.items.clone(), layout, pages::join(sources, &layout)?));
         }

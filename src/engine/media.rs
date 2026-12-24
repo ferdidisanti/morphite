@@ -2,7 +2,7 @@
 
 use super::draft::At;
 use super::ink::{self, Ink};
-use super::merge::{Item, SPEEDS, Touch};
+use super::merge::{Item, Join, LONGEST_JOIN, SPEEDS, Touch};
 use super::{Job, Res, process};
 use crate::formats::Family;
 use crate::settings::{Flag, Num, Paint, Settings};
@@ -1081,7 +1081,7 @@ mod tests {
 
     #[test]
     fn speed_and_volume() {
-        let clip = |speed, loud| Clip { start: 0.0, len: 1.0, cut: false, gain: 0.0, speed, loud, goes_on: false, rise: 0.0, fall: 0.0 };
+        let clip = |speed, loud| Clip { speed, loud, ..Clip::of(1.0) };
         let product = |f: String| f.split(',').filter_map(|p| p.strip_prefix("atempo=")?.parse::<f64>().ok()).product::<f64>();
         for speed in [0.1, 0.5, 0.75, 1.0, 1.8, 2.0, 5.0, 10.0, 30.0] {
             assert!((product(clip(speed, 1.0).tempo()) - speed).abs() < 1e-4, "{speed}");
@@ -1094,20 +1094,17 @@ mod tests {
 
     #[test]
     fn shares_of_joined_clips() {
-        let clip = |len| Clip { start: 0.0, len, cut: false, gain: 0.0, speed: 1.0, loud: 1.0, goes_on: false, rise: 0.0, fall: 0.0 };
-        let clips = [clip(4.0), clip(4.0)];
+        let clips = [Clip::of(4.0), Clip::of(4.0)];
         let (over, none) = ([2.0], [0.0]);
         let (starts, end) = timeline(&clips, &over);
         assert_eq!(end, 6.0);
-        let cross = Shares { starts: &starts, clips: &clips, over: &over, half: 0.0 };
+        let cross = Shares { starts: &starts, clips: &clips, over: &over };
         assert_eq!(cross.at(1.0), [(0, 1.0, 1.0)]);
         assert_eq!(cross.at(2.5), [(0, 2.5, 0.75), (1, 0.5, 0.25)]);
         assert_eq!(cross.at(5.5), [(1, 3.5, 1.0)]);
         let (starts, _) = timeline(&clips, &none);
-        let black = Shares { starts: &starts, clips: &clips, over: &none, half: 1.0 };
-        assert_eq!(black.at(0.0), [(0, 0.0, 1.0)]);
-        assert_eq!(black.at(3.5), [(0, 3.5, 0.5)]);
-        assert_eq!(black.at(4.25), [(1, 0.25, 0.25)]);
+        let cut = Shares { starts: &starts, clips: &clips, over: &none };
+        assert_eq!((cut.at(3.5), cut.at(4.25)), (vec![(0, 3.5, 1.0)], vec![(1, 0.25, 1.0)]));
     }
 
     #[test]
@@ -1195,14 +1192,17 @@ struct Clip {
     speed: f64,
     /// The volume that the user chose, where 1 keeps it.
     loud: f64,
-    /// The next clip shows what follows in the same file, so no fade goes between them.
-    goes_on: bool,
     /// The seconds that the sound of this clip fades in and out.
     rise: f64,
     fall: f64,
 }
 
 impl Clip {
+    /// A whole file of this length, without a change.
+    fn of(len: f64) -> Clip {
+        Clip { start: 0.0, len, cut: false, gain: 0.0, speed: 1.0, loud: 1.0, rise: 0.0, fall: 0.0 }
+    }
+
     /// The fades of the sound that the user gave this clip.
     fn swell(&self) -> Vec<String> {
         let mut all = vec![];
@@ -1271,24 +1271,9 @@ fn clips(items: &[Item], probes: &[Probe]) -> Res<Vec<Clip>> {
     let clip = |(i, p): (&Item, &Probe)| {
         let (start, end) = time_part(&i.part, p.seconds).map_err(|e| format!("{}: {e}", i.name()))?;
         let speed = i.touch.speed.clamp(SPEEDS.0, SPEEDS.1) as f64 / 100.0;
-        Ok(Clip { start, len: (end - start) / speed, cut: start > 0.0 || end < p.seconds - 0.05, gain: 0.0, speed, loud: i.touch.gain(), goes_on: false, rise: i.touch.rise.max(0) as f64 / 10.0, fall: i.touch.fall.max(0) as f64 / 10.0 })
+        Ok(Clip { start, len: (end - start) / speed, cut: start > 0.0 || end < p.seconds - 0.05, gain: 0.0, speed, loud: i.touch.gain(), rise: i.touch.rise.max(0) as f64 / 10.0, fall: i.touch.fall.max(0) as f64 / 10.0 })
     };
-    let mut all = items.iter().zip(probes).map(clip).collect::<Res<Vec<_>>>()?;
-    link(items, &mut all);
-    Ok(all)
-}
-
-/// Marks the clips that the next one goes on from.
-fn link(items: &[Item], clips: &mut [Clip]) {
-    for i in 1..clips.len() {
-        let end = clips[i - 1].start + clips[i - 1].len * clips[i - 1].speed;
-        clips[i - 1].goes_on = items[i - 1].path == items[i].path && goes_on(end, clips[i].start);
-    }
-}
-
-/// True if a part of a file that starts at `next` follows the one that ends at `end`.
-pub fn goes_on(end: f64, next: f64) -> bool {
-    (end - next).abs() < 0.002
+    items.iter().zip(probes).map(clip).collect()
 }
 
 /// The loudness that level files get, as music services use it for speech and music alike.
@@ -1404,9 +1389,14 @@ fn timeline(clips: &[Clip], over: &[f64]) -> (Vec<f64>, f64) {
     (starts, at)
 }
 
-/// The overlap of each clip with the next one. A short clip cannot give more than half of itself.
-fn overlaps(clips: &[Clip], wish: f64) -> Vec<f64> {
-    clips.windows(2).map(|w| if w[0].goes_on { 0.0 } else { wish.min(w[0].len / 2.0).min(w[1].len / 2.0) }).collect()
+/// The overlap of each clip with the next one for the wish of each. A short clip cannot give more than half of itself.
+fn overlaps(clips: &[Clip], wish: impl Fn(usize) -> f64) -> Vec<f64> {
+    clips.windows(2).enumerate().map(|(i, w)| wish(i).min(w[0].len / 2.0).min(w[1].len / 2.0)).collect()
+}
+
+/// The seconds of a transition.
+fn long(join: Option<Join>) -> f64 {
+    join.map_or(0.0, |j| j.tenths.clamp(1, LONGEST_JOIN) as f64 / 10.0)
 }
 
 /// The sizes of `Num::MergeFrame` in the order of the slider: the value, the name, and the shorter side, if it is fixed.
@@ -1529,6 +1519,7 @@ fn placed(long: f64, frame: u32, at: i32) -> (f64, f64, u32, u32) {
 /// The filters that put a video of any shape into the frame, from the label `[from]` to `[to]`.
 fn fill_frame(from: &str, to: &str, size: (u32, u32), frame: (u32, u32), fill: Fill, touch: &Touch) -> String {
     let (w, h) = frame;
+    let color = touch.bars.unwrap_or(fill.color);
     let ratio = size.0 as f64 / size.1.max(1) as f64;
     let alike = (ratio * h as f64 / w as f64 - 1.0).abs() < 0.01;
     if (touch.zoom, touch.x, touch.y) != (100, 0, 0) {
@@ -1544,7 +1535,7 @@ fn fill_frame(from: &str, to: &str, size: (u32, u32), frame: (u32, u32), fill: F
         // Only the part that shows gets scaled, so a large zoom takes no more time.
         let part = format!("crop=iw*{pw:.6}:ih*{ph:.6}:iw*{x:.6}:ih*{y:.6},scale={dw}:{dh}:flags=lanczos,setsar=1");
         if fill.way != 1 || (dw, dh) == (w, h) {
-            return format!("[{from}]{part},pad={w}:{h}:{dx}:{dy}:color=0x{:06X},setsar=1[{to}];", fill.color);
+            return format!("[{from}]{part},pad={w}:{h}:{dx}:{dy}:color=0x{color:06X},setsar=1[{to}];");
         }
         let small = |v: u32| (v / 16 * 2).max(2);
         let (sw, sh) = (small(w), small(h));
@@ -1567,7 +1558,7 @@ fn fill_frame(from: &str, to: &str, size: (u32, u32), frame: (u32, u32), fill: F
             )
         }
         2 => format!("[{from}]scale={w}:{h}:force_original_aspect_ratio=increase:flags=lanczos,crop={w}:{h},setsar=1[{to}];"),
-        _ => format!("[{from}]scale={w}:{h}:force_original_aspect_ratio=decrease:flags=lanczos,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=0x{:06X},setsar=1[{to}];", fill.color),
+        _ => format!("[{from}]scale={w}:{h}:force_original_aspect_ratio=decrease:flags=lanczos,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=0x{color:06X},setsar=1[{to}];"),
     }
 }
 
@@ -1595,11 +1586,10 @@ fn look_filter(item: &Item) -> String {
 }
 
 /// The starts of the clips in a merged video and its length. The window uses this for its timeline.
-/// Each clip has its length, and says if the next one goes on from it.
-pub fn clip_times(parts: &[(f64, bool)], s: &Settings) -> (Vec<f64>, f64) {
-    let clips: Vec<Clip> = parts.iter().map(|(len, goes_on)| Clip { start: 0.0, len: *len, cut: false, gain: 0.0, speed: 1.0, loud: 1.0, goes_on: *goes_on, rise: 0.0, fall: 0.0 }).collect();
-    let over = if s.num(Num::MergeJoin) == 1 { overlaps(&clips, s.seconds(Num::MergeCross)) } else { vec![] };
-    timeline(&clips, &over)
+/// Each clip has its length and its transition to the next one.
+pub fn clip_times(parts: &[(f64, Option<Join>)]) -> (Vec<f64>, f64) {
+    let clips: Vec<Clip> = parts.iter().map(|p| Clip::of(p.0)).collect();
+    timeline(&clips, &overlaps(&clips, |i| long(parts[i].1)))
 }
 
 /// One small frame of a video for the timeline.
@@ -1680,13 +1670,11 @@ pub struct Reel {
     peaks: HashMap<PathBuf, Vec<f32>>,
 }
 
-/// How strong a clip is at a second of itself, from its place in the join and its fades.
+/// How strong a clip is at a second of itself, from its place in the join.
 struct Shares<'a> {
     starts: &'a [f64],
     clips: &'a [Clip],
     over: &'a [f64],
-    /// Each clip fades through black or silence on its own for this long.
-    half: f64,
 }
 
 impl Shares<'_> {
@@ -1699,19 +1687,12 @@ impl Shares<'_> {
                 continue;
             }
             let mut share: f64 = 1.0;
-            let half = self.half.min(clip.len / 2.0);
             let before = if i > 0 { self.over[i - 1].max(0.0) } else { 0.0 };
             let after = self.over.get(i).copied().unwrap_or(0.0).max(0.0);
             if own < before {
                 share = own / before;
             } else if clip.len - own < after {
                 share = (clip.len - own) / after;
-            }
-            if half > 0.0 && i > 0 && !self.clips[i - 1].goes_on {
-                share = share.min(own / half);
-            }
-            if half > 0.0 && i + 1 < self.clips.len() && !clip.goes_on {
-                share = share.min((clip.len - own) / half);
             }
             all.push((i, own, share));
         }
@@ -1733,9 +1714,7 @@ impl Reel {
 
     fn clips(&self, items: &[Item]) -> Res<Vec<Clip>> {
         let one = |i: &Item| clips(std::slice::from_ref(i), std::slice::from_ref(&self.probes[&i.path])).map(|mut c| c.remove(0));
-        let mut all = items.iter().map(one).collect::<Res<Vec<_>>>()?;
-        link(items, &mut all);
-        Ok(all)
+        items.iter().map(one).collect()
     }
 
     /// Draws the new video at one place, with the frame, the turns and the fades of `merge_video`.
@@ -1744,38 +1723,36 @@ impl Reel {
         let clips = self.clips(items)?;
         let sizes: Vec<_> = items.iter().map(|i| upright(i, &self.probes[&i.path])).collect();
         let frame = frame_size(&sizes, s.num(Num::MergeFrame), s.num(Num::MergeShape));
-        let (join, cross) = (s.num(Num::MergeJoin), s.seconds(Num::MergeCross));
-        let over = if join == 1 { overlaps(&clips, cross) } else { vec![0.0; clips.len() - 1] };
+        let over = overlaps(&clips, |i| long(items[i].join));
         let (starts, seconds) = timeline(&clips, &over);
-        let half = if join == 2 { cross / 2.0 } else { 0.0 };
         let fade = s.seconds(Num::MergeFade).min(seconds / 2.0);
         let place = match at {
             // A little after the start, where the file shows without a fade.
             At::File(i) => {
                 let i = i.min(clips.len() - 1);
-                let lead = if i > 0 { over[i - 1].max(half) } else { fade };
+                let lead = if i > 0 { over[i - 1] } else { fade };
                 starts[i] + (lead + 1.0).min((clips[i].len / 2.0).max(lead))
             }
             At::Place(p) => p,
         };
         let place = place.clamp(0.0, (seconds - 0.1).max(0.0));
-        let mut sum: Vec<f32> = vec![];
-        let mut shape = (0, 0);
-        for (i, own, share) in (Shares { starts: &starts, clips: &clips, over: &over, half }).at(place) {
-            let second = clips[i].start + own * clips[i].speed;
-            // The last frame can start a little before the end of the clip.
-            let earlier = (second - 0.5).max(clips[i].start);
-            let get = |t| merged_frame(&items[i], t, sizes[i], frame, Fill::new(s), limit);
-            let img = get(second).or_else(|| get(earlier)).ok_or_else(|| format!("Cannot read {}", items[i].name()))?.to_rgb8();
-            shape = img.dimensions();
-            sum.resize(img.as_raw().len(), 0.0);
-            for (to, from) in sum.iter_mut().zip(img.as_raw()) {
-                *to += *from as f32 * share as f32;
-            }
-        }
+        let shares = Shares { starts: &starts, clips: &clips, over: &over }.at(place);
+        // `earlier` is for the last frame, which can start a little before the end of the clip.
+        let shown = |earlier: f64| {
+            let one = |(i, own, _): &(usize, f64, f64)| {
+                let second = (clips[*i].start + own * clips[*i].speed - earlier).max(clips[*i].start);
+                (&items[*i], second, sizes[*i])
+            };
+            // Inside a transition two clips show. The share of the second one says how far it is.
+            let join = shares.last().filter(|_| shares.len() > 1).and_then(|l| Some((items[l.0 - 1].join?, l.2)));
+            let from = shares.len().saturating_sub(if join.is_some() { 2 } else { 1 });
+            merged_frame(&shares[from..].iter().map(one).collect::<Vec<_>>(), join, frame, Fill::new(s), limit)
+        };
+        let mut picture = shown(0.0).or_else(|| shown(0.5)).ok_or("Cannot read the video")?.to_rgb8();
         let dim = if fade > 0.0 { (place / fade).min((seconds - place) / fade).clamp(0.0, 1.0) } else { 1.0 };
-        let bytes = sum.iter().map(|v| (v * dim as f32).round().min(255.0) as u8).collect();
-        let picture = image::RgbImage::from_raw(shape.0, shape.1, bytes).filter(|_| shape.0 > 0).ok_or("Cannot read the video")?;
+        if dim < 1.0 {
+            picture.iter_mut().for_each(|v| *v = (*v as f64 * dim).round() as u8);
+        }
         Ok(MergedFrame { picture: picture.into(), place, seconds, starts })
     }
 
@@ -1798,13 +1775,13 @@ impl Reel {
         let gap = s.seconds(Num::MergeSoundCross);
         let join = s.num(Num::MergeSoundJoin);
         let over = match join {
-            1 => overlaps(&clips, gap),
+            1 => overlaps(&clips, |_| gap),
             2 => vec![-gap; clips.len() - 1],
             _ => vec![0.0; clips.len() - 1],
         };
         let (starts, end) = timeline(&clips, &over);
         let fade = s.seconds(Num::MergeFade).min(end / 2.0);
-        let shares = Shares { starts: &starts, clips: &clips, over: &over, half: 0.0 };
+        let shares = Shares { starts: &starts, clips: &clips, over: &over };
         let step = end / COLUMNS as f64;
         // Every column looks at each value in it, so that a short loud sound stays visible.
         let looks = ((step * PEAKS as f64).ceil() as usize).clamp(1, 4000);
@@ -1828,13 +1805,29 @@ impl Reel {
     }
 }
 
-/// One frame of a video inside the frame of the merge.
-fn merged_frame(item: &Item, second: f64, size: (u32, u32), frame: (u32, u32), fill: Fill, limit: u32) -> Option<image::DynamicImage> {
+/// One frame of a clip inside the frame of the merge, or of two clips and the part of their transition that is over.
+/// Each clip has its second and its size.
+fn merged_frame(clips: &[(&Item, f64, (u32, u32))], join: Option<(Join, f64)>, frame: (u32, u32), fill: Fill, limit: u32) -> Option<image::DynamicImage> {
     let k = (limit as f64 / frame.0.max(frame.1) as f64).min(1.0);
     let small = |v: u32| ((v as f64 * k).round() as u32).max(2);
     let mut cmd = process::command(process::ffmpeg()?);
-    cmd.args(["-v", "error", "-ss", &format!("{second:.3}")]).args(input(&item.path));
-    let graph = format!("[0:v:0]{}null[t];{}[s]scale={}:{}:flags=lanczos[o]", look_filter(item), fill_frame("t", "s", size, frame, fill, &item.touch), small(frame.0), small(frame.1));
+    cmd.args(["-v", "error"]);
+    let mut graph = String::new();
+    for (i, (item, second, size)) in clips.iter().enumerate() {
+        cmd.args(["-ss", &format!("{second:.3}")]).args(input(&item.path));
+        let filled = fill_frame(&format!("t{i}"), &format!("s{i}"), *size, frame, fill, &item.touch);
+        graph += &format!("[{i}:v:0]{}null[t{i}];{filled}[s{i}]scale={}:{}:flags=lanczos[o{i}];", look_filter(item), small(frame.0), small(frame.1));
+    }
+    match join {
+        Some((join, part)) => {
+            // Each clip becomes a video of one still frame. The length makes its second picture the wanted part.
+            for i in 0..2 {
+                graph += &format!("[o{i}]fps=25:start_time=0,trim=end_frame=1,tpad=stop=3:stop_mode=clone,settb=AVTB,format=yuv420p[p{i}];");
+            }
+            graph += &format!("[p0][p1]xfade=transition={}:duration={:.4}:offset=0,trim=start_frame=1[o]", join.filter(), (0.04 / part.clamp(0.001, 1.0)).max(0.04));
+        }
+        None => graph += "[o0]null[o]",
+    }
     cmd.args(["-filter_complex", &graph, "-map", "[o]", "-frames:v", "1", "-f", "image2pipe", "-c:v", "bmp", "-"]);
     image::load_from_memory(&process::output(&mut cmd)?.0).ok()
 }
@@ -2049,13 +2042,18 @@ fn live(clips: &[Clip], starts: &[f64], over: &[f64], from: f64) -> Vec<(usize, 
     let last = clips.len() - 1;
     let plays = |i: &usize| {
         let ended = starts[*i] + clips[*i].len <= from + 0.05;
-        // Inside a crossfade only the next clip plays.
+        // Inside a transition only the next clip plays.
         *i == last || !ended && !(over[*i] > 0.0 && from > starts[*i + 1])
     };
     (0..clips.len()).filter(plays).map(|i| (i, (from - starts[i]).clamp(0.0, (clips[i].len - 0.05).max(0.0)))).collect()
 }
 
-/// Joins two clips without a crossfade, while others have one. A crossfade needs this time base behind it.
+/// The filter for the transition of a clip to the next one, which starts at the second `at`.
+fn mixed(item: &Item, seconds: f64, at: f64) -> String {
+    format!("xfade=transition={}:duration={seconds:.3}:offset={at:.3}", item.join.unwrap_or_default().filter())
+}
+
+/// Joins two clips without a transition, while others have one. A transition needs this time base behind it.
 fn plain_join(kind: &str) -> String {
     if kind == "v" { "concat=n=2:v=1:a=0,settb=AVTB".into() } else { "concat=n=2:v=0:a=1".into() }
 }
@@ -2083,31 +2081,18 @@ fn merged_film(items: &[Item], s: &Settings, from: f64, seconds: f64, limit: u32
             }
         }
     }
-    let (join, cross) = if video { (s.num(Num::MergeJoin), s.seconds(Num::MergeCross)) } else { (s.num(Num::MergeSoundJoin), s.seconds(Num::MergeSoundCross)) };
+    let (join, cross) = (s.num(Num::MergeSoundJoin), s.seconds(Num::MergeSoundCross));
     let over = match join {
-        1 => overlaps(&clips, cross),
-        2 if !video => vec![-cross; clips.len() - 1],
+        _ if video => overlaps(&clips, |i| long(items[i].join)),
+        1 => overlaps(&clips, |_| cross),
+        2 => vec![-cross; clips.len() - 1],
         _ => vec![0.0; clips.len() - 1],
     };
+    let mixes = over.iter().any(|o| *o > 0.0);
     let (starts, end) = timeline(&clips, &over);
     let live = live(&clips, &starts, &over, from);
     // After the end of a clip, the silence before the next one can still last.
     let lead = (starts[live[0].0] - from).max(0.0);
-    let dip = if video && join == 2 { cross / 2.0 } else { 0.0 };
-    let dips = |name: &str, i: usize| {
-        let half = dip.min(clips[i].len / 2.0);
-        let mut all = vec![];
-        if half > 0.0 && i > 0 && !clips[i - 1].goes_on {
-            all.push(format!("{name}=t=in:d={half:.3}"));
-        }
-        if half > 0.0 && i + 1 < clips.len() && !clips[i].goes_on {
-            all.push(format!("{name}=t=out:st={:.3}:d={half:.3}", clips[i].len - half));
-        }
-        if name == "afade" {
-            all.extend(clips[i].swell());
-        }
-        all.join(",")
-    };
     let comma = |f: String| if f.is_empty() { f } else { format!(",{f}") };
     let fade = s.seconds(Num::MergeFade).min(end / 2.0);
     let ends = |name: &str| if fade > 0.0 { format!("{name}=t=in:d={fade:.3},{name}=t=out:st={:.3}:d={fade:.3}", end - fade) } else { String::new() };
@@ -2122,14 +2107,14 @@ fn merged_film(items: &[Item], s: &Settings, from: f64, seconds: f64, limit: u32
         if n == 1 {
             return format!("[{kind}0]{}[{kind}];", if kind == "v" { "null" } else { "anull" });
         }
-        if join != 1 {
+        if !mixes {
             let all: String = (0..n).map(|k| format!("[{kind}{k}]")).collect();
             return format!("{all}concat=n={n}:v={}:a={}[{kind}];", (kind == "v") as u8, (kind == "a") as u8);
         }
         let name = |k: usize| if k == 0 { format!("{kind}0") } else if k == n - 1 { kind.to_string() } else { format!("{kind}x{k}") };
         let one = |k: usize| {
             let (d, at) = (over[live[k - 1].0], starts[live[k].0] - from);
-            let filter = if d <= 0.0 { plain_join(kind) } else if kind == "v" { format!("xfade=transition=fade:duration={d:.3}:offset={at:.3}") } else { format!("acrossfade=d={d:.3}{option}") };
+            let filter = if d <= 0.0 { plain_join(kind) } else if kind == "v" { mixed(&items[live[k - 1].0], d, at) } else { format!("acrossfade=d={d:.3}{option}") };
             format!("[{}][{kind}{k}]{filter}[{}];", name(k - 1), name(k))
         };
         (1..n).map(one).collect()
@@ -2144,8 +2129,8 @@ fn merged_film(items: &[Item], s: &Settings, from: f64, seconds: f64, limit: u32
             graph += &format!("[{k}:v:0]{}{}null[t{k}];", clips[*i].skim(&fps), look_filter(&items[*i]));
             graph += &fill_frame(&format!("t{k}"), &format!("s{k}"), sizes[*i], size, Fill::new(s), &items[*i].touch);
             let len = clips[*i].len - skip;
-            let (dips, pace) = (comma(shifted(false, *skip, &dips("fade", *i))), clips[*i].slow());
-            graph += &format!("[s{k}]{pace}fps={fps}:start_time=0,tpad=stop=-1:stop_mode=clone,trim=duration={len:.3},setpts=PTS-STARTPTS,settb=AVTB,format=yuv420p{dips}[v{k}];");
+            let pace = clips[*i].slow();
+            graph += &format!("[s{k}]{pace}fps={fps}:start_time=0,tpad=stop=-1:stop_mode=clone,trim=duration={len:.3},setpts=PTS-STARTPTS,settb=AVTB,format=yuv420p[v{k}];");
         }
         graph += &joined("v", "");
         graph += &format!("[v]null{}[o]", comma(shifted(false, from, &ends("fade"))));
@@ -2163,9 +2148,9 @@ fn merged_film(items: &[Item], s: &Settings, from: f64, seconds: f64, limit: u32
                 graph += &format!("anullsrc=r=48000:cl=stereo,atrim=duration={:.3},{form}[a{k}];", len.max(0.1));
                 continue;
             }
-            let dips = comma(shifted(true, *skip, &dips("afade", *i)));
+            let swell = comma(shifted(true, *skip, &clips[*i].swell().join(",")));
             let pause = if !video && join == 2 && k + 1 < n { format!(",apad=pad_dur={cross:.3}") } else { String::new() };
-            graph += &format!("[{k}:a:0]aresample=48000:async=1:first_pts=0,{}{}{form},apad,atrim=duration={len:.3}{dips}{pause}[a{k}];", clips[*i].tempo(), clips[*i].volume());
+            graph += &format!("[{k}:a:0]aresample=48000:async=1:first_pts=0,{}{}{form},apad,atrim=duration={len:.3}{swell}{pause}[a{k}];", clips[*i].tempo(), clips[*i].volume());
         }
         graph += &joined("a", if video { "" } else { ":c1=qsin:c2=qsin" });
         let wait = if lead > 0.0 { format!(",adelay={:.0}:all=1", lead * 1000.0) } else { String::new() };
@@ -2211,7 +2196,7 @@ pub fn merge_video(job: &Job, items: &[Item]) -> Res<Option<String>> {
     let (w, h) = frame_size(&sizes, s.num(Num::MergeFrame), s.num(Num::MergeShape));
     let all: Vec<&Probe> = probes.iter().collect();
     let (own_fps, fps) = (merged_fps(&all, 0), merged_fps(&all, s.num(Num::MergeFps)));
-    let (join, fade) = (s.num(Num::MergeJoin), s.seconds(Num::MergeFade));
+    let fade = s.seconds(Num::MergeFade);
     let level = s.on(Flag::MergeLevel) && !mute;
 
     let same_video = probes.iter().all(|p| {
@@ -2221,7 +2206,7 @@ pub fn merge_video(job: &Job, items: &[Item]) -> Res<Option<String>> {
     let a0 = audio(first);
     let alike = same_video && probes.iter().all(|p| audio(p) == a0);
     let round = |(w, h): (u32, u32)| (w + w % 2, h + h % 2);
-    let plain = join == 0
+    let plain = items[..items.len() - 1].iter().all(|i| i.join.is_none())
         && fade == 0.0
         && !level
         && fps == own_fps
@@ -2256,8 +2241,7 @@ pub fn merge_video(job: &Job, items: &[Item]) -> Res<Option<String>> {
             clip.len = len;
         }
     }
-    let cross = s.seconds(Num::MergeCross);
-    let over = if join == 1 { overlaps(&clips, cross) } else { vec![0.0; clips.len() - 1] };
+    let over = overlaps(&clips, |i| long(items[i].join));
     let (starts, end) = timeline(&clips, &over);
     let deep = probes.iter().all(|p| depth(&p.video().unwrap().line) > 8 || pixel_format(&p.video().unwrap().line).contains("p10"));
     let pixels = if deep { "yuv420p10le" } else { "yuv420p" };
@@ -2274,27 +2258,12 @@ pub fn merge_video(job: &Job, items: &[Item]) -> Res<Option<String>> {
         let exact = if clip.len > 0.0 { format!("tpad=stop=-1:stop_mode=clone,trim=duration={:.3},setpts=PTS-STARTPTS,", clip.len) } else { String::new() };
         graph += &format!("[{i}:v:0]{}{turn}null[t{i}];", clip.skim(&fps));
         graph += &fill_frame(&format!("t{i}"), &format!("s{i}"), sizes[i], (w, h), Fill::new(s), &items[i].touch);
-        // Through black, each clip fades on its own and none overlap.
-        let half = if join == 2 { (cross / 2.0).min(clip.len / 2.0) } else { 0.0 };
-        let dip = |name: &str| {
-            let mut f = String::new();
-            if half > 0.0 && i > 0 && !clips[i - 1].goes_on {
-                f += &format!(",{name}=t=in:d={half:.3}");
-            }
-            if half > 0.0 && i + 1 < items.len() && !clip.goes_on {
-                f += &format!(",{name}=t=out:st={:.3}:d={half:.3}", clip.len - half);
-            }
-            if name == "afade" {
-                clip.swell().iter().for_each(|s| f += &format!(",{s}"));
-            }
-            f
-        };
-        graph += &format!("[s{i}]{pace}fps={fps}:start_time=0,{exact}settb=AVTB,format={pixels}{}[v{i}];", dip("fade"));
+        graph += &format!("[s{i}]{pace}fps={fps}:start_time=0,{exact}settb=AVTB,format={pixels}[v{i}];");
         if any_audio {
             let form = "aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo";
             if audio(p).is_some() {
                 let exact = if clip.len > 0.0 { format!(",apad,atrim=duration={:.3}", clip.len) } else { String::new() };
-                graph += &format!("[{i}:a:0]aresample=48000:async=1:first_pts=0,{}{}{form}{exact}{}[a{i}];", clip.tempo(), clip.volume(), dip("afade"));
+                graph += &format!("[{i}:a:0]aresample=48000:async=1:first_pts=0,{}{}{form}{exact}{}[a{i}];", clip.tempo(), clip.volume(), clip.swell().iter().map(|s| format!(",{s}")).collect::<String>());
             } else {
                 graph += &format!("anullsrc=r=48000:cl=stereo,atrim=duration={:.3},{form}[a{i}];", clip.len.max(0.1));
             }
@@ -2303,7 +2272,7 @@ pub fn merge_video(job: &Job, items: &[Item]) -> Res<Option<String>> {
     let n = items.len();
     if n == 1 {
         graph += &format!("[v0]null[v];{}", if any_audio { "[a0]anull[a];" } else { "" });
-    } else if join != 1 {
+    } else if over.iter().all(|o| *o <= 0.0) {
         for i in 0..n {
             graph += &format!("[v{i}]{}", if any_audio { format!("[a{i}]") } else { String::new() });
         }
@@ -2314,7 +2283,7 @@ pub fn merge_video(job: &Job, items: &[Item]) -> Res<Option<String>> {
             let d = over[i - 1];
             let (mut picture, mut sound) = (plain_join("v"), plain_join("a"));
             if d > 0.0 {
-                picture = format!("xfade=transition=fade:duration={d:.3}:offset={:.3}", starts[i]);
+                picture = mixed(&items[i - 1], d, starts[i]);
                 sound = format!("acrossfade=d={d:.3}");
             }
             graph += &format!("[{}][v{i}]{picture}[{}];", name("v", i - 1), name("v", i));
@@ -2409,7 +2378,7 @@ pub fn merge_audio(job: &Job, items: &[Item]) -> Res<Option<String>> {
         }
         let gap = s.seconds(Num::MergeSoundCross);
         let over = match join {
-            1 => overlaps(&clips, gap),
+            1 => overlaps(&clips, |_| gap),
             2 => vec![-gap; clips.len() - 1],
             _ => vec![0.0; clips.len() - 1],
         };
@@ -2524,13 +2493,12 @@ mod merge_tests {
 
     #[test]
     fn playback_starts_inside_the_merge() {
-        let clip = |len| Clip { start: 0.0, len, cut: false, gain: 0.0, speed: 1.0, loud: 1.0, goes_on: false, rise: 0.0, fall: 0.0 };
-        let clips = [clip(10.0), clip(8.0), clip(6.0)];
+        let clips = [10.0, 8.0, 6.0].map(Clip::of);
         let starts = [0.0, 9.0, 16.0];
         let over = [1.0, 1.0];
         assert_eq!(live(&clips, &starts, &over, 0.0), [(0, 0.0), (1, 0.0), (2, 0.0)]);
         assert_eq!(live(&clips, &starts, &over, 8.0), [(0, 8.0), (1, 0.0), (2, 0.0)]);
-        // The crossfade has begun, so the second clip plays alone.
+        // The transition has begun, so the second clip plays alone.
         assert_eq!(live(&clips, &starts, &over, 9.5), [(1, 0.5), (2, 0.0)]);
         // With silence between them, the first one is over and the second one has not begun.
         assert_eq!(live(&clips[..2], &[0.0, 12.0], &[-2.0], 11.0), [(1, 0.0)]);
@@ -2546,16 +2514,14 @@ mod merge_tests {
 
     #[test]
     fn overlaps_shorten_the_file() {
-        let clip = |len| Clip { start: 0.0, len, cut: false, gain: 0.0, speed: 1.0, loud: 1.0, goes_on: false, rise: 0.0, fall: 0.0 };
-        let clips = [clip(10.0), clip(1.0), clip(8.0)];
-        let over = overlaps(&clips, 2.0);
+        let clips = [10.0, 1.0, 8.0].map(Clip::of);
+        let over = overlaps(&clips, |_| 2.0);
         assert_eq!(over, [0.5, 0.5]);
         assert_eq!(timeline(&clips, &over), (vec![0.0, 9.5, 10.0], 18.0));
-        // The parts of a split file follow each other without a fade.
-        let clips = [Clip { goes_on: true, ..clip(4.0) }, clip(4.0), clip(6.0)];
-        assert_eq!(overlaps(&clips, 1.0), [0.0, 1.0]);
-        let shares = Shares { starts: &[0.0, 4.0, 8.0], clips: &clips, over: &[0.0; 2], half: 1.0 };
-        assert_eq!((shares.at(3.9)[0].2, shares.at(4.1)[0].2), (1.0, 1.0));
-        assert!(shares.at(7.9)[0].2 < 0.2);
+        // Each pair of clips has its own transition, or none.
+        let join = |tenths| Some(Join { tenths, ..Default::default() });
+        assert_eq!(clip_times(&[(4.0, join(10)), (4.0, None), (6.0, join(20))]), (vec![0.0, 3.0, 7.0], 13.0));
+        let shares = Shares { starts: &[0.0, 9.5, 10.0], clips: &clips, over: &over };
+        assert_eq!(shares.at(9.75).iter().map(|s| (s.0, s.2)).collect::<Vec<_>>(), [(0, 0.5), (1, 0.5)]);
     }
 }

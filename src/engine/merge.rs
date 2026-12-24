@@ -27,6 +27,73 @@ pub struct Touch {
     /// How long the sound fades in and out, in tenths of a second.
     pub rise: i32,
     pub fall: i32,
+    /// The color next to the picture, or nothing for the one of the whole video.
+    pub bars: Option<u32>,
+}
+
+/// A transition from a clip to the next one.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Join {
+    /// Its place in `JOINS`, and the place of its direction in the list there.
+    pub kind: usize,
+    pub way: usize,
+    /// How long both clips show together, in tenths of a second.
+    pub tenths: i32,
+}
+
+/// The longest transition in tenths of a second.
+pub const LONGEST_JOIN: i32 = 50;
+
+/// The transitions with their directions, each with the name that FFmpeg has for it.
+pub const JOINS: [(&str, &[(&str, &str)]); 15] = [
+    ("Crossfade", &[("", "fade")]),
+    ("Dissolve", &[("", "dissolve")]),
+    ("Blur", &[("", "hblur")]),
+    ("Black", &[("", "fadeblack")]),
+    ("White", &[("", "fadewhite")]),
+    ("Zoom", &[("", "zoomin")]),
+    ("Slide", &[("Left", "slideleft"), ("Right", "slideright"), ("Up", "slideup"), ("Down", "slidedown")]),
+    ("Cover", &[("Left", "coverleft"), ("Right", "coverright"), ("Up", "coverup"), ("Down", "coverdown")]),
+    ("Wipe", &[("Left", "wipeleft"), ("Right", "wiperight"), ("Up", "wipeup"), ("Down", "wipedown")]),
+    ("Soft wipe", &[("Left", "smoothleft"), ("Right", "smoothright"), ("Up", "smoothup"), ("Down", "smoothdown")]),
+    ("Squeeze", &[("Sideways", "squeezev"), ("Up and down", "squeezeh")]),
+    ("Split", &[("Sideways", "vertopen"), ("Up and down", "horzopen")]),
+    ("Circle", &[("Opens", "circleopen"), ("Closes", "circleclose")]),
+    ("Clock", &[("", "radial")]),
+    ("Pixels", &[("", "pixelize")]),
+];
+
+impl Default for Join {
+    fn default() -> Self {
+        Join { kind: 0, way: 0, tenths: 10 }
+    }
+}
+
+impl Join {
+    pub fn ways(&self) -> &'static [(&'static str, &'static str)] {
+        JOINS[self.kind.min(JOINS.len() - 1)].1
+    }
+
+    /// The name of the transition in FFmpeg.
+    pub fn filter(&self) -> &'static str {
+        let ways = self.ways();
+        ways[self.way.min(ways.len() - 1)].1
+    }
+
+    /// Reads a type, a length in seconds and a direction, such as "slide:1.5:up".
+    pub fn read(text: &str) -> Option<Join> {
+        let mut parts = text.split(':').map(|p| p.trim().to_lowercase());
+        let name = parts.next()?.replace('-', " ");
+        let kind = JOINS.iter().position(|j| j.0.to_lowercase() == name)?;
+        let mut join = Join { kind, ..Default::default() };
+        if let Some(long) = parts.next().filter(|p| !p.is_empty()) {
+            join.tenths = (long.replace(',', ".").parse::<f64>().ok()? * 10.0).round().clamp(1.0, LONGEST_JOIN as f64) as i32;
+        }
+        if let Some(way) = parts.next() {
+            join.way = join.ways().iter().position(|w| w.0.to_lowercase() == way.replace('-', " "))?;
+        }
+        Some(join)
+    }
 }
 
 /// The slowest and the fastest speed of a clip in percent.
@@ -45,7 +112,7 @@ impl Touch {
 
 impl Default for Touch {
     fn default() -> Self {
-        Touch { speed: 100, volume: 0, light: 0, contrast: 0, vivid: 0, mirror: false, flip: false, zoom: 100, x: 0, y: 0, rise: 0, fall: 0 }
+        Touch { speed: 100, volume: 0, light: 0, contrast: 0, vivid: 0, mirror: false, flip: false, zoom: 100, x: 0, y: 0, rise: 0, fall: 0, bars: None }
     }
 }
 
@@ -59,6 +126,10 @@ pub struct Item {
     pub turn: i32,
     /// Only for videos. The same file can be in the list several times, each time with another part.
     pub touch: Touch,
+    /// Only for videos: the transition to the next item.
+    pub join: Option<Join>,
+    /// The pages, from 0, that have a paper of their own, with its color.
+    pub papers: Vec<(usize, u32)>,
     /// What the user drew on the pages. The preview leaves this empty, because the window draws it.
     /// For a video, the first item has all drawings, with their times in the new file.
     pub inks: Vec<super::ink::Ink>,
@@ -229,7 +300,7 @@ fn join_pages(job: &Job, items: &[Item]) -> Res<Option<String>> {
         if doc.is_encrypted() {
             return Err(format!("{} is protected with a password", file_name(f)));
         }
-        sources.push(pages::Source { doc, name: item.name(), part: item.part.clone(), turn: item.turn, inks: item.inks.clone() });
+        sources.push(pages::Source { doc, name: item.name(), part: item.part.clone(), turn: item.turn, inks: item.inks.clone(), papers: item.papers.clone() });
         (job.progress)((i + 1) as f32 / count * 0.9);
     }
     let pages::Joined { mut doc, pages: total, .. } = pages::join(sources, &pages::Layout::new(job.settings))?;
@@ -253,6 +324,16 @@ mod tests {
         assert_eq!(name("v1.2"), "v1.2");
         assert_eq!(name("con"), "_con");
         assert_eq!(name("Com1.x"), "_Com1.x");
+    }
+
+    #[test]
+    fn transitions_from_words() {
+        let read = |t| Join::read(t).map(|j| (j.filter(), j.tenths));
+        assert_eq!(read("crossfade"), Some(("fade", 10)));
+        assert_eq!(read("Slide:1.5:up"), Some(("slideup", 15)));
+        assert_eq!(read("soft-wipe::down"), Some(("smoothdown", 10)));
+        assert_eq!(read("squeeze:99:up-and-down"), Some(("squeezeh", 50)));
+        assert_eq!((read("spin"), read("slide:x"), read("black:1:up")), (None, None, None));
     }
 
     #[test]

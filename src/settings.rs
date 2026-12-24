@@ -164,10 +164,6 @@ pub enum Num {
     MergeFps,
     /// Merge: the quality of videos that are encoded again.
     MergeQuality,
-    /// Merge: how videos follow each other: a cut, a crossfade, or a fade through black.
-    MergeJoin,
-    /// The length of that fade.
-    MergeCross,
     /// Merge: how sounds follow each other: at once, with a crossfade, or after silence.
     MergeSoundJoin,
     /// The length of that crossfade or silence.
@@ -232,7 +228,7 @@ const fn stepped(step: i32, range: Range) -> Range {
     Range { step, ..range }
 }
 
-const NUMS: [Range; 46] = [
+const NUMS: [Range; 44] = [
     range("background", 0, 2, 0, ""),
     range("image_fit", 0, 2, 0, ""),
     range("image_blur", 0, 60, 0, " px"),
@@ -267,8 +263,6 @@ const NUMS: [Range; 46] = [
     range("merge_fill", 0, 2, 0, ""),
     range("merge_fps", 0, 10, 0, ""),
     stepped(5, range("merge_video_quality", 10, 100, 100, "")),
-    range("merge_join", 0, 2, 0, ""),
-    range("merge_cross", 1, 50, 10, SECONDS),
     range("merge_sound_join", 0, 2, 0, ""),
     range("merge_sound_cross", 1, 100, 20, SECONDS),
     range("merge_fade", 0, 100, 0, SECONDS),

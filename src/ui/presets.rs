@@ -70,7 +70,7 @@ fn parts(scope: &str) -> Parts {
         },
         "merge_video" => Parts {
             controls: &[],
-            nums: &[Num::MergeFrame, Num::MergeShape, Num::MergeFps, Num::MergeFill, Num::MergeQuality, Num::MergeJoin, Num::MergeCross, Num::MergeFade],
+            nums: &[Num::MergeFrame, Num::MergeShape, Num::MergeFps, Num::MergeFill, Num::MergeQuality, Num::MergeFade],
             flags: &[Flag::MergeLevel, Flag::MergeMute, Flag::MergeChapters, Flag::Strip],
             paints: &[Paint::Bars],
         },
@@ -247,7 +247,6 @@ fn words(p: &Preset) -> Vec<String> {
             "merge_fill" => ["", "blurred sides", "cropped"][num(key).clamp(0, 2) as usize].into(),
             "merge_bar_color" if num("merge_fill") == 0 => format!("bars #{value}"),
             "merge_video_quality" => format!("quality {value}"),
-            "merge_join" => ["", "crossfade", "fade through black"][num(key).clamp(0, 2) as usize].into(),
             "merge_sound" => format!("{} kbps", ["", "256", "192", "128", "96"][num(key).clamp(0, 4) as usize]),
             "merge_sound_join" => format!("{} {}", seconds("merge_sound_cross"), if num(key) == 1 { "crossfade" } else { "silence" }),
             "merge_fade" => format!("{} fade", seconds(key)),

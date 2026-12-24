@@ -173,6 +173,8 @@ enum Later {
     PickPaint(Paint),
     /// A color for the drawings.
     MixInk,
+    /// A color for the bars of one clip or for the paper of one page.
+    MixOwn,
     OpenFolder(PathBuf),
     Reveal(PathBuf),
     Close,
@@ -865,6 +867,10 @@ impl Ui {
         if let Some((a, b)) = s.options.range.filter(|_| !s.merge()) {
             (first, end) = (a, b.min(length));
             place = place.max(a);
+        }
+        // A chosen transition plays with the second before it.
+        if let Some(start) = s.joint_start().filter(|_| s.merge()) {
+            place = start;
         }
         if place > end - 0.3 {
             place = first;
@@ -1683,7 +1689,7 @@ impl Ui {
             Knob::Dial(Dial::Loud) if s.dial(Dial::Loud) < -60.0 => "-\u{221E}".into(),
             Knob::Dial(Dial::Speed) => (s.dial(Dial::Speed) / 100.0).to_string(),
             Knob::Dial(d) => ((s.dial(d) * 10.0).round() / 10.0).to_string(),
-            Knob::Split | Knob::Pan | Knob::Ink | Knob::Pages | Knob::Options | Knob::Edge(_) | Knob::Paper | Knob::Track | Knob::TrackZoom => return,
+            Knob::Split | Knob::Pan | Knob::Ink | Knob::Pages | Knob::Options | Knob::Edge(_) | Knob::Paper | Knob::Join(_) | Knob::Track | Knob::TrackZoom => return,
         };
         s.edit = Some(Edit { knob, end, text, fresh: true });
         s.caret = true;
@@ -1777,7 +1783,7 @@ impl Ui {
             // 2 is twice the speed, and so is 200.
             Knob::Dial(Dial::Speed) if value <= 30.0 => s.set_dial(Dial::Speed, value as f32 * 100.0),
             Knob::Dial(d) => s.set_dial(d, value as f32),
-            Knob::Split | Knob::Pan | Knob::Ink | Knob::Pages | Knob::Options | Knob::Edge(_) | Knob::Name | Knob::Part | Knob::Preset(_) | Knob::Paper | Knob::Track | Knob::TrackZoom => {}
+            Knob::Split | Knob::Pan | Knob::Ink | Knob::Pages | Knob::Options | Knob::Edge(_) | Knob::Name | Knob::Part | Knob::Preset(_) | Knob::Paper | Knob::Join(_) | Knob::Track | Knob::TrackZoom => {}
         }
     }
 
@@ -1843,6 +1849,7 @@ impl Ui {
                 return s.lens.center = (center.0 - (x - from.0) / p.w, center.1 - (y - from.1) / p.h);
             }
             Knob::Track => return s.drag_film(x, y),
+            Knob::Join(_) => return s.drag_card(x, y),
             Knob::Paper => return s.settings.set_num(Num::MergePaper, merge::paper_at(r, (x, y))),
             Knob::Pages => {
                 s.held = Some((knob, 0.0));
@@ -1906,7 +1913,7 @@ impl Ui {
             Knob::Zoom => s.zoom_look(MAX_LENS.powf(part), None),
             Knob::Dial(d) => s.slide_dial(d, part),
             Knob::TrackZoom => s.show_film(part),
-            Knob::Split | Knob::Pan | Knob::Ink | Knob::Pages | Knob::Options | Knob::Edge(_) | Knob::Name | Knob::Part | Knob::Preset(_) | Knob::Paper | Knob::Track => {}
+            Knob::Split | Knob::Pan | Knob::Ink | Knob::Pages | Knob::Options | Knob::Edge(_) | Knob::Name | Knob::Part | Knob::Preset(_) | Knob::Paper | Knob::Join(_) | Knob::Track => {}
         }
     }
 
@@ -1936,6 +1943,7 @@ impl Ui {
             }
             Knob::Ink => self.state.drop_ink(),
             Knob::Track => self.state.release_film(),
+            Knob::Join(_) => self.state.drop_card(),
             // A click next to the pages or the video goes back to the files.
             Knob::Pan if std::mem::take(&mut self.state.editor.blank) => self.show_large(false),
             Knob::Dial(_) => self.state.end_dial(),
@@ -2008,7 +2016,7 @@ impl Ui {
     }
 
     fn edit_ink(&mut self, what: Do) {
-        if matches!(what, Do::Split | Do::CutLeft | Do::CutRight | Do::Cut | Do::Copy | Do::Paste | Do::Double | Do::Delete) {
+        if matches!(what, Do::Split | Do::CutLeft | Do::CutRight | Do::Cut | Do::Copy | Do::Paste | Do::Double | Do::Delete | Do::DropJoin | Do::Way(_)) {
             self.stop_player();
         }
         let flag = match what {
@@ -2016,7 +2024,7 @@ impl Ui {
             Do::Options => Flag::EditorOptions,
             Do::Bar => Flag::EditorTop,
             Do::Snap => Flag::EditorSnap,
-            Do::Unmix(..) => {
+            Do::Unmix(..) | Do::AllPages => {
                 self.state.act_ink(what);
                 return self.save_settings();
             }
@@ -2056,13 +2064,16 @@ impl Ui {
         let (x, y) = self.point(lparam);
         self.drag = self.areas[0].iter().rev().find(|a| a.1 == hit && a.0.contains(x, y)).map(|a| (knob, a.0));
         // The user looks for another moment, so the video stops there.
-        if matches!(knob, Knob::Place | Knob::Track) {
+        if matches!(knob, Knob::Place | Knob::Track | Knob::Join(_)) || knob == Knob::Dial(Dial::Cross) {
             self.stop_player();
         }
-        if knob == Knob::Track {
-            self.state.press_film(x, y);
-            redraw(self.main);
-            return;
+        match knob {
+            Knob::Track => {
+                self.state.press_film(x, y);
+                return redraw(self.main);
+            }
+            Knob::Join(kind) => return self.state.press_card(kind, x, y),
+            _ => {}
         }
         self.old_options = self.state.options;
         self.pan = (self.point(lparam), self.state.lens.center, self.state.scroll.at);
@@ -2130,6 +2141,7 @@ impl Ui {
             Hit::Preset(what) => self.preset_action(what, open == Some(MenuKind::Preset) && window == 0),
             Hit::Do(Do::Font) if open == Some(MenuKind::Font) => {}
             Hit::Do(Do::Mix) => return Some(Later::MixInk),
+            Hit::Do(Do::MixOwn) if self.state.running.is_none() => return Some(Later::MixOwn),
             Hit::Do(what) => self.edit_ink(what),
             Hit::Thumb(page) => self.state.chosen_place = Some(page as f64),
             Hit::ShowResult(on) => self.state.show_result = on,
@@ -2552,10 +2564,12 @@ impl Ui {
             VK_X if ctrl && (picked || film && s.editor.film.clip.is_some()) => self.edit_ink(Do::Cut),
             VK_V if ctrl && s.can_paste() => self.edit_ink(Do::Paste),
             VK_ESCAPE if film && s.editor.film.clip.is_some() => s.editor.film.clip = None,
+            VK_ESCAPE if s.joint_now().is_some() => s.editor.film.joint = None,
             VK_DELETE | VK_BACK if film && !picked => {
-                if s.editor.film.clip.is_some() {
+                let joint = s.joint_now().is_some();
+                if joint || s.editor.film.clip.is_some() {
                     self.stop_player();
-                    self.state.drop_clip();
+                    if joint { self.state.drop_joint() } else { self.state.drop_clip() }
                 }
             }
             VK_LEFT | VK_RIGHT if film && !picked && !ctrl && !pressed.alt => {
@@ -2993,6 +3007,14 @@ fn finish(hwnd: HWND, later: Option<Option<Later>>) {
             if let Some(color) = now.and_then(|c| pick_color(hwnd, c)) {
                 with(|ui| {
                     ui.state.mix_ink(color);
+                    ui.save_settings();
+                });
+            }
+        }
+        Some(Later::MixOwn) => {
+            if let Some(color) = with(|ui| ui.state.own_shown()).and_then(|c| pick_color(hwnd, c)) {
+                with(|ui| {
+                    ui.state.mix_own(color);
                     ui.save_settings();
                 });
             }
