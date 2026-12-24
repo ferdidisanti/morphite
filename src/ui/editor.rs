@@ -264,10 +264,10 @@ pub enum Do {
     Own(Option<u32>),
     /// Opens the color dialog of Windows for such a color.
     MixOwn,
-    /// The page color is for this page (true) or for all.
-    OnePage(bool),
-    /// Gives all pages the color of this one.
-    AllPages,
+    /// Gives the page or the clip a color of its own, or the one of the others again.
+    HasOwn(bool),
+    /// Turns the page on screen to the right.
+    TurnPage,
 }
 
 /// What the mouse does while its button is down.
@@ -315,8 +315,10 @@ pub enum Way {
 type Inks = Vec<(PathBuf, Ink)>;
 /// The pages that have a paper of their own: the file, the page from 0, and the color.
 type Papers = Vec<(PathBuf, usize, u32)>;
-/// The drawings, the clips and the papers, as an undo brings them back.
-type Step = (Inks, Vec<Cut>, Papers);
+/// The pages that the user turned on their own: the file, the page from 0, and the quarter turns to the right.
+type Turns = Vec<(PathBuf, usize, i32)>;
+/// The drawings, the clips, the papers and the turns, as an undo brings them back.
+type Step = (Inks, Vec<Cut>, Papers, Turns);
 
 /// A clip, or a drawing with its file, and true if it was on a video.
 #[derive(Clone)]
@@ -336,8 +338,7 @@ pub struct Editor {
     on_film: bool,
     pub inks: Inks,
     pub papers: Papers,
-    /// The page color in the options is for the page on screen, not for all.
-    one_page: bool,
+    pub turns: Turns,
     pub film: Film,
     /// What Ctrl+C took. It stays when the files change.
     pub copied: Option<Copied>,
@@ -393,7 +394,7 @@ impl Default for Editor {
             on_film: false,
             inks: vec![],
             papers: vec![],
-            one_page: false,
+            turns: vec![],
             film: Film::default(),
             copied: None,
             spot: None,
@@ -428,7 +429,7 @@ impl Default for Editor {
 
 impl Editor {
     fn step(&self) -> Step {
-        (self.inks.clone(), self.film.cuts.clone(), self.papers.clone())
+        (self.inks.clone(), self.film.cuts.clone(), self.papers.clone(), self.turns.clone())
     }
 
     pub fn save(&mut self) {
@@ -795,13 +796,55 @@ impl State {
         self.own_paper(page).map_or(self.paper_color(), Color::rgb)
     }
 
+    /// The first page that a file gives to the merge, from 0.
+    fn first_page(&self, i: usize) -> usize {
+        let part = self.part(i).0;
+        if part.is_empty() { 0 } else { crate::engine::pages::pick(part, 99_999).map_or(0, |p| p[0]) }
+    }
+
     /// The paper of the first page that a file gives to the merge.
     pub fn file_paper(&self, i: usize) -> u32 {
         let own = self.files.get(i).filter(|_| !self.editor.papers.is_empty()).map(|f| self.papers_of(f)).unwrap_or_default();
-        let part = self.part(i).0;
-        let first = || if part.is_empty() { 0 } else { crate::engine::pages::pick(part, 99_999).map_or(0, |p| p[0]) };
-        let color = if own.is_empty() { None } else { Some(first()).and_then(|f| own.iter().find(|p| p.0 == f)).map(|p| p.1) };
+        let color = if own.is_empty() { None } else { own.iter().find(|p| p.0 == self.first_page(i)).map(|p| p.1) };
         color.unwrap_or(self.settings.paint(Paint::Page))
+    }
+
+    /// The pages of a file that the user turned on their own.
+    pub fn turns_of(&self, file: &PathBuf) -> Vec<(usize, i32)> {
+        self.editor.turns.iter().filter(|t| t.0 == *file).map(|t| (t.1, t.2)).collect()
+    }
+
+    /// The quarter turns of a page: the ones of its file and its own.
+    fn page_turn(&self, file: &PathBuf, page: usize) -> i32 {
+        let own = self.editor.turns.iter().find(|t| t.0 == *file && t.1 == page).map_or(0, |t| t.2);
+        (self.parts.get(file).map_or(0, |p| p.1) + own) % 4
+    }
+
+    /// The quarter turns of the first page that a file gives to the merge. A video turns as a whole.
+    pub fn file_turn(&self, i: usize) -> i32 {
+        match self.files.get(i) {
+            Some(file) if !self.editor.turns.is_empty() => self.page_turn(file, self.first_page(i)),
+            _ => self.part(i).1,
+        }
+    }
+
+    /// Turns the page on screen to the right. On a sheet for several pages, each of them turns.
+    fn turn_page(&mut self) {
+        let pages = self.sources_of(self.scroll.page);
+        if self.running.is_some() || self.film() || pages.is_empty() {
+            return;
+        }
+        self.finish_text();
+        self.editor.save();
+        let turns = &mut self.editor.turns;
+        for (file, page) in pages {
+            match turns.iter_mut().find(|t| t.0 == file && t.1 == page) {
+                Some(t) => t.2 = (t.2 + 1) % 4,
+                None => turns.push((file, page, 1)),
+            }
+        }
+        turns.retain(|t| t.2 != 0);
+        self.ink_changed();
     }
 
     /// The own color of the chosen clip or of the page on screen.
@@ -922,14 +965,8 @@ impl State {
             }
             Do::Unmix(color, back) => self.unmix(color, back),
             Do::Own(color) => self.set_own(color),
-            Do::OnePage(on) => self.editor.one_page = on,
-            Do::AllPages if self.running.is_none() => {
-                self.settings.set_paint(Paint::Page, self.own_shown());
-                self.editor.save();
-                self.editor.papers.clear();
-                self.ink_changed();
-                self.outdate();
-            }
+            Do::HasOwn(on) => self.set_own(on.then(|| self.own_shown())),
+            Do::TurnPage => self.turn_page(),
             Do::Tool(_) | Do::Draw | Do::Shapes | Do::Font | Do::Mix | Do::Pages | Do::Options | Do::Bar => {}
             _ => {}
         }
@@ -1039,7 +1076,7 @@ impl State {
 
     /// Puts in a copy of a drawing and chooses it. It never covers another copy exactly.
     fn add_ink(&mut self, file: PathBuf, mut ink: Ink) {
-        let turn = self.ink_turn(&file);
+        let turn = self.ink_turn(&file, ink.page);
         let same = |s: &State, ink: &Ink| {
             let close = |a: f32, b: f32| (a - b).abs() < 1.0;
             let equal = |o: &[f32; 4]| ink.bounds().iter().zip(o).all(|(a, b)| close(*a, *b));
@@ -1150,7 +1187,8 @@ impl State {
     /// Moves the chosen drawing with the arrow keys. The way is in points on the screen side of the page.
     pub fn nudge_ink(&mut self, x: f32, y: f32) {
         let Some(i) = self.editor.picked.filter(|_| self.running.is_none()) else { return };
-        let turn = self.ink_turn(&self.editor.inks[i].0);
+        let (file, ink) = &self.editor.inks[i];
+        let turn = self.ink_turn(file, ink.page);
         self.editor.save();
         let ink = &mut self.editor.inks[i].1;
         let (x, y) = ink::unturn((x * ink.unit, y * ink.unit), turn);
@@ -1257,8 +1295,8 @@ impl State {
     }
 
     /// The turn that a drawing needs to stand upright. A video turns its clips and not the drawings.
-    fn ink_turn(&self, file: &PathBuf) -> i32 {
-        if self.film() { 0 } else { self.parts.get(file).map_or(0, |p| p.1) }
+    fn ink_turn(&self, file: &PathBuf, page: usize) -> i32 {
+        if self.film() { 0 } else { self.page_turn(file, page) }
     }
 
     /// One point of the user on this page: the sizes are for a page that is as wide as A4.
@@ -1270,7 +1308,7 @@ impl State {
 
     fn new_ink(&self, kind: Kind, page: usize, put: usize, at: Point) -> Ink {
         let e = &self.editor;
-        let turn = self.source_of(page, put).map_or(0, |s| self.ink_turn(&s.0));
+        let turn = self.source_of(page, put).map_or(0, |s| self.ink_turn(&s.0, s.1));
         let mut new = Ink { kind, points: vec![at], turn, unit: self.unit(page, put), ..Default::default() };
         if kind == Kind::Step {
             // The next number after the highest one.
@@ -1501,8 +1539,9 @@ impl State {
         let e = &mut self.editor;
         e.picked = None;
         let (from, to) = if again { (&mut e.next, &mut e.past) } else { (&mut e.past, &mut e.next) };
-        if let Some((inks, cuts, papers)) = from.pop() {
-            to.push((std::mem::replace(&mut e.inks, inks), std::mem::replace(&mut e.film.cuts, cuts), std::mem::replace(&mut e.papers, papers)));
+        if let Some((inks, cuts, papers, turns)) = from.pop() {
+            let now = (std::mem::replace(&mut e.inks, inks), std::mem::replace(&mut e.film.cuts, cuts), std::mem::replace(&mut e.papers, papers), std::mem::replace(&mut e.turns, turns));
+            to.push(now);
             let place = self.place();
             self.match_files();
             self.outdate();
@@ -1886,6 +1925,7 @@ struct BarParts {
     zoom: bool,
     /// A video has undo and redo above its timeline, and its zoom below the picture.
     undo: bool,
+    /// The turn of a page is only for documents, as is the button that fits it. The clips of a video have their own.
     fit: bool,
     switch: bool,
     w: f32,
@@ -1900,7 +1940,7 @@ impl BarParts {
         // Without room the page goes first, then the zoom. Ctrl and the mouse wheel still work.
         let (undo, fit) = (!timeline, !s.film());
         let mut w = BUTTON * 5.0 + if undo { LINE + BUTTON * 2.0 } else { 0.0 };
-        w += if fit || switch { LINE } else { 0.0 } + BUTTON * (fit as u8 + switch as u8) as f32;
+        w += if fit { BUTTON + LINE } else { 0.0 } + if fit || switch { LINE } else { 0.0 } + BUTTON * (fit as u8 + switch as u8) as f32;
         let (with_page, with_zoom) = (page_w + 14.0 + LINE, ZOOM + LINE);
         let zoom = fit && w + with_zoom <= room;
         let page = !s.film() && w + with_zoom + with_page <= room;
@@ -1930,6 +1970,12 @@ fn tool_row(c: &mut Canvas, s: &mut State, hits: &mut Hits, parts: &BarParts, mu
     if parts.zoom {
         x += ZOOM;
         zoom(c, s, hits, x, y);
+        split(c, &mut x);
+    }
+    if parts.fit {
+        let b = slot(&mut x);
+        let ink = press(c, hits, b, false, Do::TurnPage);
+        c.icon('\u{E7AD}', b, 14.0, ink);
         split(c, &mut x);
     }
     for what in [Do::Tool(InkTool::Select), Do::Tool(InkTool::Draw(Kind::Text)), Do::Draw, Do::Shapes, Do::Tool(InkTool::Eraser)] {
@@ -1985,37 +2031,60 @@ pub fn dot(c: &Canvas, x: f32, y: f32, radius: f32, color: u32) {
 }
 
 /// The height of a row of colors.
-pub const SPOT: f32 = 32.0;
+const SPOT: f32 = 34.0;
 
-/// The middle of a color, five in a row. The outer ones touch the edges of the other options.
-pub fn spot(x: f32, y: f32, w: f32, i: usize) -> Point {
-    (x + 10.5 + (i % 5) as f32 * (w - 21.0) / 4.0, y + (i / 5) as f32 * SPOT + SPOT / 2.0)
+/// Up to six colors share one row, and more go into rows of five.
+fn boxes_in_row(count: usize) -> usize {
+    if count <= 6 { count.max(1) } else { 5 }
 }
 
-/// Finds the mouse over a color and draws a ring around it, or around the active one.
-pub fn spot_ring(c: &Canvas, hits: &mut Hits, (x, y): Point, on: bool, hit: Hit) -> bool {
-    let hover = hits.add(rect(x - 16.0, y - 16.0, 32.0, 32.0), hit);
-    if on {
-        c.ring(x, y, 13.5, 2.0, c.t.accent.alpha(1.0));
-    } else if hover {
-        c.ring(x, y, 13.0, 1.5, c.t.ink(0.35));
+fn boxes_height(count: usize) -> f32 {
+    count.div_ceil(boxes_in_row(count)) as f32 * SPOT
+}
+
+/// Draws the ground for some colors. Returns a box for each of them, and the height.
+pub fn color_boxes(c: &Canvas, x: f32, y: f32, w: f32, count: usize) -> (Vec<Rect>, f32) {
+    let columns = boxes_in_row(count);
+    let (wide, high) = (w / columns as f32, boxes_height(count));
+    c.fill(rect(x, y, w, high), small_radius(c), c.t.ink(0.06));
+    let one = |i: usize| rect(x + (i % columns) as f32 * wide, y + (i / columns) as f32 * SPOT, wide, SPOT);
+    ((0..count).map(one).collect(), high)
+}
+
+/// The box of a color, with the same look as the buttons of the shapes. Returns true under the mouse.
+pub fn spot_back(c: &Canvas, hits: &mut Hits, r: Rect, on: bool, hit: Hit) -> bool {
+    let hover = hits.add(r, hit);
+    if on || hover {
+        c.fill(r, small_radius(c), if on { c.t.accent.alpha(0.42) } else { c.t.ink(0.07) });
     }
     hover
 }
 
+pub fn color_spot(c: &Canvas, hits: &mut Hits, r: Rect, color: u32, on: bool, hit: Hit) -> bool {
+    let hover = spot_back(c, hits, r, on, hit);
+    let (x, y) = middle(r);
+    dot(c, x, y, 8.0, color);
+    hover
+}
+
+/// The color that Morphite chooses itself.
+pub fn auto_spot(c: &mut Canvas, hits: &mut Hits, r: Rect, on: bool, hit: Hit) {
+    let hover = spot_back(c, hits, r, on, hit);
+    c.text("A", r, Medium, 13.0, Center, c.t.ink(if on || hover { TEXT } else { DIM + 0.1 }));
+}
+
 /// The plus that opens the color dialog of Windows.
-pub fn mix_spot(c: &mut Canvas, hits: &mut Hits, (x, y): Point, hit: Hit) {
-    let hover = spot_ring(c, hits, (x, y), false, hit);
-    c.circle(x, y, 10.5, c.t.ink(if hover { 0.2 } else { 0.1 }));
-    c.icon(glyph::ADD, rect(x - 9.0, y - 9.0, 18.0, 18.0), 9.0, c.t.ink(if hover { TEXT } else { DIM }));
+pub fn mix_spot(c: &mut Canvas, hits: &mut Hits, r: Rect, hit: Hit) {
+    let hover = spot_back(c, hits, r, false, hit);
+    c.icon(glyph::ADD, r, 11.0, c.t.ink(if hover { TEXT } else { DIM + 0.1 }));
 }
 
 /// A color that the user mixed. Under the mouse it shows a small button that removes it.
 /// `back` is true for the colors of backgrounds and false for the ones of drawings.
-pub fn own_spot(c: &mut Canvas, hits: &mut Hits, (x, y): Point, color: u32, on: bool, hit: Hit, back: bool) {
-    let hover = spot_ring(c, hits, (x, y), on, hit);
-    dot(c, x, y, 9.5, color);
-    let (bx, by) = (x + 9.5, y - 9.5);
+pub fn own_spot(c: &mut Canvas, hits: &mut Hits, r: Rect, color: u32, on: bool, hit: Hit, back: bool) {
+    let hover = color_spot(c, hits, r, color, on, hit);
+    let (x, y) = middle(r);
+    let (bx, by) = (x + 9.0, y - 9.0);
     let over = hits.add(rect(bx - 7.0, by - 7.0, 14.0, 14.0), Hit::Do(Do::Unmix(color, back)));
     if hover || over {
         c.circle(bx, by, 7.5, panel_color(c));
@@ -2031,7 +2100,7 @@ pub enum Row {
     Kinds(&'static [Kind]),
     /// The drawing as it will look.
     Sample(Kind),
-    /// The colors and how many spots they need.
+    /// The colors and how many boxes they need.
     Colors(usize),
     Slider(&'static str, Dial),
     /// The color behind the pages.
@@ -2052,9 +2121,9 @@ pub enum Row {
     Part(String),
     /// The switch that removes the metadata.
     Metadata,
-    /// The color of the pages, for all or for the one on screen.
+    /// The color of all pages, and below it the one that only the page on screen has.
     PageColor,
-    /// The color of the bars of a clip.
+    /// A switch for a color that only this page or this clip has, and the color.
     OwnColor(&'static str),
     /// The types of transitions, the directions of the chosen one, and its two buttons.
     Joins,
@@ -2082,7 +2151,7 @@ impl Row {
             Row::Merge(_) | Row::Part(_) | Row::Metadata | Row::PageColor | Row::OwnColor(_) | Row::Joins | Row::Ways | Row::Note(_) => 0.0,
             Row::Kinds(_) => 36.0 + 10.0,
             Row::Sample(_) => SAMPLE + 16.0,
-            Row::Colors(count) | Row::Backdrop(count) => count.div_ceil(5) as f32 * SPOT + 10.0,
+            Row::Colors(count) | Row::Backdrop(count) => boxes_height(*count) + 12.0,
             Row::Slider(_, dial) if !super::film::stops(*dial).is_empty() => 72.0,
             Row::Slider(..) | Row::Number(..) => 58.0,
             Row::Pair(..) | Row::Takes | Row::Clear | Row::Font => 25.0 + 30.0 + 12.0,
@@ -2300,32 +2369,30 @@ fn draw_rows(c: &mut Canvas, s: &mut State, hits: &mut Hits, rows: &[Row], x: f3
             Row::Sample(kind) => sample(c, s, hits, *kind, rect(x, y, w, SAMPLE)),
             Row::Colors(count) => {
                 let now = s.editor.style().map_or(0, |l| l.color);
-                for (i, color) in COLORS.into_iter().enumerate() {
-                    let at = spot(x, y, w, i);
-                    spot_ring(c, hits, at, color == now, Hit::Do(Do::Color(color)));
-                    dot(c, at.0, at.1, 9.5, color);
+                let (all, _) = color_boxes(c, x, y, w, *count);
+                for (color, r) in COLORS.into_iter().zip(&all) {
+                    color_spot(c, hits, *r, color, color == now, Hit::Do(Do::Color(color)));
                 }
-                for (i, color) in s.settings.mixed.iter().enumerate() {
-                    own_spot(c, hits, spot(x, y, w, COLORS.len() + i), *color, *color == now, Hit::Do(Do::Color(*color)), false);
+                for (color, r) in s.settings.mixed.iter().zip(&all[COLORS.len()..]) {
+                    own_spot(c, hits, *r, *color, *color == now, Hit::Do(Do::Color(*color)), false);
                 }
-                mix_spot(c, hits, spot(x, y, w, count - 1), Hit::Do(Do::Mix));
+                mix_spot(c, hits, all[count - 1], Hit::Do(Do::Mix));
             }
             Row::Backdrop(count) => {
                 let now = s.settings.paint(Paint::Preview);
-                for (i, color) in PREVIEWS.iter().copied().enumerate() {
-                    let at = spot(x, y, w, i);
-                    spot_ring(c, hits, at, color == now, Hit::Paint(Paint::Preview, color));
-                    if color == AUTO {
-                        c.circle(at.0, at.1, 10.5, c.t.ink(0.14));
-                        c.text("A", rect(at.0 - 10.0, at.1 - 9.0, 20.0, 18.0), Medium, 11.0, Center, c.t.ink(TEXT));
+                let (all, _) = color_boxes(c, x, y, w, *count);
+                for (color, r) in PREVIEWS.iter().zip(&all) {
+                    let (on, hit) = (*color == now, Hit::Paint(Paint::Preview, *color));
+                    if *color == AUTO {
+                        auto_spot(c, hits, *r, on, hit);
                     } else {
-                        dot(c, at.0, at.1, 9.5, color);
+                        color_spot(c, hits, *r, *color, on, hit);
                     }
                 }
-                for (i, color) in s.settings.backdrops.iter().enumerate() {
-                    own_spot(c, hits, spot(x, y, w, PREVIEWS.len() + i), *color, *color == now, Hit::Paint(Paint::Preview, *color), true);
+                for (color, r) in s.settings.backdrops.iter().zip(&all[PREVIEWS.len()..]) {
+                    own_spot(c, hits, *r, *color, *color == now, Hit::Paint(Paint::Preview, *color), true);
                 }
-                mix_spot(c, hits, spot(x, y, w, count - 1), Hit::PickPaint(Paint::Preview));
+                mix_spot(c, hits, all[count - 1], Hit::PickPaint(Paint::Preview));
             }
             Row::Number(name, num) => {
                 label(c, name, y);
@@ -2359,35 +2426,20 @@ fn draw_rows(c: &mut Canvas, s: &mut State, hits: &mut Hits, rows: &[Row], x: f3
             }
             Row::Metadata => y = panel::metadata(c, s, hits, x, y, w, None),
             Row::PageColor => {
-                let one = s.editor.one_page;
-                if s.draft.as_ref().is_some_and(|d| d.pages > 1) || one {
-                    label(c, "Page color", y);
-                    choices(c, hits, x, y + 25.0, w, &[("All pages", !one, Hit::Do(Do::OnePage(false))), ("This page", one, Hit::Do(Do::OnePage(true)))]);
-                    y += 61.0;
-                } else {
-                    label(c, "Page color", y);
-                    y += 27.0;
+                let row = super::merge::Row::Color("Page color", Paint::Page, super::merge::PAPER_COLORS);
+                y = super::merge::row(c, s, hits, x, y, w, row);
+                if s.draft.as_ref().is_some_and(|d| d.pages > 1) || s.own_color().is_some() {
+                    y = draw_rows(c, s, hits, &[Row::OwnColor("Own color for this page")], x, y, w);
                 }
-                let colors = super::merge::PAPER_COLORS;
-                if one {
-                    y += super::merge::swatches(c, s, hits, x, y, w, colors, Some(Hit::Do(Do::Own(None))), s.own_color(), |color| Hit::Do(Do::Own(Some(color))), Hit::Do(Do::MixOwn));
-                } else {
-                    y += super::merge::swatches(c, s, hits, x, y, w, colors, None, Some(s.settings.paint(Paint::Page)), |color| Hit::Paint(Paint::Page, color), Hit::PickPaint(Paint::Page));
-                }
-                if !s.editor.papers.is_empty() {
-                    let b = rect(x, y + 6.0, w, 30.0);
-                    let hover = hits.add(b, Hit::Do(Do::AllPages));
-                    c.fill(b, small_radius(c), c.t.ink(if hover { 0.13 } else { 0.06 }));
-                    let text = if one { "Use for all pages" } else { "Remove the colors of single pages" };
-                    c.text(text, b, Regular, 12.5, Center, c.t.ink(TEXT));
-                    y += 38.0;
-                }
-                y += 12.0;
             }
             Row::OwnColor(name) => {
-                label(c, name, y);
-                y += 27.0;
-                y += super::merge::swatches(c, s, hits, x, y, w, super::merge::PAPER_COLORS, Some(Hit::Do(Do::Own(None))), s.own_color(), |color| Hit::Do(Do::Own(Some(color))), Hit::Do(Do::MixOwn)) + 12.0;
+                let own = s.own_color();
+                c.text(name, rect(x, y, w - 46.0, 24.0), Regular, 12.5, Left, c.t.ink(DIM + 0.15));
+                toggle(c, hits, x + w, y + 2.0, own.is_some(), Hit::Do(Do::HasOwn(own.is_none())));
+                y += 34.0;
+                if let Some(now) = own {
+                    y += super::merge::swatches(c, s, hits, x, y, w, super::merge::PAPER_COLORS, now, |color| Hit::Do(Do::Own(Some(color))), Hit::Do(Do::MixOwn)) + 12.0;
+                }
             }
             Row::Joins => y += super::film::joins(c, s, hits, x, y, w) + 10.0,
             Row::Ways => {
@@ -2644,6 +2696,7 @@ pub fn tip(s: &State, what: Do) -> Option<String> {
         Do::PlainClip => "Take back the changes of this tab",
         Do::AllClips => "Give all clips the values of this tab",
         Do::TurnClip => "Turn right",
+        Do::TurnPage => "Turn this page right",
         Do::Mirror => "Mirror",
         Do::Flip => "Mirror upside down",
         Do::Snap if s.settings.on(Flag::EditorSnap) => "Snapping: on  (N)",
@@ -2652,8 +2705,6 @@ pub fn tip(s: &State, what: Do) -> Option<String> {
         Do::DropJoin => "Leave a plain cut here",
         Do::AllJoins => "Put this transition between all clips",
         Do::Own(Some(color)) => return Some(color_name(color)),
-        Do::Own(None) if s.film() => "As the whole video",
-        Do::Own(None) => "As the other pages",
         Do::MixOwn => "Add another color",
         Do::Longer(true) => "Zoom in  (Ctrl and mouse wheel)",
         Do::Longer(false) => "Zoom out  (Ctrl and mouse wheel)",
@@ -2913,6 +2964,24 @@ mod tests {
     }
 
     #[test]
+    fn one_page_turns() {
+        let mut s = open();
+        s.scroll.page = 1;
+        s.act_ink(Do::TurnPage);
+        assert_eq!((s.merge_items()[0].turns.len(), s.merge_items()[1].turns.clone(), s.edited()), (0, vec![(0, 1)], true));
+        // New drawings stand upright on it, together with the turn of the file.
+        s.parts.entry("b.pdf".into()).or_default().1 = 1;
+        assert_eq!((s.file_turn(0), s.file_turn(1), s.new_ink(Kind::Line, 1, 0, (0.0, 0.0)).turn), (0, 2, 2));
+        s.undo_ink(false);
+        assert_eq!((s.editor.turns.len(), s.file_turn(1)), (0, 1));
+        s.undo_ink(true);
+        for _ in 0..3 {
+            s.act_ink(Do::TurnPage);
+        }
+        assert!(s.editor.turns.is_empty());
+    }
+
+    #[test]
     fn a_page_can_have_its_own_paper() {
         let mut s = open();
         s.scroll.page = 1;
@@ -2923,11 +2992,13 @@ mod tests {
         // The color of all pages leaves it alone.
         s.settings.set_paint(Paint::Page, 0);
         assert_eq!(papers(&s), [(None, 0), (Some(0x112233), 0x112233)]);
-        s.act_ink(Do::Own(None));
+        s.act_ink(Do::HasOwn(false));
         assert!(s.editor.papers.is_empty());
-        s.undo_ink(false);
-        s.act_ink(Do::AllPages);
-        assert_eq!((papers(&s), s.settings.paint(Paint::Page)), ([(None, 0x112233); 2], 0x112233));
+        // The switch starts with the color of the others, and later that color changes alone.
+        s.act_ink(Do::HasOwn(true));
+        s.settings.set_paint(Paint::Page, 7);
+        assert_eq!(papers(&s), [(None, 7), (Some(0), 0)]);
+        s.act_ink(Do::HasOwn(false));
         // On a shared sheet, all its pages get the color. A file takes its colors along when it leaves.
         let d = s.draft.as_mut().unwrap();
         let other = d.puts.remove(1);

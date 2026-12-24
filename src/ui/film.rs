@@ -63,6 +63,8 @@ pub enum Grab {
     Loud(usize),
     /// The transition between a clip and the next one, or the plus that adds one there.
     Joint(usize),
+    /// The start (false) or the end of that transition.
+    JointEdge(usize, bool),
 }
 
 /// A transition that the mouse drags from the options to the timeline.
@@ -216,18 +218,17 @@ impl State {
         self.cuts().iter().position(|c| Some(&c.file) == self.files.get(file)).unwrap_or(0)
     }
 
-    /// Where the clips are in the new video, and its length. Nothing until all files are known.
+    /// Where the clips are in the new video, and its length. Nothing until all files are known. The transitions
+    /// change none of it, because each one is over the end of a clip and the start of the next one.
     pub fn tracks(&self) -> Option<(Vec<Track>, f64)> {
-        let (mut all, mut parts) = (vec![], vec![]);
+        let (mut all, mut end) = (vec![], 0.0);
         for c in self.cuts() {
             let seconds = self.facts.get(&c.file).map(|f| f.seconds).filter(|s| *s > 0.0)?;
             let (to, speed) = (c.to.min(seconds), c.speed());
             let len = ((to - c.from) / speed).max(0.0);
-            all.push(Track { start: 0.0, len, from: c.from, to, speed });
-            parts.push((len, c.join));
+            all.push(Track { start: end, len, from: c.from, to, speed });
+            end += len;
         }
-        let (starts, end) = media::clip_times(&parts);
-        all.iter_mut().zip(starts).for_each(|(t, start)| t.start = start);
         Some((all, end))
     }
 
@@ -290,7 +291,7 @@ impl State {
     pub fn edited(&self) -> bool {
         let clip = |c: &Cut| *c != Cut::whole(c.file.clone());
         let film = &self.editor.film;
-        !self.editor.inks.is_empty() || !self.film() && !self.editor.papers.is_empty() || self.film() && self.cuts().iter().any(clip) || self.film() && film.cuts.len() > self.files.len()
+        !self.editor.inks.is_empty() || !self.film() && !(self.editor.papers.is_empty() && self.editor.turns.is_empty()) || self.film() && self.cuts().iter().any(clip) || self.film() && film.cuts.len() > self.files.len()
     }
 
     /// Goes to a second of the new video.
@@ -461,6 +462,7 @@ impl State {
         self.editor.film.clip = None;
         match grab {
             Grab::Joint(i) if self.cuts()[i].join.is_some() => self.editor.film.joint = Some(i),
+            Grab::JointEdge(i, _) => self.editor.film.joint = Some(i),
             Grab::Clip(i) | Grab::Edge(i, _) | Grab::Loud(i) | Grab::Joint(i) => self.editor.film.clip = Some(i),
             Grab::Ink(i, _) | Grab::InkEdge(i, ..) => {
                 self.editor.picked = Some(i);
@@ -547,11 +549,12 @@ impl State {
         Some((i, self.cuts().get(i)?.join?))
     }
 
-    /// The start and the end of the time that two clips share.
+    /// The start and the end of the transition after a clip, with the cut in the middle.
     fn joint_span(&self, i: usize) -> Option<(f64, f64)> {
         let (tracks, _) = self.tracks()?;
-        let end = tracks.get(i)?.start + tracks[i].len;
-        Some((tracks.get(i + 1)?.start.min(end), end))
+        let (a, b) = (tracks.get(i)?, tracks.get(i + 1)?);
+        let half = media::join_length(self.cuts()[i].join, a.len, b.len) / 2.0;
+        Some((b.start - half, b.start + half))
     }
 
     /// Where the video plays from, so that the chosen transition at the current place shows from its start.
@@ -560,10 +563,11 @@ impl State {
         (self.place() >= a - 0.02 && self.place() <= b + 0.02).then_some((a - 1.0).max(0.0))
     }
 
-    /// The longest transition after a clip in tenths of a second. Each clip gives at most half of itself.
+    /// The longest transition after a clip in tenths of a second. It is as long as the shorter clip, so that it
+    /// covers at most half of each.
     fn joint_most(&self, i: usize) -> i32 {
-        let half = |i: usize| self.tracks().and_then(|t| t.0.get(i).map(|t| t.len / 2.0)).unwrap_or(0.0);
-        ((half(i).min(half(i + 1)) * 10.0 + 1e-6) as i32).clamp(1, LONGEST_JOIN)
+        let len = |i: usize| self.tracks().and_then(|t| t.0.get(i).map(|t| t.len)).unwrap_or(0.0);
+        ((len(i).min(len(i + 1)) * 10.0 + 1e-6) as i32).clamp(1, LONGEST_JOIN)
     }
 
     /// Chooses a transition, and the picture shows its middle.
@@ -961,9 +965,7 @@ impl State {
         let y = top + count.clamp(1, 3) as f32 * LANE + 4.0;
         for (i, t) in tracks.iter().enumerate() {
             let more = shift.filter(|s| i >= s.0).map_or(0.0, |s| s.1);
-            // With a crossfade, two clips share some time. The next one starts on top.
-            let stop = tracks.get(i + 1).map_or(end, |n| n.start.min(t.start + t.len));
-            let (a, b) = (plan.x(f.area, t.start + more), plan.x(f.area, stop + more));
+            let (a, b) = (plan.x(f.area, t.start + more), plan.x(f.area, t.start + t.len + more));
             plan.clips.push((*t, rect(a, y, (b - a - 2.0).max(2.0), CLIP)));
         }
         Some(plan)
@@ -976,9 +978,16 @@ impl State {
         sounds.then(|| r.y + r.h - 3.0 - level(cut.touch.volume) * (SOUND - 6.0))
     }
 
+    /// The part of the timeline that the transition after a clip covers.
+    fn joint_strip(&self, plan: &Plan, i: usize) -> Option<Rect> {
+        self.cuts().get(i)?.join?;
+        let (a, b) = self.joint_span(i)?;
+        let (r, wide) = (plan.clips.get(i + 1)?.1, ((b - a) * plan.k).max(2.0) as f32);
+        Some(rect(r.x - 1.0 - wide / 2.0, r.y, wide, r.h))
+    }
+
     /// The place of the sign for each transition, or of the plus where there is none.
     fn joints(&self, plan: &Plan) -> Vec<(usize, Option<Join>, Rect)> {
-        let area = self.editor.film.area;
         let cuts = self.cuts();
         let one = |(i, w): (usize, &[(Track, Rect)])| {
             let (a, b) = (w[0], w[1]);
@@ -987,11 +996,10 @@ impl State {
             if join.is_none() && narrow < 24.0 {
                 return None;
             }
-            let middle = if join.is_some() { (b.1.x + plan.x(area, a.0.start + a.0.len)) / 2.0 } else { b.1.x - 1.0 };
-            let (wide, high) = if join.is_some() { (narrow.clamp(8.0, 24.0), 20.0) } else { (20.0, 20.0) };
+            let wide = if join.is_some() { narrow.clamp(8.0, 24.0) } else { 20.0 };
             // In the middle of the small pictures.
             let y = a.1.y + NAME + (a.1.h - NAME - SOUND) / 2.0;
-            Some((i, join, rect(middle - wide / 2.0, y - high / 2.0, wide, high)))
+            Some((i, join, rect(b.1.x - 1.0 - wide / 2.0, y - 10.0, wide, 20.0)))
         };
         plan.clips.windows(2).enumerate().filter_map(one).collect()
     }
@@ -1003,6 +1011,17 @@ impl State {
             return Grab::Joint(joint.0);
         }
         let near = |r: Rect| (r.w / 4.0).clamp(2.0, 7.0);
+        // A transition takes the mouse on the small pictures. Above and below them are the clips.
+        for (i, r) in (0..plan.clips.len()).filter_map(|i| Some((i, self.joint_strip(&plan, i)?))) {
+            if x >= r.x && x < r.x + r.w && y >= r.y + NAME && y < r.y + r.h - SOUND {
+                let e = near(r);
+                return match () {
+                    _ if x > r.x + r.w - e => Grab::JointEdge(i, true),
+                    _ if x < r.x + e => Grab::JointEdge(i, false),
+                    _ => Grab::Joint(i),
+                };
+            }
+        }
         for b in plan.bars.iter().rev().filter(|b| b.r.inset(-3.0, 0.0).contains(x, y)) {
             let e = near(b.r);
             return match () {
@@ -1028,7 +1047,7 @@ impl State {
         let e = &self.editor;
         let grab = e.film.haul.map_or_else(|| self.film_grab(e.mouse.0, e.mouse.1), |h| h.grab);
         match grab {
-            Grab::Edge(..) | Grab::InkEdge(..) => Some(false),
+            Grab::Edge(..) | Grab::InkEdge(..) | Grab::JointEdge(..) => Some(false),
             Grab::Loud(_) => Some(true),
             _ => None,
         }
@@ -1055,6 +1074,11 @@ impl State {
                 if self.cuts()[i].join.is_some() {
                     self.pick_joint(i);
                 }
+            }
+            Grab::JointEdge(i, _) => {
+                self.pick_joint(i);
+                old = self.joint_span(i).unwrap_or(old);
+                self.cut_now();
             }
             Grab::Clip(i) | Grab::Edge(i, _) | Grab::Loud(i) => {
                 self.pick_tool(InkTool::Select);
@@ -1086,12 +1110,19 @@ impl State {
         grab == Grab::Seek
     }
 
-    /// A time close to an end of a clip or to the current place becomes the same.
+    /// Where the current place and the drawings snap to: the ends of the clips and of the transitions.
+    fn marks(&self, plan: &Plan) -> Vec<f64> {
+        let joins = self.cuts().into_iter().enumerate().filter(|c| c.1.join.is_some());
+        let spans = joins.filter_map(|c| self.joint_span(c.0)).flat_map(|s| [s.0, s.1]);
+        plan.clips.iter().map(|c| c.0.start).chain([plan.end]).chain(spans).collect()
+    }
+
+    /// A time close to one of the marks or to the current place becomes the same.
     fn snap_time(&self, plan: &Plan, t: f64) -> f64 {
         if !self.settings.on(Flag::EditorSnap) {
             return t;
         }
-        let ends = plan.clips.iter().map(|c| c.0.start).chain([plan.end, self.place()]);
+        let ends = self.marks(plan).into_iter().chain([self.place()]);
         let near = ends.min_by(|a, b| (a - t).abs().total_cmp(&(b - t).abs()));
         near.filter(|n| (n - t).abs() * plan.k < 6.0).unwrap_or(t)
     }
@@ -1122,14 +1153,23 @@ impl State {
         match haul.grab {
             Grab::Seek => {
                 let t = plan.time(area, x);
-                // The line stops at the ends of clips and drawings.
-                let ends = plan.clips.iter().map(|c| c.0.start).chain(plan.bars.iter().flat_map(|b| [b.span.0, b.span.1]));
+                // The line stops at the ends of clips, transitions and drawings.
+                let ends = self.marks(&plan).into_iter().chain(plan.bars.iter().flat_map(|b| [b.span.0, b.span.1]));
                 let near = ends.min_by(|a, b| (a - t).abs().total_cmp(&(b - t).abs()));
                 let snap = near.filter(|n| self.settings.on(Flag::EditorSnap) && (n - t).abs() * plan.k < 5.0);
                 self.seek(snap.unwrap_or(t));
             }
             _ if !haul.moved => {}
             Grab::Clip(_) | Grab::Joint(_) => {}
+            // Both ends move, because the cut stays in the middle.
+            Grab::JointEdge(i, end) => {
+                let long = haul.old.1 - haul.old.0 + if end { by } else { -by } * 2.0;
+                let tenths = ((long * 10.0).round() as i32).clamp(1, self.joint_most(i));
+                if let Some(join) = self.editor.film.cuts.get_mut(i).and_then(|c| c.join.as_mut()) {
+                    join.tenths = tenths;
+                    self.editor.film.last_join = *join;
+                }
+            }
             Grab::Loud(i) => {
                 if let Some(cut) = self.editor.film.cuts.get_mut(i) {
                     cut.touch.volume = pulled(haul.old.0 as f32, up);
@@ -1222,6 +1262,10 @@ impl State {
                 self.cut_done();
             }
             Grab::Loud(_) => self.cut_done(),
+            Grab::JointEdge(i, _) => {
+                self.cut_done();
+                self.editor.film.joint = Some(i);
+            }
             Grab::Ink(..) | Grab::InkEdge(..) => self.ink_changed(),
         }
     }
@@ -1431,7 +1475,7 @@ pub fn clip_tab(s: &State) -> Vec<Row> {
                 rows.extend([slider("Left and right", Dial::X), slider("Up and down", Dial::Y)]);
             }
             if s.clip_bars() {
-                rows.push(Row::OwnColor("Color of the bars"));
+                rows.push(Row::OwnColor("Own color for these bars"));
             }
             rows
         }
@@ -1611,9 +1655,30 @@ pub fn dragged_card(c: &mut Canvas, s: &State) {
 }
 
 /// The sign of a transition: two triangles that touch.
-fn joint_sign(c: &Canvas, x: f32, y: f32, k: f32, ink: Color) {
-    c.sketch(x, y, &[(-7.0 * k, -4.5), (0.0, 0.0), (-7.0 * k, 4.5)], true, 1.4, ink);
-    c.sketch(x, y, &[(7.0 * k, -4.5), (0.0, 0.0), (7.0 * k, 4.5)], true, 1.4, ink);
+fn joint_sign(c: &Canvas, x: f32, y: f32, k: f32, width: f32, ink: Color) {
+    c.sketch(x, y, &[(-8.0 * k, -5.0), (0.0, 0.0), (-8.0 * k, 5.0)], true, width, ink);
+    c.sketch(x, y, &[(8.0 * k, -5.0), (0.0, 0.0), (8.0 * k, 5.0)], true, width, ink);
+}
+
+/// The light ground of a transition with slanted lines, so that the clips below it stay visible.
+fn covered(c: &Canvas, r: Rect, view: Rect, strength: f32) {
+    const STEP: f32 = 5.0;
+    let (from, to) = (r.x.max(view.x), (r.x + r.w).min(view.x + view.w));
+    if to <= from {
+        return;
+    }
+    c.fill(r, 4.0, c.t.ink(strength * 0.8));
+    c.clip(rect(from, r.y, to - from, r.h));
+    // The lines hold on to the strip, so that they do not move when the timeline scrolls.
+    let first = ((from - r.x - r.h) / STEP).floor() as i32;
+    let last = ((to - r.x) / STEP).ceil() as i32;
+    let segs = (first..=last).flat_map(|i| {
+        let x = r.x + i as f32 * STEP;
+        [ink::Seg::Move((x, r.y + r.h)), ink::Seg::Line((x + r.h, r.y))]
+    });
+    let part = ink::Part { segs: segs.collect(), paint: ink::Paint::Line(1.0, false), color: 0 };
+    c.outline(&part, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], c.t.base.alpha(0.3));
+    c.unclip();
 }
 
 /// What the options say about the new video while nothing is chosen.
@@ -1732,23 +1797,24 @@ pub fn timeline(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
             c.stroke(*r, 6.0, c.t.ink(0.5));
         }
     }
-    // The transitions. Where two clips share some time, a lighter strip shows it.
+    // The transitions. A light strip with lines covers the end of one clip and the start of the next one.
     let target = s.card_cut();
     for (i, join, r) in s.joints(&plan) {
-        let (track, clip) = plan.clips[i];
+        let clip = plan.clips[i].1;
         let on = s.editor.film.joint == Some(i) && join.is_some();
-        let hover = under == Some(Grab::Joint(i));
+        let hover = matches!(under, Some(Grab::Joint(j) | Grab::JointEdge(j, _)) if j == i);
         let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
-        if join.is_some() {
-            let from = plan.clips[i + 1].1.x;
-            let strip = rect(from, clip.y, (plan.x(body, track.start + track.len) - from).max(2.0), clip.h);
-            c.fill(strip, 3.0, c.t.ink(if on { 0.3 } else { 0.16 }));
+        if let Some(strip) = s.joint_strip(&plan, i) {
+            covered(c, strip, body, if hover || on { 0.5 } else { 0.38 });
             if on {
-                c.stroke(strip, 3.0, frame);
+                chosen(c, strip, 4.0, frame);
+            } else {
+                c.stroke(strip, 4.0, c.t.ink(if hover { 0.8 } else { 0.45 }));
             }
-            c.fill(r, 5.0, if on { frame } else { c.t.base.mix(c.t.ink, if hover { 0.3 } else { 0.12 }).alpha(0.95) });
-            c.stroke(r, 5.0, c.t.ink(if hover { 0.7 } else { 0.35 }));
-            joint_sign(c, x, y, r.w / 24.0, if on { frame.contrast() } else { c.t.ink(TEXT) });
+            let k = r.w / 24.0;
+            // The dark lines behind the sign keep it visible on every picture.
+            joint_sign(c, x, y, k, 4.0, c.t.base.alpha(0.75));
+            joint_sign(c, x, y, k, 1.8, frame);
             continue;
         }
         // The plus shows up when the mouse comes near.
@@ -1761,12 +1827,11 @@ pub fn timeline(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
     }
     // The cut that gets the transition in the hand of the user, also between very short clips.
     if let Some(i) = target
-        && let (Some(a), Some(b)) = (plan.clips.get(i), plan.clips.get(i + 1))
+        && let Some((_, b)) = plan.clips.get(i + 1)
     {
         let accent = c.t.accent.alpha(1.0);
-        let shared = plan.x(body, a.0.start + a.0.len);
-        let (x, y) = (if cuts[i].join.is_some() { (b.1.x + shared) / 2.0 } else { b.1.x - 1.0 }, b.1.y + NAME + (CLIP - NAME - SOUND) / 2.0);
-        c.fill(rect(x - 1.5, b.1.y - 3.0, 3.0, b.1.h + 6.0), 1.5, accent);
+        let (x, y) = (b.x - 1.0, b.y + NAME + (CLIP - NAME - SOUND) / 2.0);
+        c.fill(rect(x - 1.5, b.y - 3.0, 3.0, b.h + 6.0), 1.5, accent);
         c.circle(x, y, 12.0, accent);
         c.icon(glyph::ADD, rect(x - 9.0, y - 9.0, 18.0, 18.0), 10.0, accent.contrast());
     }
@@ -1941,7 +2006,7 @@ pub fn action_icon(c: &mut Canvas, what: Do, r: Rect, ink: Color) {
             line(&[(-2.4, -2.6), (-5.0, 0.0), (-2.4, 2.6)]);
             return line(&[(2.4, -2.6), (5.0, 0.0), (2.4, 2.6)]);
         }
-        Do::AllJoins => return joint_sign(c, x, y, 1.0, ink),
+        Do::AllJoins => return joint_sign(c, x, y, 0.9, 1.4, ink),
         Do::TurnClip => '\u{E7AD}',
         Do::Cut => '\u{E8C6}',
         Do::Copy => '\u{E8C8}',
@@ -2172,11 +2237,12 @@ mod tests {
     fn a_split_keeps_the_transition_at_its_end() {
         let mut s = open();
         s.set_join(0, Join::read("slide:2:up"));
-        assert_eq!((starts(&s), s.tracks().unwrap().1), (vec![0.0, 6.0], 12.0));
+        // The clips keep their length, and the transition is over the cut between them.
+        assert_eq!((starts(&s), s.tracks().unwrap().1, s.joint_span(0)), (vec![0.0, 8.0], 14.0, Some((7.0, 9.0))));
         s.seek(3.0);
         s.act_film(Do::Split);
         let joins = |s: &State| s.cuts().iter().map(|c| c.join.map_or("-", |j| j.filter())).collect::<Vec<_>>();
-        assert_eq!((joins(&s), starts(&s)), (vec!["-", "slideup", "-"], vec![0.0, 3.0, 6.0]));
+        assert_eq!((joins(&s), starts(&s)), (vec!["-", "slideup", "-"], vec![0.0, 3.0, 8.0]));
         // The last clip has none, and an undo brings it back.
         s.editor.film.clip = Some(2);
         s.act_ink(Do::Delete);
@@ -2205,15 +2271,15 @@ mod tests {
         s.undo_ink(false);
         s.press_film(cut, y);
         s.release_film();
-        assert_eq!((s.joint_now(), s.place(), tabs(&s).0.len()), (Some((0, Join::default())), 7.5, 0));
+        assert_eq!((s.joint_now(), s.place(), tabs(&s).0.len()), (Some((0, Join::default())), 8.0, 0));
         // A click on a card changes the chosen one, and its length stays.
         s.set_film_dial(Dial::Cross, 2.0);
         s.press_card(6, 300.0, 300.0);
         s.drop_card();
         s.act_film(Do::Way(2));
         assert_eq!(s.joint_now().map(|j| (j.1.filter(), j.1.tenths)), Some(("slideup", 20)));
-        assert_eq!((s.joint_most(0), s.film_dial_part(Dial::Cross).map(|p| (p * 100.0).round())), (30, Some(66.0)));
-        assert_eq!(s.joint_start(), Some(5.0));
+        assert_eq!((s.joint_most(0), s.film_dial_part(Dial::Cross).map(|p| (p * 100.0).round())), (50, Some(39.0)));
+        assert_eq!(s.joint_start(), Some(6.0));
         s.act_film(Do::DropJoin);
         assert_eq!((s.cuts()[0].join, s.joint_now()), (None, None));
         // Next to the timeline a card does nothing.
@@ -2223,8 +2289,23 @@ mod tests {
             s.drop_card();
             assert_eq!(s.joint_now().map(|j| j.1.kind), kind);
         }
-        // The transition is over the end of the first clip and the start of the next one.
-        assert_eq!(s.film_grab(PAD + 70.0, y), Grab::Joint(0));
+        // The transition is over the end of the first clip and the start of the next one. Its ends change its length.
+        assert_eq!((s.film_grab(cut, y), s.film_grab(cut - 9.5, y), s.film_grab(cut - 5.0, y + 25.0)), (Grab::Joint(0), Grab::Joint(0), Grab::Edge(0, true)));
+        s.set_film_dial(Dial::Cross, 4.0);
+        assert_eq!((s.film_grab(cut + 18.0, y), s.film_grab(cut - 12.0, y)), (Grab::JointEdge(0, true), Grab::Joint(0)));
+        s.press_film(cut + 18.0, y);
+        s.drag_film(cut + 13.0, y);
+        s.release_film();
+        assert_eq!(s.joint_now().map(|j| j.1.tenths), Some(30));
+        s.undo_ink(false);
+        assert_eq!(s.cuts()[0].join.map(|j| j.tenths), Some(40));
+        // The line snaps to the cut and to both ends of the transition.
+        for (x, at) in [(cut - 23.0, 6.0), (cut + 2.0, 8.0), (cut + 17.0, 10.0), (cut + 30.0, 11.0)] {
+            s.press_film(PAD, 5.0);
+            s.drag_film(x, 5.0);
+            s.release_film();
+            assert_eq!(s.place(), at);
+        }
     }
 
     #[test]

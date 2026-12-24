@@ -1778,37 +1778,31 @@ fn setting(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect, item: &Row) 
             c.text(&text, r, Medium, 12.0, Center, ink);
         }
         Control::Colors(paint, list) => {
+            use super::editor::{auto_spot, color_spot, spot_back};
             let now = s.settings.paint(*paint);
-            // The last circle opens the Windows color dialog.
+            // The last box opens the color dialog of Windows. It shows a color that is not in the list.
             let custom = !list.contains(&now);
-            let mut x = right - 12.0;
-            let around = |c: &Canvas, x: f32| {
-                c.circle(x, y + 15.0, 13.0, c.t.accent);
-                c.circle(x, y + 15.0, 11.0, c.t.base);
-            };
-            if custom {
-                around(c, x);
-            }
-            let hover = hits.add(rect(x - 13.0, y, 26.0, 30.0), Hit::PickPaint(*paint));
-            let fill = if custom { Color::rgb(now) } else { c.t.ink(if hover { 0.2 } else { 0.1 }) };
-            c.circle(x, y + 15.0, 9.0, fill);
-            let ink = if custom { Color::rgb(now).contrast() } else { c.t.ink(DIM) };
-            c.icon(glyph::ADD, rect(x - 9.0, y + 6.0, 18.0, 18.0), 9.0, ink);
-            for color in list.iter().rev() {
-                x -= 28.0;
-                if *color == now {
-                    around(c, x);
-                }
-                hits.add(rect(x - 13.0, y, 26.0, 30.0), Hit::Paint(*paint, *color));
+            const WIDE: f32 = 30.0;
+            edge = right - WIDE * (list.len() + 1) as f32;
+            let spot = |i: usize| rect(edge + i as f32 * WIDE, y, WIDE, 30.0);
+            c.fill(rect(edge, y, right - edge, 30.0), small_radius(c), c.t.ink(0.06));
+            for (i, color) in list.iter().enumerate() {
+                let hit = Hit::Paint(*paint, *color);
                 if *color == crate::settings::AUTO {
-                    c.circle(x, y + 15.0, 9.0, c.t.ink(0.14));
-                    c.text("A", rect(x - 9.0, y + 6.0, 18.0, 18.0), Medium, 11.0, Center, c.t.ink(TEXT));
+                    auto_spot(c, hits, spot(i), *color == now, hit);
                 } else {
-                    c.circle(x, y + 15.0, 9.5, c.t.ink(0.35));
-                    c.circle(x, y + 15.0, 8.5, Color::rgb(*color));
+                    color_spot(c, hits, spot(i), *color, *color == now, hit);
                 }
             }
-            edge = x - 13.0;
+            let last = spot(list.len());
+            let ink = if custom {
+                color_spot(c, hits, last, now, true, Hit::PickPaint(*paint));
+                Color::rgb(now).contrast()
+            } else {
+                let hover = spot_back(c, hits, last, false, Hit::PickPaint(*paint));
+                c.t.ink(if hover { TEXT } else { DIM })
+            };
+            c.icon(glyph::ADD, last, 9.0, ink);
         }
         Control::Folder(tool) => {
             let dir = s.settings.dir(*tool);

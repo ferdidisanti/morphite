@@ -148,6 +148,15 @@ pub struct Source {
     pub inks: Vec<Ink>,
     /// The pages, from 0 or `ALL`, whose paper has another color than the others.
     pub papers: Vec<(usize, u32)>,
+    /// The pages, from 0, with quarter turns of their own on top of `turn`.
+    pub turns: Vec<(usize, i32)>,
+}
+
+impl Source {
+    /// The quarter turns of a page.
+    fn turn_of(&self, page: usize) -> i32 {
+        self.turn + self.turns.iter().find(|t| t.0 == page).map_or(0, |t| t.1)
+    }
 }
 
 /// Stands for all pages of a file in `Source::papers`.
@@ -226,15 +235,16 @@ pub fn join(sources: Vec<Source>, layout: &Layout) -> Result<Joined, String> {
     let mut lists: Vec<Vec<ObjectId>> = vec![];
     let mut old: HashSet<ObjectId> = HashSet::new();
     let mut marks: Vec<Vec<Mark>> = vec![];
-    // The place of each chosen page in its file, the turn of the file, and its drawings.
-    let mut own: Vec<(Vec<usize>, i32, Vec<Ink>)> = vec![];
+    // The place of each chosen page in its file with its turn, and the drawings of the file.
+    let mut own: Vec<(Vec<(usize, i32)>, Vec<Ink>)> = vec![];
     let mut papers = vec![];
     let failed = |name: &str| {
         let name = name.to_string();
         move |e: lopdf::Error| format!("Cannot join the pages of {name}: {e}")
     };
     for mut src in sources {
-        prepare(&mut src.doc, src.turn).map_err(failed(&src.name))?;
+        let turns: Vec<i32> = (0..src.doc.get_pages().len()).map(|page| src.turn_of(page)).collect();
+        prepare(&mut src.doc, &turns).map_err(failed(&src.name))?;
         src.doc.renumber_objects_with(out.max_id + 1);
         let ids: Vec<ObjectId> = src.doc.get_pages().into_values().collect();
         let picked = pick(&src.part, ids.len()).map_err(|e| format!("{}: {e}", src.name))?;
@@ -251,7 +261,7 @@ pub fn join(sources: Vec<Source>, layout: &Layout) -> Result<Joined, String> {
         }
         lists.push(picked.iter().map(|i| ids[*i]).collect());
         old.extend(ids);
-        own.push((picked, src.turn, src.inks));
+        own.push((picked.into_iter().map(|page| (page, turns[page])).collect(), src.inks));
         papers.push(src.papers);
         marks.push(found);
     }
@@ -275,8 +285,8 @@ pub fn join(sources: Vec<Source>, layout: &Layout) -> Result<Joined, String> {
     let from: Vec<(ObjectId, usize, usize, Matrix, (f64, f64))> = pages
         .iter()
         .zip(own.iter().flat_map(|o| o.0.iter().copied()))
-        .map(|(p, page)| {
-            let (m, size) = stored(&out, p.id, own[p.file].1);
+        .map(|(p, (page, turn))| {
+            let (m, size) = stored(&out, p.id, turn);
             (p.id, p.file, page, m, size)
         })
         .collect();
@@ -302,7 +312,7 @@ pub fn join(sources: Vec<Source>, layout: &Layout) -> Result<Joined, String> {
         let go = moves.get(&id);
         let to = go.and_then(|g| g.to).unwrap_or(id);
         let m = go.map_or(m, |g| both(m, g.m));
-        for ink in own[file].2.iter().filter(|i| i.page == page) {
+        for ink in own[file].1.iter().filter(|i| i.page == page) {
             let page = drawn.entry(to).or_default();
             page.0 += &ink.commands(m);
             page.1.insert(ink.percent());
@@ -475,8 +485,8 @@ pub fn alone(doc: &Document, page: usize, mut picture: impl FnMut(usize) -> Resu
 }
 
 /// Gives every page what it took from the page tree, and turns it.
-fn prepare(doc: &mut Document, turn: i32) -> Res<()> {
-    for id in doc.get_pages().into_values() {
+fn prepare(doc: &mut Document, turns: &[i32]) -> Res<()> {
+    for (id, turn) in doc.get_pages().into_values().zip(turns) {
         let mut page = doc.get_dictionary(id)?.clone();
         for key in [&b"Resources"[..], b"MediaBox", b"CropBox", b"Rotate"] {
             if !page.has(key)
@@ -490,9 +500,9 @@ fn prepare(doc: &mut Document, turn: i32) -> Res<()> {
         }
         // Article threads would keep pages alive that nobody chose.
         page.remove(b"B");
-        if turn != 0 {
+        if *turn != 0 {
             let now = page.get_deref(b"Rotate", doc).and_then(Object::as_i64).unwrap_or(0);
-            page.set("Rotate", (now + 90 * turn as i64).rem_euclid(360));
+            page.set("Rotate", (now + 90 * *turn as i64).rem_euclid(360));
         }
         doc.objects.insert(id, Object::Dictionary(page));
     }
@@ -1111,7 +1121,7 @@ mod tests {
     }
 
     fn source(count: usize, part: &str) -> Source {
-        Source { doc: sample(count), name: format!("file {count}"), part: part.into(), turn: 0, inks: vec![], papers: vec![] }
+        Source { doc: sample(count), name: format!("file {count}"), part: part.into(), turn: 0, inks: vec![], papers: vec![], turns: vec![] }
     }
 
     fn plain() -> Layout {
@@ -1184,6 +1194,16 @@ mod tests {
     }
 
     #[test]
+    fn single_pages_turn() {
+        let turned = |part| Source { turns: vec![(1, 1)], ..source(3, part) };
+        assert_eq!(made(vec![turned("")], &plain()).1, [(100, 200), (200, 101), (102, 200)]);
+        // The turn stays with its page, and it comes on top of the one of the file.
+        assert_eq!(made(vec![Source { turn: 1, ..turned("3,2") }], &plain()).1, [(200, 102), (101, 200)]);
+        let put = join(vec![turned("2")], &plain()).unwrap().puts[0][0].clone();
+        assert_eq!((put.size, put.page), ((101.0, 200.0), 1));
+    }
+
+    #[test]
     fn the_paper_has_a_color() {
         let blue = |layout| Layout { color: Some(0x0000FF), ..layout };
         let first = |doc: &Document| String::from_utf8(doc.get_page_content(doc.get_pages()[&1])).unwrap();
@@ -1214,7 +1234,7 @@ mod tests {
 
     #[test]
     fn one_page_alone() {
-        let picture = |file, turn| Source { doc: picture_page((300.0, 200.0), file), name: "p".into(), part: String::new(), turn, inks: vec![], papers: vec![] };
+        let picture = |file, turn| Source { doc: picture_page((300.0, 200.0), file), name: "p".into(), part: String::new(), turn, inks: vec![], papers: vec![], turns: vec![] };
         let sources = || vec![source(3, ""), picture(1, 0), picture(2, 1)];
         let all = join(sources(), &plain()).unwrap();
         assert_eq!((all.pages, &all.starts[..]), (5, &[0, 3, 4][..]));

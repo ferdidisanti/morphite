@@ -83,7 +83,7 @@ fn paper(s: &State, i: usize) -> Option<((f32, f32), (f32, f32))> {
     }
     let size = |i: usize| {
         let (w, h) = s.facts.get(s.files.get(i)?)?.page;
-        (w > 0.0 && h > 0.0).then_some(if s.part(i).1 % 2 == 1 { (h, w) } else { (w, h) })
+        (w > 0.0 && h > 0.0).then_some(if s.file_turn(i) % 2 == 1 { (h, w) } else { (w, h) })
     };
     let (w, h) = size(i)?;
     let (pw, ph, k) = layout.paper_for((w, h), size(0).map_or(w, |f| f.0));
@@ -149,7 +149,7 @@ fn sheet(c: &Canvas, s: &State, own: usize, b: &Backdrop, r: Rect, radius: f32) 
 
 /// The quarter turns of a file, which only Merge has.
 fn turn(s: &State, i: usize) -> i32 {
-    if s.merge() && s.merge_kind() != Some(Kind::Audio) { s.part(i).1 } else { 0 }
+    if s.merge() && s.merge_kind() != Some(Kind::Audio) { s.file_turn(i) } else { 0 }
 }
 
 /// Draws the picture of a file as it goes into the new file: turned, and on its paper. Returns its place.

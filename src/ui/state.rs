@@ -1103,7 +1103,7 @@ impl State {
         if self.film() {
             return self.film_items();
         }
-        let item = |(i, f): (usize, &PathBuf)| merge::Item { path: f.clone(), part: self.part(i).0.into(), turn: self.part(i).1, papers: self.papers_of(f), ..Default::default() };
+        let item = |(i, f): (usize, &PathBuf)| merge::Item { path: f.clone(), part: self.part(i).0.into(), turn: self.part(i).1, papers: self.papers_of(f), turns: self.turns_of(f), ..Default::default() };
         self.files.iter().enumerate().map(item).collect()
     }
 
@@ -1373,6 +1373,7 @@ impl State {
         self.finish_text();
         self.editor.inks.retain(|i| self.files.contains(&i.0));
         self.editor.papers.retain(|p| self.files.contains(&p.0));
+        self.editor.turns.retain(|t| self.files.contains(&t.0));
         self.editor.forget();
         if self.files.is_empty() {
             self.name.clear();
