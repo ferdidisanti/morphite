@@ -169,7 +169,7 @@ fn shortcut(exe: &Path, folder: &GUID) -> windows::core::Result<()> {
     unsafe {
         let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
         link.SetPath(&HSTRING::from(exe))?;
-        link.SetDescription(w!("Converts files on this PC"))?;
+        link.SetDescription(w!("Converts, compresses, merges and edits files on this PC"))?;
         link.cast::<IPersistFile>()?.Save(&HSTRING::from(shortcut_file(folder)?.as_path()), true)
     }
 }
