@@ -381,6 +381,8 @@ pub struct Playing {
     pub compares: bool,
     /// The result is not ready to play on.
     pub waits: bool,
+    /// How loud a sound is now. It falls slowly, so that the eye can follow.
+    pub meter: crate::engine::player::Meter,
 }
 
 /// What the preview knows about the file that Merge would make.
@@ -614,6 +616,9 @@ pub struct State {
     /// For the timeline of a video: small pictures of each file, and how loud it is over time.
     pub stills: HashMap<(PathBuf, u32), Option<Pixels>>,
     pub waves: HashMap<PathBuf, Vec<f32>>,
+    /// The same for the sounds of a merge, in more detail, and what the options for their loudness and silence found.
+    pub tapes: HashMap<PathBuf, crate::engine::media::tape::Wave>,
+    pub ears: HashMap<PathBuf, crate::engine::media::tape::Ear>,
     /// The loudness of a sound over time, for the preview.
     pub wave: Option<(PathBuf, Vec<f32>)>,
     pub before: Option<Loaded>,
@@ -889,6 +894,8 @@ impl State {
             same_sound: false,
             stills: HashMap::new(),
             waves: HashMap::new(),
+            tapes: HashMap::new(),
+            ears: HashMap::new(),
             wave: None,
             before: None,
             after: None,
@@ -1111,7 +1118,7 @@ impl State {
 
     /// The files of the merge with the wishes of the user.
     pub fn merge_items(&self) -> Vec<merge::Item> {
-        if self.film() {
+        if self.timed() {
             return self.film_items();
         }
         let item = |(i, f): (usize, &PathBuf)| merge::Item { path: f.clone(), part: self.part(i).0.into(), turn: self.part(i).1, papers: self.papers_of(f), turns: self.turns_of(f), ..Default::default() };
@@ -1219,7 +1226,7 @@ impl State {
 
     /// The number of pages or the seconds of the new file, once all files are read.
     pub fn merged_length(&self) -> Option<f64> {
-        if self.film() {
+        if self.timed() {
             return self.tracks().map(|t| t.1);
         }
         if let Some(d) = self.draft.as_ref().filter(|d| d.problem.is_none()) {
@@ -1234,14 +1241,7 @@ impl State {
             return Some(counts.iter().sum::<usize>().div_ceil(layout.sheet) as f64);
         }
         let length = |(i, f): (usize, &&Facts)| media::time_part(self.part(i).0, f.seconds).map_or(0.0, |(a, b)| b - a);
-        let sum: f64 = facts.iter().enumerate().map(length).sum();
-        let joins = facts.len().saturating_sub(1) as f64;
-        let change = match self.merge_kind()? {
-            Kind::Audio if set.num(Num::MergeSoundJoin) == 1 => -set.seconds(Num::MergeSoundCross),
-            Kind::Audio if set.num(Num::MergeSoundJoin) == 2 => set.seconds(Num::MergeSoundCross),
-            _ => 0.0,
-        };
-        Some((sum + change * joins).max(0.0))
+        Some(facts.iter().enumerate().map(length).sum())
     }
 
     /// True if Compress aims at a file size, not at a quality.
@@ -1392,6 +1392,8 @@ impl State {
         self.thumbs.retain(|p, _| self.files.contains(p));
         self.stills.retain(|p, _| self.files.contains(&p.0));
         self.waves.retain(|p, _| self.files.contains(p));
+        self.tapes.retain(|p, _| self.files.contains(p));
+        self.ears.retain(|p, _| self.files.contains(p));
         self.files_scroll = 0.0;
         self.options.range = None;
         self.options.goal = 0;
@@ -1525,7 +1527,7 @@ impl State {
     /// The first and the last page, or the start and the end in seconds.
     pub fn range_ends(&self) -> (f64, f64) {
         if self.merge() {
-            if let Some((_, end)) = self.film().then(|| self.tracks()).flatten() {
+            if let Some((_, end)) = self.timed().then(|| self.tracks()).flatten() {
                 return (0.0, end);
             }
             return self.draft.as_ref().map_or((0.0, 0.0), |d| if d.pages > 0 { (1.0, d.pages as f64) } else { (0.0, d.seconds) });
@@ -1538,7 +1540,7 @@ impl State {
         if self.in_pages() {
             return 0.0;
         }
-        let seconds = if let Some((_, end)) = self.film().then(|| self.tracks()).flatten() {
+        let seconds = if let Some((_, end)) = self.timed().then(|| self.tracks()).flatten() {
             end
         } else if self.merge() {
             self.draft.as_ref().filter(|d| d.problem.is_none()).map_or(0.0, |d| d.seconds)

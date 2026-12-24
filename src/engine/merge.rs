@@ -6,7 +6,7 @@ use lopdf::Document;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
-/// What the user changed on one clip of a video.
+/// What the user changed on one clip of a video or on one sound.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Touch {
     /// In percent, from `SPEEDS`. 100 is the clip as it is.
@@ -29,7 +29,36 @@ pub struct Touch {
     pub fall: i32,
     /// The color next to the picture, or nothing for the one of the whole video.
     pub bars: Option<u32>,
+    /// The rest is only for sounds. The pitch is in semitones.
+    pub pitch: i32,
+    /// In decibels, from -12 to 12.
+    pub bass: i32,
+    pub middle: i32,
+    pub treble: i32,
+    /// Less noise, and quiet parts that come closer to the loud ones. Both go from 0 to 100.
+    pub clean: i32,
+    pub even: i32,
+    /// From the left side (-100) to the right one (100).
+    pub pan: i32,
+    /// Plays from the end to the start.
+    pub back: bool,
+    /// Its place in `EFFECTS`.
+    pub effect: usize,
 }
+
+/// The tones of a sound: the filter, the middle of its range in hertz, and the value.
+pub const TONES: [(&str, f64, fn(&Touch) -> i32); 3] = [("bass", 120.0, |t| t.bass), ("equalizer", 1200.0, |t| t.middle), ("treble", 5000.0, |t| t.treble)];
+
+/// The effects of a sound with their filters.
+pub const EFFECTS: [(&str, &str); 7] = [
+    ("None", ""),
+    ("Phone", "highpass=f=400,highpass=f=400,lowpass=f=3000,lowpass=f=3000,volume=5dB"),
+    ("Radio", "highpass=f=250,lowpass=f=5000,acompressor=threshold=0.05:ratio=8:attack=5:release=80:makeup=4"),
+    ("Muffled", "lowpass=f=500,lowpass=f=900,volume=3dB"),
+    ("Echo", "aecho=1:0.9:320|640:0.42|0.2"),
+    ("Hall", "aecho=0.9:0.8:43|71|113|167|229|307:0.36|0.31|0.26|0.21|0.16|0.11"),
+    ("Robot", "afftfilt=real='hypot(re,im)':imag='0':win_size=1024:overlap=0.75"),
+];
 
 /// A transition from a clip to the next one.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -40,6 +69,25 @@ pub struct Join {
     /// How long both clips show together, in tenths of a second.
     pub tenths: i32,
 }
+
+/// The transitions between sounds: the name, and the curves of FFmpeg for the first and for the second sound.
+pub const BLENDS: [(&str, &str, &str); 6] = [
+    ("Smooth", "qsin", "qsin"),
+    ("Even", "tri", "tri"),
+    ("Fade out", "qsin", "nofade"),
+    ("Fade in", "nofade", "qsin"),
+    ("Dip", "", ""),
+    ("Silence", "", ""),
+];
+/// In the ones before this place, both sounds play at the same time.
+pub const OVERLAPS: usize = 4;
+/// The first sound gets silent, and then the second one starts from silence.
+pub const DIP: usize = 4;
+pub const SILENCE: usize = 5;
+/// No transition, also if the option for all files wants one.
+pub const PLAIN: usize = 99;
+/// The longest transition between sounds in tenths of a second.
+pub const LONGEST_BLEND: i32 = 100;
 
 /// The longest transition in tenths of a second.
 pub const LONGEST_JOIN: i32 = 50;
@@ -82,12 +130,27 @@ impl Join {
 
     /// Reads a type, a length in seconds and a direction, such as "slide:1.5:up".
     pub fn read(text: &str) -> Option<Join> {
+        let named = |t: &str| JOINS.iter().position(|j| j.0.to_lowercase() == t);
+        Join::from_words(text, named, LONGEST_JOIN)
+    }
+
+    /// The same for a transition between sounds. "none" leaves a plain cut.
+    pub fn read_sound(text: &str) -> Option<Join> {
+        let named = |t: &str| match t {
+            "crossfade" => Some(0),
+            "none" => Some(PLAIN),
+            _ => BLENDS.iter().position(|j| j.0.to_lowercase() == t),
+        };
+        Join::from_words(text, named, LONGEST_BLEND).filter(|j| j.way == 0)
+    }
+
+    fn from_words(text: &str, named: impl Fn(&str) -> Option<usize>, longest: i32) -> Option<Join> {
         let mut parts = text.split(':').map(|p| p.trim().to_lowercase());
         let name = parts.next()?.replace('-', " ");
-        let kind = JOINS.iter().position(|j| j.0.to_lowercase() == name)?;
+        let kind = named(&name)?;
         let mut join = Join { kind, ..Default::default() };
         if let Some(long) = parts.next().filter(|p| !p.is_empty()) {
-            join.tenths = (long.replace(',', ".").parse::<f64>().ok()? * 10.0).round().clamp(1.0, LONGEST_JOIN as f64) as i32;
+            join.tenths = (long.replace(',', ".").parse::<f64>().ok()? * 10.0).round().clamp(1.0, longest as f64) as i32;
         }
         if let Some(way) = parts.next() {
             join.way = join.ways().iter().position(|w| w.0.to_lowercase() == way.replace('-', " "))?;
@@ -104,6 +167,33 @@ pub const SILENT: i32 = QUIET - 1;
 pub const LOUDEST: i32 = 200;
 
 impl Touch {
+    /// Sets a value of a sound from words, such as "bass" and "6". Returns false if they mean nothing.
+    pub fn set(&mut self, key: &str, value: &str) -> bool {
+        if key == "effect" {
+            let found = EFFECTS.iter().position(|e| e.0.eq_ignore_ascii_case(value));
+            self.effect = found.unwrap_or(0);
+            return found.is_some();
+        }
+        let Ok(v) = value.parse::<f64>() else { return false };
+        let within = |low: i32, high: i32, k: f64| ((v * k).round() as i32).clamp(low, high);
+        match key {
+            "speed" => self.speed = within(SPEEDS.0, SPEEDS.1, 100.0),
+            "volume" => self.volume = within(SILENT, LOUDEST, 10.0),
+            "fade-in" => self.rise = within(0, 600, 10.0),
+            "fade-out" => self.fall = within(0, 600, 10.0),
+            "pitch" => self.pitch = within(-12, 12, 1.0),
+            "bass" => self.bass = within(-12, 12, 1.0),
+            "middle" => self.middle = within(-12, 12, 1.0),
+            "treble" => self.treble = within(-12, 12, 1.0),
+            "noise" => self.clean = within(0, 100, 1.0),
+            "even" => self.even = within(0, 100, 1.0),
+            "side" => self.pan = within(-100, 100, 1.0),
+            "reverse" => self.back = v > 0.0,
+            _ => return false,
+        }
+        true
+    }
+
     /// What the volume multiplies the sound with.
     pub fn gain(&self) -> f64 {
         if self.volume < QUIET { 0.0 } else { 10f64.powf(self.volume.min(LOUDEST) as f64 / 200.0) }
@@ -112,7 +202,7 @@ impl Touch {
 
 impl Default for Touch {
     fn default() -> Self {
-        Touch { speed: 100, volume: 0, light: 0, contrast: 0, vivid: 0, mirror: false, flip: false, zoom: 100, x: 0, y: 0, rise: 0, fall: 0, bars: None }
+        Touch { speed: 100, volume: 0, light: 0, contrast: 0, vivid: 0, mirror: false, flip: false, zoom: 100, x: 0, y: 0, rise: 0, fall: 0, bars: None, pitch: 0, bass: 0, middle: 0, treble: 0, clean: 0, even: 0, pan: 0, back: false, effect: 0 }
     }
 }
 
@@ -124,9 +214,9 @@ pub struct Item {
     pub part: String,
     /// Quarter turns to the right, from 0 to 3. Sounds ignore it.
     pub turn: i32,
-    /// Only for videos. The same file can be in the list several times, each time with another part.
+    /// For videos and sounds. The same file can be in the list several times, each time with another part.
     pub touch: Touch,
-    /// Only for videos: the transition to the next item.
+    /// For videos and sounds: the transition to the next item.
     pub join: Option<Join>,
     /// The pages, from 0, that have a paper of their own, with its color.
     pub papers: Vec<(usize, u32)>,
@@ -264,7 +354,7 @@ fn merge_here(items: &[Item], name: &str, plan: &Plan, cancel: &AtomicBool, prog
     let note = match want {
         Kind::Pages => join_pages(&job, &items)?,
         Kind::Video => media::merge_video(&job, &items)?,
-        Kind::Audio => media::merge_audio(&job, &items)?,
+        Kind::Audio => media::tape::merge(&job, &items)?,
     };
     job.check()?;
     let out = job.out();
@@ -335,6 +425,8 @@ mod tests {
         assert_eq!(read("Slide:1.5:up"), Some(("slideup", 15)));
         assert_eq!(read("soft-wipe::down"), Some(("smoothdown", 10)));
         assert_eq!(read("squeeze:99:up-and-down"), Some(("squeezeh", 50)));
+        let sound = |t| Join::read_sound(t).map(|j| (j.kind, j.tenths));
+        assert_eq!([sound("silence:2"), sound("fade-out"), sound("crossfade:99"), sound("none"), sound("slide")], [Some((SILENCE, 20)), Some((2, 10)), Some((0, 100)), Some((PLAIN, 10)), None]);
         assert_eq!((read("spin"), read("slide:x"), read("black:1:up")), (None, None, None));
     }
 

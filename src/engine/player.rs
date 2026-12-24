@@ -18,6 +18,82 @@ pub const RATE: usize = 48000;
 const BLOCK: usize = RATE * 3 / 100;
 const BLOCKS: usize = 6;
 
+/// How loud the sound is now: the left and the right side from 0 to 1, and its ranges from low to high.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Meter {
+    pub sides: [f32; 2],
+    pub bands: [f32; BANDS],
+}
+
+pub const BANDS: usize = 56;
+/// The hertz at both ends of the ranges.
+pub const HERTZ: (f32, f32) = (40.0, 16000.0);
+
+impl Default for Meter {
+    fn default() -> Self {
+        Meter { sides: [0.0; 2], bands: [0.0; BANDS] }
+    }
+}
+
+/// The samples that one look at the ranges needs.
+const LOOK: usize = 2048;
+
+/// A fast Fourier transform in place. The length must be a power of two.
+fn fourier(re: &mut [f32], im: &mut [f32]) {
+    let n = re.len();
+    let mut j = 0;
+    for i in 1..n {
+        let mut bit = n >> 1;
+        while j & bit != 0 {
+            j ^= bit;
+            bit >>= 1;
+        }
+        j |= bit;
+        if i < j {
+            re.swap(i, j);
+            im.swap(i, j);
+        }
+    }
+    let mut long = 2;
+    while long <= n {
+        let turn = -std::f32::consts::TAU / long as f32;
+        for k in 0..long / 2 {
+            let (sin, cos) = (turn * k as f32).sin_cos();
+            for a in (k..n).step_by(long) {
+                let b = a + long / 2;
+                let (x, y) = (re[b] * cos - im[b] * sin, re[b] * sin + im[b] * cos);
+                (re[b], im[b]) = (re[a] - x, im[a] - y);
+                (re[a], im[a]) = (re[a] + x, im[a] + y);
+            }
+        }
+        long *= 2;
+    }
+}
+
+/// The ranges of the last samples, each from 0 (72 decibels below the most) to 1.
+fn ranges(samples: &[f32]) -> [f32; BANDS] {
+    let window = |i: usize| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / LOOK as f32).cos();
+    let mut re: Vec<f32> = samples.iter().enumerate().map(|(i, v)| v * window(i)).collect();
+    let mut im = vec![0.0; LOOK];
+    fourier(&mut re, &mut im);
+    let strong = |i: usize| re[i].hypot(im[i]) * 4.0 / LOOK as f32;
+    let edge = |b: f32| HERTZ.0 * (HERTZ.1 / HERTZ.0).powf(b / BANDS as f32) * LOOK as f32 / RATE as f32;
+    std::array::from_fn(|b| {
+        let (from, to) = (edge(b as f32), edge(b as f32 + 1.0));
+        let most = if to - from < 1.0 {
+            // Low ranges are narrower than one step of the transform.
+            let at = (from + to) / 2.0;
+            let i = at as usize;
+            strong(i) + (strong(i + 1) - strong(i)) * at.fract()
+        } else {
+            (from as usize..=to as usize).map(strong).fold(0.0, f32::max)
+        };
+        // High sounds have less strength in most music, so they get a little more.
+        let tilt = 14.0 * b as f32 / BANDS as f32;
+        ((20.0 * most.max(1e-6).log10() + tilt + 66.0) / 66.0).clamp(0.0, 1.0)
+    })
+}
+
 /// What to play, and from where to where in seconds.
 pub struct Ask {
     pub what: What,
@@ -71,6 +147,8 @@ struct Shared {
     seen: Mutex<Option<f64>>,
     pictures_end: AtomicBool,
     sound_ends: AtomicBool,
+    /// The loudness of the blocks that Windows has, with the second of each.
+    meters: Mutex<Vec<(f64, Meter)>>,
     /// The FFmpeg processes. Without their groups they end at once.
     groups: Mutex<Vec<Group>>,
 }
@@ -186,6 +264,7 @@ impl Player {
             seen: Mutex::default(),
             pictures_end: AtomicBool::new(false),
             sound_ends: AtomicBool::new(false),
+            meters: Mutex::default(),
             groups: Mutex::default(),
         });
         let player = Player(shared.clone());
@@ -225,6 +304,12 @@ impl Player {
     /// The second that plays now.
     pub fn place(&self) -> f64 {
         self.0.now()
+    }
+
+    /// How loud the sound is at this moment, before the volume of the preview. Only for files without pictures.
+    pub fn meter(&self) -> Option<Meter> {
+        let now = self.0.now();
+        lock(&self.0.meters).iter().rev().find(|m| m.0 <= now).map(|m| m.1.clone())
     }
 
     /// The newest picture and the same one of the result, if the window does not have them yet.
@@ -344,7 +429,11 @@ fn strength(volume: u32) -> f32 {
 
 /// Plays the sound that FFmpeg gives. Returns at its end, or if Windows has no speakers.
 fn sound(s: &Arc<Shared>, film: &media::Sound, start: f64, has_pictures: bool) {
-    let Some(mut out) = s.spawn(&film.args, film.maker.as_deref(), start).and_then(|mut c| c.0.stdout.take()) else { return };
+    let open = |args: &[String], maker| s.spawn(args, maker, start).and_then(|mut c| c.0.stdout.take());
+    let Some(mut out) = open(&film.args, film.maker.as_deref()) else { return };
+    // The next part of a long merge gets ready while the one before it plays.
+    let mut more = film.more.iter();
+    let mut after = more.next().and_then(|args| open(args, None));
     let channels = if film.both { 4 } else { 2 };
     let format = WAVEFORMATEX {
         wFormatTag: WAVE_FORMAT_PCM as u16,
@@ -357,7 +446,17 @@ fn sound(s: &Arc<Shared>, film: &media::Sound, start: f64, has_pictures: bool) {
     };
     // Both have their first part before anything starts.
     let mut bytes = vec![0u8; BLOCK * channels * 2];
-    let mut length = fill(&mut out, &mut bytes);
+    let mut read = move |bytes: &mut [u8]| {
+        let mut length = fill(&mut out, bytes);
+        while length < bytes.len() && let Some(next) = after.take() {
+            out = next;
+            after = more.next().and_then(|args| open(args, None));
+            length += fill(&mut out, &mut bytes[length..]);
+        }
+        length
+    };
+    let mut length = read(&mut bytes);
+    let mut heard = vec![0.0f32; LOOK];
     let ready = |time: f64| {
         !has_pictures || s.pictures_end.load(Ordering::Relaxed) || lock(&s.seen).is_some_and(|seen| time <= seen + 0.3)
     };
@@ -410,6 +509,20 @@ fn sound(s: &Arc<Shared>, film: &media::Sound, start: f64, has_pictures: bool) {
             for (to, from) in data.as_chunks_mut::<2>().0.iter_mut().zip(bytes.as_chunks::<2>().0.chunks(channels)) {
                 *to = [0, 1].map(|i| (i16::from_le_bytes(from[first + i]) as f32 * k) as i16);
             }
+            if !has_pictures {
+                let mut sides = [0.0f32; 2];
+                heard.drain(..BLOCK);
+                for from in bytes.as_chunks::<2>().0.chunks(channels) {
+                    let [l, r] = [0, 1].map(|i| i16::from_le_bytes(from[first + i]) as f32 / 32768.0);
+                    sides = [sides[0].max(l.abs()), sides[1].max(r.abs())];
+                    heard.push((l + r) / 2.0);
+                }
+                let mut meters = lock(&s.meters);
+                if meters.len() > BLOCKS * 2 {
+                    meters.remove(0);
+                }
+                meters.push((start + written as f64 / RATE as f64, Meter { sides, bands: ranges(&heard) }));
+            }
             (*head).dwFlags &= !WHDR_DONE;
             if waveOutWrite(device, head, size) != 0 {
                 break;
@@ -420,7 +533,7 @@ fn sound(s: &Arc<Shared>, film: &media::Sound, start: f64, has_pictures: bool) {
             }
             written += BLOCK;
             next += 1;
-            length = fill(&mut out, &mut bytes);
+            length = read(&mut bytes);
         }
         waveOutReset(device);
         for i in 0..BLOCKS {
@@ -449,6 +562,18 @@ mod tests {
     #[test]
     fn volume_ends_at_the_original() {
         assert_eq!((strength(0), strength(50), strength(100), strength(200)), (0.0, 0.25, 1.0, 1.0));
+    }
+
+    #[test]
+    fn a_tone_shows_in_its_range() {
+        let tone = |hertz: f32| (0..LOOK).map(|i| (std::f32::consts::TAU * hertz * i as f32 / RATE as f32).sin()).collect::<Vec<_>>();
+        for hertz in [100.0, 1000.0, 8000.0] {
+            let all = ranges(&tone(hertz));
+            let most = (0..BANDS).max_by(|a, b| all[*a].total_cmp(&all[*b])).unwrap();
+            let place = (hertz / HERTZ.0).ln() / (HERTZ.1 / HERTZ.0).ln() * BANDS as f32;
+            assert!((most as f32 + 0.5 - place).abs() < 3.0 && all[most] > 0.9, "{hertz}: {most} {place}");
+        }
+        assert_eq!(ranges(&vec![0.0; LOOK]), [0.0; BANDS]);
     }
 
     #[test]

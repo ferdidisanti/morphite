@@ -190,6 +190,14 @@ pub enum Dial {
     Span,
     /// How long a transition takes.
     Cross,
+    /// Of a sound: its pitch, its tones, less noise, even loudness, and its place between left and right.
+    Pitch,
+    Bass,
+    Middle,
+    Treble,
+    Clean,
+    Even,
+    Side,
     /// Of a drawing on a video: how long it stays and how long it takes to appear.
     Long,
     Fade,
@@ -243,6 +251,10 @@ pub enum Do {
     TurnClip,
     Mirror,
     Flip,
+    /// For a sound: plays it backwards, takes its pauses out, and gives it an effect.
+    Back,
+    Pauses,
+    Effect(usize),
     /// Takes the changes of a clip in the open tab back, or gives them to all clips.
     PlainClip,
     AllClips,
@@ -509,7 +521,7 @@ fn square(from: Point, to: Point) -> Point {
 impl State {
     /// True while the large preview shows a document that takes drawings.
     pub fn edits(&self) -> bool {
-        self.large && self.merge() && (self.in_pages() && self.scrolls() || self.film() && self.draft.as_ref().is_some_and(|d| d.problem.is_none() && !d.sizes.is_empty()))
+        self.large && self.merge() && (self.in_pages() && self.scrolls() || self.film() && self.draft.as_ref().is_some_and(|d| d.problem.is_none() && !d.sizes.is_empty()) || self.tape() && self.draft.as_ref().is_some_and(|d| d.problem.is_none() && !d.loud.is_empty()))
     }
 
     /// The way from a page of a file to the screen.
@@ -1016,7 +1028,7 @@ impl State {
 
     fn copy(&mut self) {
         self.finish_text();
-        let (e, film) = (&self.editor, self.film());
+        let (e, film) = (&self.editor, self.timed());
         let new = match e.picked.and_then(|i| e.inks.get(i)) {
             Some((file, ink)) => Some(Copied::Ink(file.clone(), ink.clone(), film)),
             None if film => self.clip_now().and_then(|i| self.cuts().get(i).cloned()).map(Copied::Clip),
@@ -1030,7 +1042,7 @@ impl State {
     pub fn can_paste(&self) -> bool {
         self.running.is_none()
             && match &self.editor.copied {
-                Some(Copied::Clip(_)) => self.film(),
+                Some(Copied::Clip(cut)) => self.timed() && crate::formats::detect(&cut.file).is_some_and(|f| (f.family == crate::formats::Family::Audio) == self.tape()),
                 // The points of a video and of a page have different places.
                 Some(Copied::Ink(_, _, film)) => *film == self.film(),
                 None => false,
@@ -1102,14 +1114,14 @@ impl State {
         self.finish_text();
         match self.editor.picked.and_then(|i| self.editor.inks.get(i)).cloned() {
             Some((file, ink)) => self.add_ink(file, ink),
-            None if self.film() => self.copy_clip(),
+            None if self.timed() => self.copy_clip(),
             None => {}
         }
     }
 
     /// True if Delete has a drawing or a clip to remove.
     pub fn can_delete(&self) -> bool {
-        self.running.is_none() && (self.editor.target().is_some() || self.joint_now().is_some() || self.film() && self.can_drop_clip())
+        self.running.is_none() && (self.editor.target().is_some() || self.joint_now().is_some() || self.timed() && self.can_drop_clip())
     }
 
     fn delete(&mut self) {
@@ -1118,7 +1130,7 @@ impl State {
             self.remove_ink();
         } else if self.joint_now().is_some() {
             self.drop_joint();
-        } else if self.film() {
+        } else if self.timed() {
             self.drop_clip();
         }
     }
@@ -1130,8 +1142,11 @@ impl State {
         }
         self.finish_text();
         self.editor.mouse = (x, y);
-        if self.film() && self.editor.film.area.contains(x, y) {
+        if self.timed() && self.editor.film.area.contains(x, y) {
             return self.right_film(x, y);
+        }
+        if self.tape() {
+            return false;
         }
         let spot = self.put_at(x, y).and_then(|(page, put)| Some((page, put, self.on_page(page, put, (x, y))?)));
         let Some((page, put, (at, k))) = spot else { return false };
@@ -1164,7 +1179,7 @@ impl State {
             Some((Do::Double, "Duplicate", "Ctrl+D", true)),
             None,
         ];
-        if self.film() {
+        if self.timed() {
             let can = self.can_split() && (!clip || self.split_clip() == e.film.clip);
             rows.extend([Some((Do::Split, "Split", "S", can)), Some((Do::CutLeft, "Delete left", "Q", can)), Some((Do::CutRight, "Delete right", "W", can)), None]);
         }
@@ -1543,7 +1558,8 @@ impl State {
             let place = self.place();
             self.match_files();
             self.outdate();
-            if self.film() {
+            if self.timed() {
+                self.editor.film.note.clear();
                 (self.editor.film.clip, self.editor.film.joint) = (None, None);
                 self.seek(place);
             }
@@ -1747,7 +1763,7 @@ pub fn editor(c: &mut Canvas, s: &mut State, hits: &mut Hits) {
     let high = c.h - TITLE_HEIGHT;
     // In a small window the small pages go first, then the options.
     let options = s.settings.on(Flag::EditorOptions) && c.w >= 640.0;
-    let film = s.film();
+    let (film, tape) = (s.timed(), s.tape());
     s.editor.wear(film);
     let right = if options { wish(s, Num::OptionsWidth).min(c.w - 400.0) } else { 0.0 };
     let many = s.draft.as_ref().is_some_and(|d| d.pages > 1);
@@ -1762,15 +1778,17 @@ pub fn editor(c: &mut Canvas, s: &mut State, hits: &mut Hits) {
     // Below a video is its timeline. A very low window keeps its room for the picture.
     let low = if film && s.settings.on(Flag::EditorPages) && c.h >= 420.0 { s.film_height() } else { 0.0 };
     let tools = BarParts::new(c, s, end - start - least, true, low > 0.0);
-    s.editor.top = (s.settings.on(Flag::EditorTop) && tools.w + least <= end - start).then(|| {
+    s.editor.top = (!tape && s.settings.on(Flag::EditorTop) && tools.w + least <= end - start).then(|| {
         ((left + c.w - right - tools.w) / 2.0).max(start + title).min(end - tools.w).round()
     });
     let below = low + if film { super::film::PLAYER } else { 0.0 };
     let high = high - below;
     if film {
-        let bar = if s.editor.top.is_some() { 4.0 } else { BAR - 8.0 };
-        panel::shot(c, s, hits, rect(24.0, TITLE_HEIGHT + 14.0, c.w - right - 48.0, (high - 14.0 - bar).max(40.0)), true);
-        if s.edits() {
+        // A sound takes no drawings, so it has no bar for them.
+        let bar = if s.editor.top.is_some() || tape { 4.0 } else { BAR - 8.0 };
+        let stage = rect(24.0, TITLE_HEIGHT + 14.0, c.w - right - 48.0, (high - 14.0 - bar).max(40.0));
+        if tape { super::tape::stage(c, s, hits, stage) } else { panel::shot(c, s, hits, stage, true) }
+        if s.edits() && !tape {
             s.editor.pages = vec![(0, s.lens.place)];
         }
         super::film::player(c, s, hits, rect(0.0, c.h - below, c.w - right, below - low));
@@ -1780,9 +1798,11 @@ pub fn editor(c: &mut Canvas, s: &mut State, hits: &mut Hits) {
     } else {
         panel::document(c, s, hits, rect(left, TITLE_HEIGHT, c.w - left - right, high), true);
     }
-    c.clip(if film { s.lens.shown.inset(-8.0, -8.0) } else { rect(left, TITLE_HEIGHT, c.w - left - right, high) });
-    marks(c, s);
-    c.unclip();
+    if !tape {
+        c.clip(if film { s.lens.shown.inset(-8.0, -8.0) } else { rect(left, TITLE_HEIGHT, c.w - left - right, high) });
+        marks(c, s);
+        c.unclip();
+    }
     if shown {
         thumbnails(c, s, hits, rect(0.0, TITLE_HEIGHT, left, high));
         edge(c, s, hits, left, Knob::Pages);
@@ -1795,6 +1815,9 @@ pub fn editor(c: &mut Canvas, s: &mut State, hits: &mut Hits) {
     }
     if film {
         super::film::dragged_card(c, s);
+    }
+    if tape {
+        return;
     }
     if let Some(x) = s.editor.top {
         c.fill(rect(left, 0.0, c.w - left - right, TITLE_HEIGHT), 0.0, panel_color(c));
@@ -2137,6 +2160,9 @@ pub enum Row {
     PageColor,
     /// A switch for a color that only this page or this clip has, and the color.
     OwnColor(&'static str),
+    /// The effects of a sound, and the button that takes its pauses out.
+    Effects,
+    Pauses,
     /// The types of transitions, the directions of the chosen one, and its two buttons.
     Joins,
     Ways,
@@ -2160,7 +2186,7 @@ impl Row {
     /// The same heights as in the details. The rows with nothing here give their own height when they are drawn.
     fn height(&self) -> f32 {
         match self {
-            Row::Merge(_) | Row::Part(_) | Row::Metadata | Row::PageColor | Row::OwnColor(_) | Row::Joins | Row::Ways | Row::Note(_) => 0.0,
+            Row::Merge(_) | Row::Part(_) | Row::Metadata | Row::PageColor | Row::OwnColor(_) | Row::Joins | Row::Effects | Row::Pauses | Row::Ways | Row::Note(_) => 0.0,
             Row::Kinds(_) => 36.0 + 10.0,
             Row::Sample(_) => SAMPLE + 16.0,
             Row::Colors(count) | Row::Backdrop(count) => tiles_height(*count) + 12.0,
@@ -2208,8 +2234,11 @@ fn dial_text(s: &State, dial: Dial) -> String {
     match dial {
         Dial::Speed => return format!("{}x", value / 100.0),
         Dial::Loud => return super::film::decibels((value * 10.0).round() as i32),
-        Dial::Light | Dial::Contrast | Dial::Vivid | Dial::X | Dial::Y if value > 0.0 => return format!("+{value}"),
-        Dial::Light | Dial::Contrast | Dial::Vivid | Dial::X | Dial::Y => return format!("{value}"),
+        Dial::Bass | Dial::Middle | Dial::Treble => return format!("{}{value} dB", if value > 0.0 { "+" } else { "" }),
+        Dial::Side if value != 0.0 => return format!("{} {}", value.abs(), if value < 0.0 { "left" } else { "right" }),
+        Dial::Side => return "Middle".into(),
+        Dial::Light | Dial::Contrast | Dial::Vivid | Dial::X | Dial::Y | Dial::Pitch if value > 0.0 => return format!("+{value}"),
+        Dial::Light | Dial::Contrast | Dial::Vivid | Dial::X | Dial::Y | Dial::Pitch => return format!("{value}"),
         Dial::Long | Dial::Fade | Dial::Rise | Dial::Fall | Dial::Cross => return format!("{} s", (value * 10.0).round() / 10.0),
         Dial::From | Dial::To | Dial::Span => return panel::precise(value as f64 + 1e-4),
         _ => {}
@@ -2222,16 +2251,16 @@ fn option_rows(s: &State) -> (Vec<Row>, Vec<Section>) {
     let e = &s.editor;
     let Some(kind) = e.kind() else {
         if e.tool != InkTool::Eraser {
-            if s.film() && e.film.clip.is_some() {
+            if s.timed() && e.film.clip.is_some() {
                 return (super::film::clip_tab(s), vec![]);
             }
             if s.joint_now().is_some() {
                 return (super::film::joint_tab(s), vec![]);
             }
-            if s.film() && e.film.whole_tab > 0 {
+            if s.timed() && e.film.whole_tab > 0 {
                 return (super::film::whole_tab(s), vec![]);
             }
-            let first = if s.film() { super::film::facts(s) } else { vec![Row::Note("Click a drawing or a text to change it. Drag it to another place, or pull its corners. The Delete key removes it.")] };
+            let first = if s.timed() { super::film::facts(s) } else { vec![Row::Note("Click a drawing or a text to change it. Drag it to another place, or pull its corners. The Delete key removes it.")] };
             let mut rows = vec![Row::Backdrop(PREVIEWS.len() + s.settings.backdrops.len() + 1), Row::Number("Opacity", Num::PreviewOpacity)];
             // Behind a solid color there is nothing to blur.
             if s.settings.num(Num::PreviewOpacity) < 100 {
@@ -2239,8 +2268,9 @@ fn option_rows(s: &State) -> (Vec<Row>, Vec<Section>) {
             }
             let inside = format!("{}, {}%", color_name(s.settings.paint(Paint::Preview)), s.settings.num(Num::PreviewOpacity));
             let back = Section { group: Group::Backdrop, title: "Background", inside, rows };
-            if s.film() {
-                let mut sections = detail_sections(s, crate::engine::merge::Kind::Video, &[Group::File]);
+            if s.timed() {
+                let kind = if s.tape() { crate::engine::merge::Kind::Audio } else { crate::engine::merge::Kind::Video };
+                let mut sections = detail_sections(s, kind, &[Group::File]);
                 sections.push(back);
                 return (first, sections);
             }
@@ -2454,6 +2484,8 @@ fn draw_rows(c: &mut Canvas, s: &mut State, hits: &mut Hits, rows: &[Row], x: f3
                 }
             }
             Row::Joins => y += super::film::joins(c, s, hits, x, y, w) + 10.0,
+            Row::Effects => y += super::tape::effects(c, s, hits, x, y, w) + 12.0,
+            Row::Pauses => y += super::tape::pauses(c, s, hits, x, y, w) + 14.0,
             Row::Ways => {
                 label(c, "Direction", y);
                 let Some((_, join)) = s.joint_now() else { continue };
@@ -2568,7 +2600,7 @@ fn one_name(e: &Editor) -> &'static str {
 fn options_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect) {
     let e = &s.editor;
     // The category, and which of its tools is on.
-    let clip = e.film.clip.filter(|_| s.film()).and_then(|i| Some((format!("Clip {}", i + 1), s.cuts().get(i)?.file.file_name()?.to_string_lossy().into_owned())));
+    let clip = e.film.clip.filter(|_| s.timed()).and_then(|i| Some((format!("{} {}", if s.tape() { "Sound" } else { "Clip" }, i + 1), s.cuts().get(i)?.file.file_name()?.to_string_lossy().into_owned())));
     let (name, one) = match (e.target(), e.tool) {
         (None, InkTool::Select) if let Some((name, file)) = &clip => (name.as_str(), file.as_str()),
         (Some(i), InkTool::Select) => (kind_name(e.inks[i].1.kind), "Selected"),
@@ -2576,7 +2608,7 @@ fn options_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect) {
         (_, InkTool::Draw(k)) if SHAPES.contains(&k) => ("Shapes", kind_name(k)),
         (_, tool) => (tool.name(), ""),
     };
-    let film = s.film();
+    let film = s.timed();
     // A video has its tabs right below the name of what they change.
     let title = match () {
         _ if !film => "Options",
@@ -2705,6 +2737,9 @@ pub fn tip(s: &State, what: Do) -> Option<String> {
         Do::CutRight => "Delete right  (W)",
         Do::Double => "Duplicate  (Ctrl+D)",
         Do::Delete => "Delete  (Delete)",
+        Do::Back if s.can_reverse() => "Play backwards",
+        Do::Back => "Only sounds of up to 10 minutes can play backwards",
+        Do::Pauses => "Take out the pauses",
         Do::PlainClip => "Take back the changes of this tab",
         Do::AllClips => "Give all clips the values of this tab",
         Do::TurnClip => "Turn right",
@@ -2713,6 +2748,7 @@ pub fn tip(s: &State, what: Do) -> Option<String> {
         Do::Flip => "Mirror upside down",
         Do::Snap if s.settings.on(Flag::EditorSnap) => "Snapping: on  (N)",
         Do::Snap => "Snapping: off  (N)",
+        Do::WholeFilm if s.tape() => "Show the whole sound  (Shift+Z)",
         Do::WholeFilm => "Show the whole video  (Shift+Z)",
         Do::DropJoin => "Leave a plain cut here",
         Do::AllJoins => "Put this transition between all clips",
@@ -2720,8 +2756,8 @@ pub fn tip(s: &State, what: Do) -> Option<String> {
         Do::MixOwn => "Add another color",
         Do::Longer(true) => "Zoom in  (Ctrl and mouse wheel)",
         Do::Longer(false) => "Zoom out  (Ctrl and mouse wheel)",
-        Do::Pages if s.film() && s.settings.on(Flag::EditorPages) => "Hide the timeline",
-        Do::Pages if s.film() => "Show the timeline",
+        Do::Pages if s.timed() && s.settings.on(Flag::EditorPages) => "Hide the timeline",
+        Do::Pages if s.timed() => "Show the timeline",
         Do::Fit if s.film() => "Fit to the window",
         Do::Fit if s.editor.fit_wide => "Fit to the page",
         Do::Fit => "Fit to the width",

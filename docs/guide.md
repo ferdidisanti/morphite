@@ -69,7 +69,7 @@ A new file gets "-small" in its name, such as photo-small.jpg. If the new file w
 
 ## Merge
 
-Merge joins two or more files into one. A single video works too, once you have changed it in the video editor. The first file decides what it makes:
+Merge joins two or more files into one. A single video or audio file works too, once you have changed it in the editor. The first file decides what it makes:
 
 | Files | New file | How |
 |---|---|---|
@@ -77,7 +77,7 @@ Merge joins two or more files into one. A single video works too, once you have 
 | Videos | One video in any video format | The streams are copied without loss if all videos have the same format, size, frame rate and sound. Otherwise Morphite encodes them once at quality 100 (or the one you choose), at the size of the first video, with black bars where a picture has another shape. A video without sound gets silence. |
 | Audio files | One audio file in any audio format | The sound is copied without loss if all files match and the format can hold it. Otherwise it is encoded once. WAV, AIFF and FLAC stay lossless. |
 
-Files of another kind stay out, and the line under the files says so. The target starts at the format of the first file, or PDF for pages. Merge joins the files from left to right, and each picture shows its place. Drag a file to another place, or press Alt+Left and Alt+Right. The round arrow on a file turns the file by 90 degrees. The paper of a PDF stays as it is, and the editor can turn a whole page. Type a name for the new file in the bar. Without one, it takes the name of the first file with "-merged", such as photo-merged.pdf. The details sidebar shows the new file before you merge: a PDF that you scroll page by page, the frames of a video, or the loudness of a sound over time. Click the PDF or the video to open the editor, where you can draw and write on it, and cut videos. The preview follows every option that changes the picture or the sound, also while you drag a slider, and the files in the middle show their paper, margin, turn, page number and place on a shared sheet. A click on a file moves the preview to its start. Result shows the pages or the length, and how the files join. Merge has its own folder and accent color in the settings. "Show Merge" in Settings, General hides it from the sidebar.
+Files of another kind stay out, and the line under the files says so. The target starts at the format of the first file, or PDF for pages. Merge joins the files from left to right, and each picture shows its place. Drag a file to another place, or press Alt+Left and Alt+Right. The round arrow on a file turns the file by 90 degrees. The paper of a PDF stays as it is, and the editor can turn a whole page. Type a name for the new file in the bar. Without one, it takes the name of the first file with "-merged", such as photo-merged.pdf. The details sidebar shows the new file before you merge: a PDF that you scroll page by page, the frames of a video, or the loudness of a sound over time. Click it to open the editor, where you can draw and write on PDFs and videos, and cut videos and sounds. The preview follows every option that changes the picture or the sound, also while you drag a slider, and the files in the middle show their paper, margin, turn, page number and place on a shared sheet. A click on a file moves the preview to its start. Result shows the pages or the length, and how the files join. Merge has its own folder and accent color in the settings. "Show Merge" in Settings, General hides it from the sidebar.
 
 The details sidebar has the options. For a file with pages, Selected file sets which of them go into the new file, such as 1-3, 8, or 5-1 for backwards. The other options apply to all files:
 
@@ -87,7 +87,7 @@ The details sidebar has the options. For a file with pages, Selected file sets w
 | Video | Size (first, largest or smallest video, 144p, 240p, 360p, 480p, 540p, 720p, 1080p, 2K, 4K), shape (21:9, 2:1, 16:9, 3:2, 4:3, 5:4, 1:1, 4:5, 3:4, 2:3, 9:16), bars in any color, blur or crop for videos of another shape, frame rate (first, highest or lowest of the videos, 10, 12, 15, 20, 24, 25, 30, 60), quality, and a chapter for each video (off at first) |
 | Audio | Crossfade or silence between files, fade in and out, bit rate, a chapter for each file, the same loudness for all, and a cut of the silence at both ends |
 
-The editor has all of these options too. Only there are the page numbers of a PDF, the sound and the transitions of a video, and an own color for one page or for the bars of one video.
+The editor has all of these options too. Only there are the page numbers of a PDF, the sound and the transitions of a video, the tone and the effects of a sound, and an own color for one page or for the bars of one video.
 
 The page size has a drawing with all papers in their true proportions, A5, A4 and A3 at the left and Letter, Legal and Tabloid at the right. Click a paper to choose it. The line below shows its size in millimeters and in inches. The page color is black, sepia, white or a color of your own, and so are the bars of a video. The page color goes under everything on the page. A page that brings its own white background, such as a scan, covers it.
 
@@ -130,11 +130,27 @@ A video opens in the same editor, with the same tools and a timeline below the p
 - With a chosen text or drawing, all of these work on it and not on the clip. A click on an empty part of the timeline lets it go.
 - Drag the line in the sound of a clip up or down to change its volume. The number next to the mouse shows the decibels, and the line stops at 0 dB.
 - Drag a clip to move it. Drag one of its ends to make it shorter or longer. The parts of a video can also go between other videos.
-- Left and Right go one frame, with Shift one second. Home and End go to the start and the end.
+- Space plays and stops. Left and Right go one frame, with Shift one second. Home and End go to the start and the end.
 
 A text or a drawing shows for five seconds from the current moment. Change its length and its fade in the options, choose "Whole video", or drag its bar and the ends of the bar in the timeline. A drawing stays with its part of the video when you move, trim or speed up the clip. Drawings on videos start with larger letters and thicker lines than on pages.
 
 The transitions are crossfade, dissolve, blur, black, white, zoom, slide, cover, wipe, soft wipe, squeeze, split, circle, clock and pixels. Each cut has its own one or none, also between two parts of the same video. A transition lies over the cut, with one half before it and one half after it. The clips and the video keep their length. During the transition, each clip shows what its file has beyond the cut. Where the file has nothing more, its first or last picture stands still. A transition covers at most half of each clip. Any change in the editor means that Morphite encodes the videos once. Ctrl+Z also undoes the changes of clips.
+
+### The audio editor
+
+Audio files open in an editor with the same timeline. The upper part shows the whole new sound. A click or a drag on it goes to that moment. While it plays, the bars below show how loud each range is, from 40 Hz to 16 kHz, and the two bars at the right show the left and the right side in decibels.
+
+- The timeline shows each sound as a wave. The bright part is the average loudness, and the pale part the peaks. A peak that is too loud turns red, and a limiter stops it from distorting. The wave follows the volume, the fades and the transitions, but not the tone and the effects.
+- A click on a sound chooses it and moves the line there. Split, Delete left, Delete right, Duplicate, copy, paste, undo, snapping, zoom and all keys work as in the video editor. The zoom goes far enough to see single words.
+- Play backwards turns a sound around. It works for sounds of up to 10 minutes.
+- Take out the pauses removes the silence of more than 0.6 seconds from the chosen sound, or from all sounds if none is chosen. A quarter of a second stays, so that no word loses its start. One Ctrl+Z brings all pauses back.
+- A chosen sound has four tabs. Sound has the volume, the fades, and the place between left and right. Tone has bass, middle and treble from -12 to +12 dB, less noise, and even loudness, which makes quiet parts louder and loud parts quieter. Effects has phone, radio, muffled, echo, hall and robot, and the pitch from -12 to +12 semitones, which keeps the speed. Speed has the speed from 0.1x to 30x, which keeps the pitch, the length, and the start and the end in the file.
+- Without a chosen sound, the options are for the whole file: its facts, the same loudness for all, the cut of the silence at both ends, the bit rate, and the transitions.
+- There are six transitions. Smooth and Even play both sounds together while one gets quieter and the other louder. Smooth keeps the loudness of two different sounds, and Even fits two sounds that are alike. Fade out and Fade in change only one of the two. Dip goes down to silence and up again. Silence puts a gap between them. They take 0.1 to 10 seconds. Sounds that play together make the new file shorter, and at most half of each one takes part.
+- "Between files" puts the same transition between all files. One that you choose for a single cut replaces it there. The parts of a split sound get none.
+- If you change an option while the sound plays, it goes on from the same place with the change.
+
+A sound that you only split and put in another order keeps every sample in WAV, AIFF and FLAC.
 
 ### Pages, presets and the command line
 
@@ -142,12 +158,15 @@ Links and bookmarks inside the PDFs keep working. The slider for pages on a shee
 
 "Presets" next to it saves the format and all options under a name. Click a preset to use it again. Point at one to rename it, delete it, or save the current options in it. "Bring back" undoes the last deletion while the menu is open. Convert, Compress and each kind of merge have their own presets. A preset does not start the conversion. "Delete all" in Settings, General removes all presets.
 
-On the command line, `--part`, `--turn`, `--color` (the bars of a video or the paper of a file) and `--join` (the transition to the next video, as type, seconds and direction) belong to the file before them, and `--set` takes an option by its name in `settings.txt`:
+On the command line, `--part`, `--turn`, `--color` (the bars of a video or the paper of a file), `--join` (the transition to the next video or sound, as type, seconds and direction) and `--sound` (the changes of a sound) belong to the file before them, and `--set` takes an option by its name in `settings.txt`:
 
 ```
 morphite --merge --to pdf --name Trip --set merge_paper=2 --set merge_margin=10 a.pdf --part 1-3 photo.jpg --turn 90 --color f4ecd8
 morphite --merge --to mp4 a.mp4 --join slide:1.5:up b.mp4 --join crossfade c.mp4
+morphite --merge --to flac a.wav --sound bass=4,fade-in=2 --join smooth:3 b.wav --sound volume=-6,effect=echo
 ```
+
+`--sound` knows `speed` (1.5 is faster), `volume` and `bass`, `middle`, `treble` in decibels, `fade-in` and `fade-out` in seconds, `pitch` in semitones, `noise` and `even` from 0 to 100, `side` from -100 (left) to 100 (right), `reverse=1` and `effect`.
 
 ## The window
 
