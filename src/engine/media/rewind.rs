@@ -32,7 +32,9 @@ impl Rewind {
     pub fn new(path: &Path, size: (u32, u32), rate: f64, pixels: &'static str, end: f64, seconds: f64) -> Rewind {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let pipe = format!(r"\\.\pipe\morphite-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
-        let count = (seconds.min(end) * rate - 0.01).ceil().max(1.0) as u64;
+        // A picture that is only partly inside belongs to what the user cut away, except at the start of the file.
+        let all = seconds.min(end) * rate;
+        let count = if end - seconds > 1e-3 { (all + 0.01).floor() } else { (all - 0.01).ceil() }.max(1.0) as u64;
         let even = |v: u32| (v + v % 2).max(2);
         Rewind { path: path.into(), pipe, size: (even(size.0), even(size.1)), rate, pixels, end, count }
     }

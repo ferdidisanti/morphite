@@ -1447,10 +1447,13 @@ pub fn join_length(join: Option<Join>, before: f64, after: f64) -> f64 {
 fn widen(clips: &mut [Clip], items: &[Item]) -> Vec<f64> {
     let over: Vec<f64> = clips.windows(2).zip(items).map(|(w, item)| join_length(item.join, w[0].len, w[1].len)).collect();
     // What the user cut away stays away. Only the parts of a split go on, because both sides are in the video.
-    let goes_on = |(w, i): (&[Clip], &[Item])| {
-        i[0].path == i[1].path && i[0].touch.back == i[1].touch.back && (w[0].start + w[0].len * w[0].speed - w[1].start).abs() < 2e-3
+    let goes_on = |((w, i), over): ((&[Clip], &[Item]), &f64)| {
+        let meets = (w[0].start + w[0].len * w[0].speed - w[1].start).abs() < 2e-3;
+        // At very different speeds, one part can need more of the file than the other part has.
+        let enough = |a: &Clip, b: &Clip| over / 2.0 * a.speed <= b.len * b.speed;
+        i[0].path == i[1].path && i[0].touch.back == i[1].touch.back && meets && enough(&w[0], &w[1]) && enough(&w[1], &w[0])
     };
-    let flows: Vec<bool> = clips.windows(2).zip(items.windows(2)).map(goes_on).collect();
+    let flows: Vec<bool> = clips.windows(2).zip(items.windows(2)).zip(&over).map(goes_on).collect();
     for (i, clip) in clips.iter_mut().enumerate() {
         clip.head = if i > 0 { over[i - 1] / 2.0 } else { 0.0 };
         clip.tail = over.get(i).map_or(0.0, |o| o / 2.0);
@@ -2063,14 +2066,22 @@ fn both_film(path: &Path, after: &After, start: f64, seconds: f64, limit: u32, c
 }
 
 /// A clip that still plays after the start: its number, and the seconds of it that are over.
-fn live(clips: &[Clip], starts: &[f64], over: &[f64], from: f64) -> Vec<(usize, f64)> {
+fn live(clips: &[Clip], starts: &[f64], from: f64) -> Vec<(usize, f64)> {
     let last = clips.len() - 1;
-    let plays = |i: &usize| {
-        let ended = starts[*i] + clips[*i].len <= from + 0.05;
-        // Inside a transition only the next clip plays.
-        *i == last || !ended && !(over[*i] > 0.0 && from > starts[*i + 1])
-    };
-    (0..clips.len()).filter(plays).map(|i| (i, (from - starts[i]).clamp(0.0, (clips[i].len - 0.05).max(0.0)))).collect()
+    (0..clips.len()).filter(|i| *i == last || starts[*i] + clips[*i].len > from + 0.05).map(|i| (i, (from - starts[i]).clamp(0.0, (clips[i].len - 0.05).max(0.0)))).collect()
+}
+
+/// Where a film has to start so that it can play from the second `from`, and the seconds to drop at its start.
+/// FFmpeg cannot begin in the middle of a transition, so there the film starts with the transition.
+fn run_up(starts: &[f64], over: &[f64], from: f64) -> (f64, f64) {
+    let inside = |(at, over): (&f64, &f64)| (*at < from && from < at + over).then_some((*at, from - at));
+    starts.iter().skip(1).zip(over).find_map(inside).unwrap_or((from, 0.0))
+}
+
+/// The filter that drops the first seconds.
+fn dropped(audio: bool, seconds: f64) -> String {
+    let a = if audio { "a" } else { "" };
+    if seconds > 0.0 { format!(",{a}trim=start={seconds:.4},{a}setpts=PTS-STARTPTS") } else { String::new() }
 }
 
 /// The filter for the transition of a clip to the next one, which starts at the second `at`.
@@ -2174,6 +2185,13 @@ fn sum(terms: &[String]) -> String {
     }
     let (left, right) = terms.split_at(terms.len() / 2);
     format!("({})+({})", sum(left), sum(right))
+}
+
+/// The filter that ends the pictures with the last part. FFmpeg counts `-t` from the first picture that it finds,
+/// which can let one more picture in, and a transition would then stand still on it. The first picture always stays.
+fn picks_end(picks: &[(f64, f64)]) -> String {
+    let last = picks[picks.len() - 1];
+    format!("select='not(n)+lt(t,{:.4})',", last.0 + last.1 - picks[0].0 - 2e-3)
 }
 
 /// The filters that keep only the pictures of the parts. The parts begin with the input.
@@ -2307,7 +2325,8 @@ fn merged_film(items: &[Item], s: &Settings, from: f64, seconds: f64, limit: u32
     let clips: Vec<Clip> = all.iter().map(|b| b.clip.clone()).collect();
     let mixes = over.iter().any(|o| *o > 0.0);
     let (starts, end) = timeline(&clips, &over);
-    let live = live(&clips, &starts, &over, from);
+    let (from, extra) = run_up(&starts, &over, from);
+    let live = live(&clips, &starts, from);
     let comma = |f: String| if f.is_empty() { f } else { format!(",{f}") };
     let fade = s.seconds(Num::MergeFade).min(end / 2.0);
     let ends = |name: &str| if fade > 0.0 { format!("{name}=t=in:d={fade:.3},{name}=t=out:st={:.3}:d={fade:.3}", end - fade) } else { String::new() };
@@ -2348,6 +2367,7 @@ fn merged_film(items: &[Item], s: &Settings, from: f64, seconds: f64, limit: u32
         } else {
             let picks = block.picks(*skip);
             args.extend(picks_input(&item.path, &picks));
+            head += &picks_end(&picks);
             head += &picks_filter(&picks, own_rate(p));
         }
         graph += &format!("[{k}:v:0]{head}{}{}null[t{k}];", clip.skim(&fps), look_filter(item));
@@ -2358,7 +2378,7 @@ fn merged_film(items: &[Item], s: &Settings, from: f64, seconds: f64, limit: u32
         graph += &looked(&format!("w{k}"), &format!("v{k}"), &item.touch, size, *skip, clip.looks(item), "yuv420p");
     }
     graph += &joined("v");
-    graph += &format!("[v]null{}[o]", comma(shifted(false, from, &ends("fade"))));
+    graph += &format!("[v]null{}{}[o]", comma(shifted(false, from, &ends("fade"))), dropped(false, extra));
     args.extend(["-filter_complex".into(), graph, "-map".into(), "[o]".into()]);
     pictures_out(&mut args, seconds);
     film.pictures = Some(Pictures { args, maker: None, both: false, size, fps, rewinds });
@@ -2379,7 +2399,7 @@ fn merged_film(items: &[Item], s: &Settings, from: f64, seconds: f64, limit: u32
             count += 1;
         }
         graph += &joined("a");
-        graph += &format!("[a]anull{}{}[o]", comma(shifted(true, from, &ends("afade"))), soften(items));
+        graph += &format!("[a]anull{}{}{}[o]", comma(shifted(true, from, &ends("afade"))), soften(items), dropped(true, extra));
         args.extend(["-filter_complex".into(), graph, "-map".into(), "[o]".into()]);
         sound_out(&mut args, seconds);
         film.sound = Some(Sound { args, maker: None, more: vec![], both: false });
@@ -2509,6 +2529,9 @@ pub fn merge_video(job: &Job, items: &[Item]) -> Res<Option<String>> {
             head += &color_tags(&p.video().unwrap().line);
         } else {
             a.extend(if picks.len() > 1 { picks_input(&item.path, picks) } else { clip.input(&item.path) });
+            if clip.cut || picks.len() > 1 {
+                head += &picks_end(picks);
+            }
             head += &picks_filter(picks, own_rate(p));
         }
         // Every clip gets the exact length that the sound and the fades count with.
@@ -2649,12 +2672,16 @@ mod merge_tests {
         let clips = [10.0, 8.0, 6.0].map(Clip::of);
         let starts = [0.0, 9.0, 16.0];
         let over = [1.0, 1.0];
-        assert_eq!(live(&clips, &starts, &over, 0.0), [(0, 0.0), (1, 0.0), (2, 0.0)]);
-        assert_eq!(live(&clips, &starts, &over, 8.0), [(0, 8.0), (1, 0.0), (2, 0.0)]);
-        // The transition has begun, so the second clip plays alone.
-        assert_eq!(live(&clips, &starts, &over, 9.5), [(1, 0.5), (2, 0.0)]);
+        assert_eq!(live(&clips, &starts, 0.0), [(0, 0.0), (1, 0.0), (2, 0.0)]);
+        assert_eq!(live(&clips, &starts, 8.0), [(0, 8.0), (1, 0.0), (2, 0.0)]);
+        // Inside a transition, the film starts with it and drops what is over.
+        assert_eq!(run_up(&starts, &over, 9.5), (9.0, 0.5));
+        assert_eq!([8.0, 9.0, 10.0].map(|t| run_up(&starts, &over, t)), [(8.0, 0.0), (9.0, 0.0), (10.0, 0.0)]);
+        assert_eq!(live(&clips, &starts, 9.0), [(0, 9.0), (1, 0.0), (2, 0.0)]);
+        assert_eq!(live(&clips, &starts, 10.0), [(1, 1.0), (2, 0.0)]);
         // With silence between them, the first one is over and the second one has not begun.
-        assert_eq!(live(&clips[..2], &[0.0, 12.0], &[-2.0], 11.0), [(1, 0.0)]);
+        assert_eq!(live(&clips[..2], &[0.0, 12.0], 11.0), [(1, 0.0)]);
+        assert_eq!(run_up(&[0.0, 12.0], &[-2.0], 11.0), (11.0, 0.0));
         assert_eq!(small_size((1920, 1080), 640), (640, 360));
         assert_eq!(small_size((101, 51), 640), (102, 52));
     }

@@ -278,8 +278,8 @@ impl State {
     }
 
     /// Where the clips are in the new file, and its length. Nothing until all files are known. A transition changes
-    /// none of it, because it is over the end of a clip and the start of the next one. Only a sound without anything
-    /// after its end, or before its start, gives a part of itself.
+    /// none of it, because it is over the end of a clip and the start of the next one. Only a sound gives a part of
+    /// itself, except between the parts of a split.
     pub fn tracks(&self) -> Option<(Vec<Track>, f64)> {
         let (mut all, mut end): (Vec<Track>, f64) = (vec![], 0.0);
         let (tape, trim) = (self.tape(), self.settings.on(Flag::MergeTrim));
@@ -297,7 +297,10 @@ impl State {
             all.push(Track { start: 0.0, len, from, to, speed, own: (from, to), room: sound::Room { len, before, after }, cross: Default::default() });
         }
         if tape {
-            let rooms: Vec<_> = all.iter().map(|t| t.room).collect();
+            let mut rooms: Vec<_> = all.iter().map(|t| t.room).collect();
+            let items: Vec<Item> = cuts.iter().map(|c| self.item_of(c)).collect();
+            sound::keep_cut(&items, &mut rooms);
+            all.iter_mut().zip(&rooms).for_each(|(t, room)| t.room = *room);
             let cross = sound::crosses(cuts.iter().map(|c| c.join), &rooms);
             for (i, (t, c)) in all.iter_mut().zip(&cuts).enumerate() {
                 let [first, last] = sound::losses(&cross, i);
