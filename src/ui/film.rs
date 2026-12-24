@@ -13,7 +13,7 @@ use crate::engine::media;
 use crate::engine::preview::clock;
 use super::tape;
 use crate::engine::media::tape as sound;
-use crate::engine::effects::{Chosen, EFFECTS, LOOKS, Tune};
+use crate::engine::effects::{Chosen, EFFECTS, Effect, LOOKS, Tune};
 use crate::engine::merge::{BLENDS, Item, JOINS, Join, Kind, LONGEST_BLEND, LONGEST_JOIN, LOUDEST, PLAIN, QUIET, SILENCE, SILENT, SPEEDS, Touch};
 use crate::settings::{Flag, Num};
 use std::path::PathBuf;
@@ -540,6 +540,8 @@ impl State {
         } else {
             cut.from = second;
         }
+        let (a, b) = if right { (0.0, t - start) } else { (t - start, f64::INFINITY) };
+        keep_effects(&mut cut.touch, a, b);
         if !right {
             for (_, ink) in self.editor.inks.iter_mut().filter(|k| k.0 == file && !k.1.always && k.1.from != second && old.contains(&k.1.from)) {
                 let gone = (second - ink.from).abs() / speed;
@@ -591,6 +593,8 @@ impl State {
             return self.divide_ink(None);
         }
         let Some((i, second)) = self.split_place() else { return };
+        let Some(start) = self.tracks().map(|t| t.0[i].start) else { return };
+        let own = self.place() - start;
         if !self.cut_now() {
             return;
         }
@@ -606,6 +610,8 @@ impl State {
         cuts[i].join = None;
         // The fades stay at the outer ends.
         (cuts[i].touch.fall, right.touch.rise) = (0, 0);
+        keep_effects(&mut cuts[i].touch, 0.0, own);
+        keep_effects(&mut right.touch, own, f64::INFINITY);
         cuts.insert(i + 1, right);
         self.editor.film.clip = Some(i + 1);
         self.cut_done();
@@ -803,8 +809,8 @@ impl State {
                     self.change_clip(|c| c.touch.back = !c.touch.back);
                 }
             }
-            Do::Effect(i) => self.change_clip(|c| c.touch.effect = Chosen::of(EFFECTS, i)),
-            Do::Look(i) => self.change_clip(|c| c.touch.look = Chosen::of(LOOKS, i)),
+            Do::Effect(i) => self.change_clip(|c| c.touch.effect = other(EFFECTS, i, c.touch.effect)),
+            Do::Look(i) => self.change_clip(|c| c.touch.look = other(LOOKS, i, c.touch.look)),
             Do::Pauses => self.cut_pauses(),
             Do::PlainClip => {
                 let (tape, tab) = (self.tape(), self.editor.film.tab);
@@ -919,7 +925,7 @@ impl State {
 
     /// True if this number belongs to a clip.
     pub fn clip_dial(&self, dial: Dial) -> bool {
-        matches!(dial, Dial::Speed | Dial::Loud | Dial::Light | Dial::Contrast | Dial::Vivid | Dial::From | Dial::To | Dial::Zoom | Dial::X | Dial::Y | Dial::Rise | Dial::Fall | Dial::Span | Dial::Cross | Dial::Pitch | Dial::Bass | Dial::Middle | Dial::Treble | Dial::Clean | Dial::Even | Dial::Side | Dial::Tune(_) | Dial::Look(_))
+        matches!(dial, Dial::Speed | Dial::Loud | Dial::Light | Dial::Contrast | Dial::Vivid | Dial::From | Dial::To | Dial::Zoom | Dial::X | Dial::Y | Dial::Rise | Dial::Fall | Dial::Span | Dial::Cross | Dial::Pitch | Dial::Bass | Dial::Middle | Dial::Treble | Dial::Clean | Dial::Even | Dial::Side | Dial::Tune(_) | Dial::Look(_) | Dial::Since(_) | Dial::Lasts(_))
     }
 
     pub fn save_clip(&mut self) {
@@ -954,6 +960,11 @@ impl State {
                 Dial::Side => cut.touch.pan as f32,
                 Dial::Tune(n) => cut.touch.effect.tune[n] as f32 / self.tune(dial)?.scale(),
                 Dial::Look(n) => cut.touch.look.tune[n] as f32 / self.tune(dial)?.scale(),
+                Dial::Since(look) => self.effect_now(look).span(track.len).0 as f32,
+                Dial::Lasts(look) => {
+                    let (a, b) = self.effect_now(look).span(track.len);
+                    (b - a) as f32
+                }
                 Dial::Span => track.len as f32,
                 Dial::From => track.own.0 as f32,
                 _ => track.own.1 as f32,
@@ -1028,6 +1039,12 @@ impl State {
             Dial::Side => c.touch.pan = whole(-100, 100),
             Dial::Tune(n) => c.touch.effect.tune[n] = tuned,
             Dial::Look(n) => c.touch.look.tune[n] = tuned,
+            Dial::Since(look) => part_of_effect(c, look).from = ((second.min(track.len - LEAST).max(0.0)) * 1000.0).round() as i32,
+            Dial::Lasts(look) => {
+                let one = part_of_effect(c, look);
+                let rest = track.len - one.span(track.len).0;
+                one.long = if second >= rest - 0.04 { 0 } else { (second.max(LEAST) * 1000.0).round() as i32 };
+            }
             // The speed that gives the clip this length.
             Dial::Span => c.touch.speed = ((part / (value.max(0.01) as f64 + lost) * 100.0).round() as i32).clamp(SPEEDS.0, fastest),
             Dial::From => c.from = second.clamp(0.0, (track.own.1 - least).max(0.0)),
@@ -1062,6 +1079,7 @@ impl State {
             Dial::Zoom if value < 100.0 => (value - 10.0) / 180.0,
             Dial::Zoom => 0.5 + (value - 100.0) / 600.0,
             Dial::Rise | Dial::Fall => value / 5.0,
+            Dial::Since(_) | Dial::Lasts(_) => value / self.effect_room(dial),
             Dial::Cross => (value - 0.1) / self.cross_room(),
             Dial::Long => ((value - 0.5) / 29.5).max(0.0).sqrt(),
             Dial::Fade => value / 3.0,
@@ -1071,6 +1089,13 @@ impl State {
             _ => (value + 100.0) / 200.0,
         }
         .clamp(0.0, 1.0))
+    }
+
+    /// The seconds of the slider for the start or the length of an effect.
+    fn effect_room(&self, dial: Dial) -> f32 {
+        let len = self.clip_now().and_then(|i| self.tracks()?.0.get(i).map(|t| t.len)).unwrap_or(1.0);
+        let gone = if let Dial::Lasts(look) = dial { self.effect_now(look).span(len).0 } else { 0.0 };
+        (len - gone).max(LEAST) as f32
     }
 
     /// The seconds between both ends of the slider for the length of a transition.
@@ -1096,6 +1121,9 @@ impl State {
             Dial::Zoom if (part - 0.5).abs() < 0.02 => 100.0,
             Dial::Zoom => near(if part < 0.5 { 10.0 + part * 180.0 } else { 100.0 + (part - 0.5) * 600.0 }, 5.0),
             Dial::Rise | Dial::Fall => near(part * 5.0, 0.1),
+            // The right end is the end of the clip.
+            Dial::Lasts(_) if part > 0.99 => self.effect_room(dial),
+            Dial::Since(_) | Dial::Lasts(_) => near(part * self.effect_room(dial), 0.1),
             Dial::Cross => near(0.1 + part * self.cross_room(), 0.1),
             Dial::Pitch | Dial::Bass | Dial::Middle | Dial::Treble => near(part * 24.0 - 12.0, 1.0),
             Dial::Clean | Dial::Even => near(part * 100.0, 5.0),
@@ -1186,7 +1214,7 @@ impl State {
         Some(rect(r.x - 1.0 - wide / 2.0, r.y, wide, r.h))
     }
 
-    /// The place of the sign for each transition, or of the plus where there is none.
+    /// The middle of each transition, or the place of the plus where there is none.
     fn joints(&self, plan: &Plan) -> Vec<(usize, Option<Join>, Rect)> {
         let cuts = self.cuts();
         let one = |(i, w): (usize, &[(Track, Rect)])| {
@@ -1531,6 +1559,11 @@ impl State {
     }
 }
 
+/// Another effect at the same time of the clip.
+fn other(list: &[Effect], kind: usize, old: Chosen) -> Chosen {
+    if kind == 0 { Chosen::default() } else { Chosen { from: old.from, long: old.long, ..Chosen::of(list, kind) } }
+}
+
 /// The highest speed of a clip in percent. At least a tenth of a second stays.
 fn fastest(seconds: f64) -> i32 {
     ((seconds * 1000.0) as i32).clamp(100, SPEEDS.1)
@@ -1549,15 +1582,10 @@ pub fn stops(dial: Dial) -> &'static [(f32, &'static str)] {
 }
 
 /// Where a speed or a volume is on its slider, from 0 to 1.
-/// The marks of the speed have the same distance, and between two of them the speed is logarithmic.
+/// The speed is logarithmic, so the usual ones have the most room.
 pub fn part_of(dial: Dial, value: f32) -> f32 {
     match dial {
-        Dial::Speed => {
-            let marks = stops(dial);
-            let i = marks.iter().rposition(|m| m.0 <= value).unwrap_or(0).min(marks.len() - 2);
-            let (a, b) = (marks[i].0, marks[i + 1].0);
-            (i as f32 + (value / a).ln() / (b / a).ln()) / (marks.len() - 1) as f32
-        }
+        Dial::Speed => (value / SPEEDS.0 as f32).ln() / (SPEEDS.1 as f32 / SPEEDS.0 as f32).ln(),
         _ if value < -60.0 => 0.0,
         _ => FLOOR + (value + 60.0) / 80.0 * (1.0 - FLOOR),
     }
@@ -1565,11 +1593,7 @@ pub fn part_of(dial: Dial, value: f32) -> f32 {
 
 /// The speed at a place on its slider.
 fn speed_at(part: f32) -> f32 {
-    let marks = stops(Dial::Speed);
-    let at = part.clamp(0.0, 1.0) * (marks.len() - 1) as f32;
-    let i = (at as usize).min(marks.len() - 2);
-    let (a, b) = (marks[i].0, marks[i + 1].0);
-    a * (b / a).powf(at - i as f32)
+    SPEEDS.0 as f32 * (SPEEDS.1 as f32 / SPEEDS.0 as f32).powf(part.clamp(0.0, 1.0))
 }
 
 /// A volume in words, from tenths of a decibel.
@@ -1694,6 +1718,35 @@ pub fn tabs(s: &State) -> (&'static [&'static str], usize) {
     }
 }
 
+/// The effect of the sound of a clip, or the one of its picture.
+fn part_of_effect(c: &mut Cut, look: bool) -> &mut Chosen {
+    if look { &mut c.touch.look } else { &mut c.touch.effect }
+}
+
+/// Leaves of both effects what they do between two seconds of the clip.
+pub fn keep_effects(touch: &mut Touch, a: f64, b: f64) {
+    let millis = |t: f64| (t * 1000.0).round() as i32;
+    touch.effect = touch.effect.piece(millis(a), millis(b));
+    touch.look = touch.look.piece(millis(a), millis(b));
+}
+
+/// The sliders for the time of an effect.
+pub fn effect_times(look: bool) -> [Row; 2] {
+    [Row::Slider("Starts at", Dial::Since(look)), Row::Slider("Length", Dial::Lasts(look))]
+}
+
+/// A line over the part of a clip that has the effect, if it is not the whole clip.
+pub fn effect_line(c: &Canvas, one: Chosen, len: f64, r: Rect, y: f32) {
+    if one.kind == 0 || one.whole() || len <= 0.0 {
+        return;
+    }
+    let (a, b) = one.span(len);
+    let x = |t: f64| (t / len) as f32 * r.w;
+    let wide = (x(b) - x(a)).max(2.0);
+    c.fill(rect(r.x + x(a), y - 0.5, wide, 4.0), 2.0, c.t.base.alpha(0.6));
+    c.fill(rect(r.x + x(a), y, wide, 3.0), 1.5, c.t.accent.alpha(1.0));
+}
+
 /// The options of the open tab of a clip.
 pub fn clip_tab(s: &State) -> Vec<Row> {
     if s.tape() {
@@ -1714,8 +1767,10 @@ pub fn clip_tab(s: &State) -> Vec<Row> {
         }
         1 => tape::rows_of(s, 0),
         2 => {
-            let tunes = LOOKS[s.effect_now(true).kind].tunes.iter().enumerate();
-            [Row::Effects(true)].into_iter().chain(tunes.map(|(i, t)| slider(t.name, Dial::Look(i)))).collect()
+            let kind = s.effect_now(true).kind;
+            let tunes = LOOKS[kind].tunes.iter().enumerate();
+            let times = effect_times(true).into_iter().filter(|_| kind > 0);
+            [Row::Effects(true)].into_iter().chain(tunes.map(|(i, t)| slider(t.name, Dial::Look(i)))).chain(times).collect()
         }
         _ => vec![slider("Speed", Dial::Speed), Row::Ends, Row::Pauses],
     };
@@ -1916,12 +1971,6 @@ pub fn dragged_card(c: &mut Canvas, s: &State) {
     c.stroke(r, 3.0, c.t.ink(0.9));
 }
 
-/// The sign of a transition: two triangles that touch.
-fn joint_sign(c: &Canvas, x: f32, y: f32, k: f32, width: f32, ink: Color) {
-    c.sketch(x, y, &[(-8.0 * k, -5.0), (0.0, 0.0), (-8.0 * k, 5.0)], true, width, ink);
-    c.sketch(x, y, &[(8.0 * k, -5.0), (0.0, 0.0), (8.0 * k, 5.0)], true, width, ink);
-}
-
 /// The light ground of a transition with slanted lines, so that the clips below it stay visible.
 fn covered(c: &Canvas, r: Rect, view: Rect, strength: f32) {
     const STEP: f32 = 5.0;
@@ -2088,13 +2137,6 @@ pub fn timeline(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
             } else if !tape || hover {
                 c.stroke(strip, 4.0, c.t.ink(if hover { 0.8 } else { 0.45 }));
             }
-            if tape {
-                continue;
-            }
-            let k = r.w / 24.0;
-            // The dark lines behind the sign keep it visible on every picture.
-            joint_sign(c, x, y, k, 4.0, c.t.base.alpha(0.75));
-            joint_sign(c, x, y, k, 1.8, frame);
             continue;
         }
         // The plus shows up when the mouse comes near.
@@ -2199,6 +2241,8 @@ fn clip(c: &mut Canvas, s: &mut State, cut: &Cut, track: &Track, r: Rect, view: 
         x += wide;
     }
     let t = cut.touch;
+    effect_line(c, t.look, track.len, r, r.y + NAME - 1.5);
+    effect_line(c, t.effect, track.len, r, r.y + r.h - SOUND - 1.5);
     // The loudness, with its fades.
     match s.tapes.get(&cut.file) {
         Some(all) if !all.is_empty() => {
@@ -2314,7 +2358,11 @@ pub fn action_icon(c: &mut Canvas, what: Do, r: Rect, ink: Color) {
             line(&[(-2.4, -2.2), (-0.4, 0.0), (-2.4, 2.2)]);
             return line(&[(2.6, -2.2), (0.6, 0.0), (2.6, 2.2)]);
         }
-        Do::AllJoins => return joint_sign(c, x, y, 0.9, 1.4, ink),
+        Do::AllJoins => {
+            // Two pictures, one over the other.
+            c.sketch(x, y, &[(-7.0, -5.5), (2.0, -5.5), (2.0, 2.0), (-7.0, 2.0)], true, 1.4, ink);
+            return line(&[(4.5, -2.0), (7.0, -2.0), (7.0, 5.5), (-2.0, 5.5), (-2.0, 4.5)]);
+        }
         Do::TurnClip => '\u{E7AD}',
         Do::Cut => '\u{E8C6}',
         Do::Copy => '\u{E8C8}',
@@ -2726,6 +2774,29 @@ mod tests {
     }
 
     #[test]
+    fn an_effect_has_a_time() {
+        let mut s = open();
+        s.editor.film.clip = Some(0);
+        s.act_film(Do::Look(6));
+        let len = s.tracks().unwrap().0[0].len as f32;
+        assert_eq!((s.film_dial(Dial::Since(true)), s.film_dial(Dial::Lasts(true))), (Some(0.0), Some(len)));
+        s.set_film_dial(Dial::Since(true), 1.0);
+        s.set_film_dial(Dial::Lasts(true), 3.0);
+        let look = |s: &State, i: usize| (s.cuts()[i].touch.look.kind, s.cuts()[i].touch.look.from, s.cuts()[i].touch.look.long);
+        assert_eq!(look(&s, 0), (6, 1000, 3000));
+        // Another effect keeps the time, and a split divides it.
+        s.act_film(Do::Look(1));
+        s.seek(2.0);
+        s.act_film(Do::Split);
+        assert_eq!((look(&s, 0), look(&s, 1)), ((1, 1000, 0), (1, 0, 2000)));
+        // To the end of the clip it goes along with it.
+        s.set_film_dial(Dial::Lasts(true), 500.0);
+        assert_eq!(look(&s, 1), (1, 0, 0));
+        s.act_film(Do::Look(0));
+        assert_eq!(s.cuts()[1].touch, Touch::default());
+    }
+
+    #[test]
     fn sliders_stop_at_their_marks() {
         let mut s = open();
         s.editor.film.clip = Some(0);
@@ -2737,11 +2808,10 @@ mod tests {
                 assert!((s.film_dial_part(dial).unwrap() - part).abs() < 1e-3, "{value}");
             }
         }
-        // The marks have the same distance. Between 1x and 2x, the middle is the square root of 2.
-        for (i, (value, _)) in stops(Dial::Speed).iter().enumerate() {
-            assert!((part_of(Dial::Speed, *value) - i as f32 / 5.0).abs() < 1e-5);
-        }
-        assert!((speed_at(0.3) - 141.42).abs() < 0.01 && (part_of(Dial::Speed, 141.42) - 0.3).abs() < 1e-3);
+        // Twice the speed is the same way everywhere.
+        let part = |v| part_of(Dial::Speed, v);
+        assert!((part(200.0) - part(100.0) - part(1000.0) + part(500.0)).abs() < 1e-5);
+        assert!((part(100.0) - 0.4037).abs() < 1e-3 && (speed_at(part(141.0)) - 141.0).abs() < 0.01);
         assert_eq!((decibels(SILENT), decibels(65), decibels(-600)), ("-\u{221E} dB".into(), "+6.5 dB".into(), "-60 dB".into()));
         assert_eq!((fastest(1.0), fastest(8.0)), (1000, 3000));
         // The preview keeps its picture.

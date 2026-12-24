@@ -307,7 +307,7 @@ impl Mix<'_> {
             if touch.back {
                 graph += "areverse,";
             }
-            graph += &toned(touch, clip, rate, layout, skip);
+            graph += &toned(touch, clip, rate, layout, skip, &format!("a{k}"));
             if !last.is_empty() {
                 let long = if clip.speed == 1.0 && touch.pitch == 0 { b - a } else { sample(clip.len - skip) };
                 graph += &format!(",apad=whole_len={long},atrim=end_sample={long}");
@@ -397,16 +397,18 @@ pub fn louder(touch: &Touch) -> bool {
 }
 
 /// The filters for everything that the user changed on a sound, except its place and its fades.
-pub(super) fn changed(touch: &Touch, clip: &Clip, rate: u32, layout: &str, skip: f64) -> String {
-    clean(touch) + &toned(touch, clip, rate, layout, skip)
+/// `tag` makes the names inside the graph unique.
+pub(super) fn changed(touch: &Touch, clip: &Clip, rate: u32, layout: &str, skip: f64, tag: &str) -> String {
+    clean(touch) + &toned(touch, clip, rate, layout, skip, tag)
 }
 
 /// The same after the filter against noise. The sound starts `skip` seconds late.
-fn toned(touch: &Touch, clip: &Clip, rate: u32, layout: &str, skip: f64) -> String {
+fn toned(touch: &Touch, clip: &Clip, rate: u32, layout: &str, skip: f64, tag: &str) -> String {
     let pitch = (rate as f64 * 2f64.powf(touch.pitch as f64 / 12.0)).round();
     let mut f = if touch.pitch != 0 { format!("asetrate={pitch:.0},aresample={rate},") } else { String::new() };
     f += &tempo(clip.speed * rate as f64 / pitch);
-    f += &voice(touch, rate, skip);
+    f += &voice(touch, rate);
+    f += &effects::sound_part(touch.effect, rate, skip, touch.effect.range(clip.head, clip.len - clip.head - clip.tail), tag);
     f += &clip.volume();
     f += &format!("aformat=sample_fmts=fltp:sample_rates={rate}:channel_layouts={layout}");
     if touch.pan != 0 {
@@ -424,8 +426,8 @@ fn clean(touch: &Touch) -> String {
     }
 }
 
-/// The filters for the tone, for even loudness and for the effect. The sound starts `at` seconds late.
-fn voice(touch: &Touch, rate: u32, at: f64) -> String {
+/// The filters for the tone and for even loudness.
+fn voice(touch: &Touch, rate: u32) -> String {
     let mut f = String::new();
     // No filter may work above what the samples can hold.
     let hertz = |wish: f64| wish.min(rate as f64 * 0.42);
@@ -441,7 +443,7 @@ fn voice(touch: &Touch, rate: u32, at: f64) -> String {
         let limit = 10f64.powf(-(8.0 + 22.0 * k) / 20.0);
         f += &format!("acompressor=threshold={limit:.4}:ratio={:.2}:attack=12:release=220:knee=6:makeup={:.3},", 1.5 + 4.5 * k, 10f64.powf((2.0 + 10.0 * k) / 20.0));
     }
-    f + &effects::sound(touch.effect, rate, at)
+    f
 }
 
 /// The most that a tone changes, in decibels.

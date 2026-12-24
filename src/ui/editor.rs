@@ -201,6 +201,9 @@ pub enum Dial {
     /// An option of the effect of a sound, and of the one of a picture.
     Tune(usize),
     Look(usize),
+    /// When an effect starts and how long it lasts, for the picture (true) or for the sound.
+    Since(bool),
+    Lasts(bool),
     /// Of a drawing on a video: how long it stays and how long it takes to appear.
     Long,
     Fade,
@@ -2248,7 +2251,7 @@ fn dial_text(s: &State, dial: Dial) -> String {
         Dial::Light | Dial::Contrast | Dial::Vivid | Dial::X | Dial::Y | Dial::Pitch if value > 0.0 => return format!("+{value}"),
         Dial::Light | Dial::Contrast | Dial::Vivid | Dial::X | Dial::Y | Dial::Pitch => return format!("{value}"),
         Dial::Long | Dial::Fade | Dial::Rise | Dial::Fall | Dial::Cross => return format!("{} s", (value * 10.0).round() / 10.0),
-        Dial::From | Dial::To | Dial::Span => return panel::precise(value as f64 + 1e-4),
+        Dial::From | Dial::To | Dial::Span | Dial::Since(_) | Dial::Lasts(_) => return panel::precise(value as f64 + 1e-4),
         _ => {}
     }
     if dial == Dial::Size { format!("{} pt", (value * 10.0).round() / 10.0) } else { format!("{}%", value.round()) }
