@@ -148,14 +148,14 @@ pub struct Source {
     pub inks: Vec<Ink>,
     /// The pages, from 0 or `ALL`, whose paper has another color than the others.
     pub papers: Vec<(usize, u32)>,
-    /// The pages, from 0, with quarter turns of their own on top of `turn`.
+    /// The pages, from 0, whose finished page turns as a whole, with its paper, margin and number.
     pub turns: Vec<(usize, i32)>,
 }
 
 impl Source {
-    /// The quarter turns of a page.
+    /// The quarter turns of the finished page with this page of the file.
     fn turn_of(&self, page: usize) -> i32 {
-        self.turn + self.turns.iter().find(|t| t.0 == page).map_or(0, |t| t.1)
+        self.turns.iter().find(|t| t.0 == page).map_or(0, |t| t.1)
     }
 }
 
@@ -235,19 +235,19 @@ pub fn join(sources: Vec<Source>, layout: &Layout) -> Result<Joined, String> {
     let mut lists: Vec<Vec<ObjectId>> = vec![];
     let mut old: HashSet<ObjectId> = HashSet::new();
     let mut marks: Vec<Vec<Mark>> = vec![];
-    // The place of each chosen page in its file with its turn, and the drawings of the file.
-    let mut own: Vec<(Vec<(usize, i32)>, Vec<Ink>)> = vec![];
+    // The place of each chosen page in its file with the turn of its finished page, the turn of the file, and its drawings.
+    let mut own: Vec<(Vec<(usize, i32)>, i32, Vec<Ink>)> = vec![];
     let mut papers = vec![];
     let failed = |name: &str| {
         let name = name.to_string();
         move |e: lopdf::Error| format!("Cannot join the pages of {name}: {e}")
     };
     for mut src in sources {
-        let turns: Vec<i32> = (0..src.doc.get_pages().len()).map(|page| src.turn_of(page)).collect();
-        prepare(&mut src.doc, &turns).map_err(failed(&src.name))?;
+        prepare(&mut src.doc, src.turn).map_err(failed(&src.name))?;
         src.doc.renumber_objects_with(out.max_id + 1);
         let ids: Vec<ObjectId> = src.doc.get_pages().into_values().collect();
         let picked = pick(&src.part, ids.len()).map_err(|e| format!("{}: {e}", src.name))?;
+        let turned = picked.iter().map(|page| (*page, src.turn_of(*page))).collect();
         let named = named(&src.doc);
         fix_links(&mut src.doc, &ids, &named);
         let mut found = vec![];
@@ -261,7 +261,7 @@ pub fn join(sources: Vec<Source>, layout: &Layout) -> Result<Joined, String> {
         }
         lists.push(picked.iter().map(|i| ids[*i]).collect());
         old.extend(ids);
-        own.push((picked.into_iter().map(|page| (page, turns[page])).collect(), src.inks));
+        own.push((turned, src.turn, src.inks));
         papers.push(src.papers);
         marks.push(found);
     }
@@ -282,11 +282,11 @@ pub fn join(sources: Vec<Source>, layout: &Layout) -> Result<Joined, String> {
     }
 
     // The way from each page of a file to the page as it is stored.
-    let from: Vec<(ObjectId, usize, usize, Matrix, (f64, f64))> = pages
-        .iter()
-        .zip(own.iter().flat_map(|o| o.0.iter().copied()))
-        .map(|(p, (page, turn))| {
-            let (m, size) = stored(&out, p.id, turn);
+    let chosen = || pages.iter().zip(own.iter().flat_map(|o| o.0.iter().copied()));
+    let turned: Vec<(ObjectId, i32)> = chosen().map(|(p, (_, turn))| (p.id, turn)).collect();
+    let from: Vec<(ObjectId, usize, usize, Matrix, (f64, f64))> = chosen()
+        .map(|(p, (page, _))| {
+            let (m, size) = stored(&out, p.id, own[p.file].1);
             (p.id, p.file, page, m, size)
         })
         .collect();
@@ -305,6 +305,21 @@ pub fn join(sources: Vec<Source>, layout: &Layout) -> Result<Joined, String> {
         }
     }
 
+    // The finished pages turn as a whole. On a sheet for several pages, the first one decides.
+    let mut whole: HashMap<ObjectId, i32> = HashMap::new();
+    for (id, turn) in turned {
+        whole.entry(moves.get(&id).and_then(|m| m.to).unwrap_or(id)).or_insert(turn);
+    }
+    for (id, turn) in &whole {
+        turn_right(&mut out, *id, *turn).map_err(broken)?;
+    }
+    for cell in &mut cells {
+        for _ in 0..whole[&cell.sheet].rem_euclid(4) {
+            let [x, y, w, h] = cell.place;
+            cell.place = [1.0 - y - h, x, h, w];
+        }
+    }
+
     let mut puts: Vec<Vec<Put>> = vec![vec![]; pages.len()];
     let places: HashMap<ObjectId, usize> = pages.iter().enumerate().map(|(i, p)| (p.id, i)).collect();
     let mut drawn: HashMap<ObjectId, (String, HashSet<i32>)> = HashMap::new();
@@ -312,7 +327,7 @@ pub fn join(sources: Vec<Source>, layout: &Layout) -> Result<Joined, String> {
         let go = moves.get(&id);
         let to = go.and_then(|g| g.to).unwrap_or(id);
         let m = go.map_or(m, |g| both(m, g.m));
-        for ink in own[file].1.iter().filter(|i| i.page == page) {
+        for ink in own[file].2.iter().filter(|i| i.page == page) {
             let page = drawn.entry(to).or_default();
             page.0 += &ink.commands(m);
             page.1.insert(ink.percent());
@@ -346,7 +361,7 @@ pub fn join(sources: Vec<Source>, layout: &Layout) -> Result<Joined, String> {
     if layout.numbers > 0 {
         let font = font(&mut out);
         for (i, page) in pages.iter().enumerate() {
-            number(&mut out, page.id, i + 1, layout, colors[i], font).map_err(broken)?;
+            number(&mut out, page.id, whole[&page.id], i + 1, layout, colors[i], font).map_err(broken)?;
         }
     }
     for (page, color) in pages.iter().zip(&colors).filter(|c| *c.1 != WHITE) {
@@ -485,8 +500,8 @@ pub fn alone(doc: &Document, page: usize, mut picture: impl FnMut(usize) -> Resu
 }
 
 /// Gives every page what it took from the page tree, and turns it.
-fn prepare(doc: &mut Document, turns: &[i32]) -> Res<()> {
-    for (id, turn) in doc.get_pages().into_values().zip(turns) {
+fn prepare(doc: &mut Document, turn: i32) -> Res<()> {
+    for id in doc.get_pages().into_values() {
         let mut page = doc.get_dictionary(id)?.clone();
         for key in [&b"Resources"[..], b"MediaBox", b"CropBox", b"Rotate"] {
             if !page.has(key)
@@ -500,11 +515,17 @@ fn prepare(doc: &mut Document, turns: &[i32]) -> Res<()> {
         }
         // Article threads would keep pages alive that nobody chose.
         page.remove(b"B");
-        if *turn != 0 {
-            let now = page.get_deref(b"Rotate", doc).and_then(Object::as_i64).unwrap_or(0);
-            page.set("Rotate", (now + 90 * *turn as i64).rem_euclid(360));
-        }
         doc.objects.insert(id, Object::Dictionary(page));
+        turn_right(doc, id, turn)?;
+    }
+    Ok(())
+}
+
+/// Turns a page by quarter turns, with everything on it.
+fn turn_right(doc: &mut Document, id: ObjectId, turn: i32) -> Res<()> {
+    if turn != 0 {
+        let now = doc.get_dictionary(id)?.get_deref(b"Rotate", doc).and_then(Object::as_i64).unwrap_or(0);
+        doc.get_dictionary_mut(id)?.set("Rotate", (now + 90 * turn as i64).rem_euclid(360));
     }
     Ok(())
 }
@@ -863,8 +884,10 @@ fn font(doc: &mut Document) -> ObjectId {
 }
 
 /// Writes the number of a page near one of its edges.
-fn number(doc: &mut Document, id: ObjectId, n: usize, layout: &Layout, paper: u32, font: ObjectId) -> Res<()> {
+/// Writes the number of a page. It turns with the page, so its place is the one before `turn`.
+fn number(doc: &mut Document, id: ObjectId, turn: i32, n: usize, layout: &Layout, paper: u32, font: ObjectId) -> Res<()> {
     let (box_, turns, _) = shape(doc, id);
+    let turns = (turns - turn as i64).rem_euclid(4);
     let (x, y, w, h) = box_;
     let (vw, vh) = if turns % 2 == 1 { (h, w) } else { (w, h) };
     let text = n.to_string();
@@ -1201,6 +1224,33 @@ mod tests {
         assert_eq!(made(vec![Source { turn: 1, ..turned("3,2") }], &plain()).1, [(200, 102), (101, 200)]);
         let put = join(vec![turned("2")], &plain()).unwrap().puts[0][0].clone();
         assert_eq!((put.size, put.page), ((101.0, 200.0), 1));
+        // The paper and the margin turn with the page, also if the orientation is fixed.
+        let a4 = Layout { paper: 2, turn: 1, margin: 20.0, ..plain() };
+        assert_eq!(made(vec![turned("")], &a4).1, [(595, 842), (842, 595), (595, 842)]);
+        let at = |layout: &Layout, turns| ink::moved(join(vec![Source { turns, ..source(3, "2") }], layout).unwrap().puts[0][0].m, (10.0, 20.0));
+        let (flat, side) = (at(&a4, vec![]), at(&a4, vec![(1, 1)]));
+        assert!((side.0 - (841.89 - flat.1)).abs() < 0.1 && (side.1 - flat.0).abs() < 0.1, "{flat:?} {side:?}");
+        // The number keeps its place on the paper.
+        let numbered = |turns| {
+            let doc = made(vec![Source { turns, ..source(1, "") }], &Layout { numbers: 3, ..plain() }).0;
+            String::from_utf8(doc.get_page_content(doc.get_pages()[&1])).unwrap()
+        };
+        assert_eq!(numbered(vec![(0, 1)]), numbered(vec![]));
+    }
+
+    #[test]
+    fn a_sheet_turns_as_a_whole() {
+        let sheet = |turns| join(vec![Source { turns, ..source(2, "") }], &Layout { sheet: 2, ..plain() }).unwrap();
+        let (flat, side) = (sheet(vec![]), sheet(vec![(0, 1), (1, 1)]));
+        assert_eq!(side.sizes[0], (flat.sizes[0].1, flat.sizes[0].0));
+        for (a, b) in flat.cells[0].iter().zip(&side.cells[0]) {
+            let want = [1.0 - a[1] - a[3], a[0], a[3], a[2]];
+            assert!(want.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-4), "{want:?} {b:?}");
+        }
+        // The cell of the first page still holds what is drawn on it.
+        let (at, [x, y, w, h]) = (ink::moved(side.puts[0][0].m, (50.0, 100.0)), side.cells[0][0]);
+        let (sw, sh) = side.sizes[0];
+        assert!((at.0 / sw - x - w / 2.0).abs() < 0.01 && (at.1 / sh - y - h / 2.0).abs() < 0.01, "{at:?}");
     }
 
     #[test]

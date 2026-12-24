@@ -814,21 +814,21 @@ impl State {
         self.editor.turns.iter().filter(|t| t.0 == *file).map(|t| (t.1, t.2)).collect()
     }
 
-    /// The quarter turns of a page: the ones of its file and its own.
+    /// The quarter turns of the finished page that holds this page of a file.
     fn page_turn(&self, file: &PathBuf, page: usize) -> i32 {
-        let own = self.editor.turns.iter().find(|t| t.0 == *file && t.1 == page).map_or(0, |t| t.2);
-        (self.parts.get(file).map_or(0, |p| p.1) + own) % 4
+        self.editor.turns.iter().find(|t| t.0 == *file && t.1 == page).map_or(0, |t| t.2)
     }
 
-    /// The quarter turns of the first page that a file gives to the merge. A video turns as a whole.
-    pub fn file_turn(&self, i: usize) -> i32 {
+    /// The same for the first page that a file gives to the merge.
+    pub fn first_turn(&self, i: usize) -> i32 {
         match self.files.get(i) {
             Some(file) if !self.editor.turns.is_empty() => self.page_turn(file, self.first_page(i)),
-            _ => self.part(i).1,
+            _ => 0,
         }
     }
 
-    /// Turns the page on screen to the right. On a sheet for several pages, each of them turns.
+    /// Turns the page on screen to the right, with its paper and everything on it.
+    /// A sheet for several pages turns as a whole, so all of them get the same turn.
     fn turn_page(&mut self) {
         let pages = self.sources_of(self.scroll.page);
         if self.running.is_some() || self.film() || pages.is_empty() {
@@ -836,14 +836,12 @@ impl State {
         }
         self.finish_text();
         self.editor.save();
+        let next = (self.page_turn(&pages[0].0, pages[0].1) + 1) % 4;
         let turns = &mut self.editor.turns;
-        for (file, page) in pages {
-            match turns.iter_mut().find(|t| t.0 == file && t.1 == page) {
-                Some(t) => t.2 = (t.2 + 1) % 4,
-                None => turns.push((file, page, 1)),
-            }
+        turns.retain(|t| !pages.iter().any(|(file, page)| t.0 == *file && t.1 == *page));
+        if next != 0 {
+            turns.extend(pages.into_iter().map(|(file, page)| (file, page, next)));
         }
-        turns.retain(|t| t.2 != 0);
         self.ink_changed();
     }
 
@@ -1296,7 +1294,7 @@ impl State {
 
     /// The turn that a drawing needs to stand upright. A video turns its clips and not the drawings.
     fn ink_turn(&self, file: &PathBuf, page: usize) -> i32 {
-        if self.film() { 0 } else { self.page_turn(file, page) }
+        if self.film() { 0 } else { (self.parts.get(file).map_or(0, |p| p.1) + self.page_turn(file, page)) % 4 }
     }
 
     /// One point of the user on this page: the sizes are for a page that is as wide as A4.
@@ -2024,67 +2022,81 @@ fn fit_icon(c: &Canvas, r: Rect, wide: bool, ink: Color) {
     c.sketch(x, y, &[(2.4, -2.4), (4.8, 0.0), (2.4, 2.4)].map(turn), false, 1.4, ink);
 }
 
-/// A color as a round spot. The edge keeps black and white visible on every theme.
-pub fn dot(c: &Canvas, x: f32, y: f32, radius: f32, color: u32) {
-    c.circle(x, y, radius + 1.0, c.t.ink(0.4));
-    c.circle(x, y, radius, Color::rgb(color));
+/// The height of a color tile and the space between two of them.
+const TILE: f32 = 26.0;
+const TILE_GAP: f32 = 6.0;
+
+/// Rows of five, so that the tiles have the same size everywhere. Six still share one row.
+fn tiles_in_row(count: usize) -> usize {
+    if count == 6 { 6 } else { 5 }
 }
 
-/// The height of a row of colors.
-const SPOT: f32 = 34.0;
-
-/// Up to six colors share one row, and more go into rows of five.
-fn boxes_in_row(count: usize) -> usize {
-    if count <= 6 { count.max(1) } else { 5 }
+fn tiles_height(count: usize) -> f32 {
+    count.div_ceil(tiles_in_row(count)) as f32 * (TILE + TILE_GAP) - TILE_GAP
 }
 
-fn boxes_height(count: usize) -> f32 {
-    count.div_ceil(boxes_in_row(count)) as f32 * SPOT
+/// The places of some color tiles, and the height of all of them.
+pub fn color_tiles(x: f32, y: f32, w: f32, count: usize) -> (Vec<Rect>, f32) {
+    let columns = tiles_in_row(count);
+    let wide = (w - TILE_GAP * (columns - 1) as f32) / columns as f32;
+    let one = |i: usize| rect(x + (i % columns) as f32 * (wide + TILE_GAP), y + (i / columns) as f32 * (TILE + TILE_GAP), wide, TILE);
+    ((0..count).map(one).collect(), tiles_height(count))
 }
 
-/// Draws the ground for some colors. Returns a box for each of them, and the height.
-pub fn color_boxes(c: &Canvas, x: f32, y: f32, w: f32, count: usize) -> (Vec<Rect>, f32) {
-    let columns = boxes_in_row(count);
-    let (wide, high) = (w / columns as f32, boxes_height(count));
-    c.fill(rect(x, y, w, high), small_radius(c), c.t.ink(0.06));
-    let one = |i: usize| rect(x + (i % columns) as f32 * wide, y + (i / columns) as f32 * SPOT, wide, SPOT);
-    ((0..count).map(one).collect(), high)
+/// Two lines around a tile, with a small space between them and the color.
+fn tile_ring(c: &Canvas, r: Rect, ink: Color) {
+    for out in [2.0, 2.6] {
+        c.stroke(rect(r.x - out, r.y - out, r.w + 2.0 * out, r.h + 2.0 * out), tile_radius(c) + out, ink);
+    }
 }
 
-/// The box of a color, with the same look as the buttons of the shapes. Returns true under the mouse.
-pub fn spot_back(c: &Canvas, hits: &mut Hits, r: Rect, on: bool, hit: Hit) -> bool {
+fn tile_radius(c: &Canvas) -> f32 {
+    small_radius(c).min(6.0)
+}
+
+/// A tile that is filled with its color. The chosen one has a check mark and a ring. Returns true under the mouse.
+pub fn color_tile(c: &mut Canvas, hits: &mut Hits, r: Rect, color: u32, on: bool, hit: Hit) -> bool {
     let hover = hits.add(r, hit);
-    if on || hover {
-        c.fill(r, small_radius(c), if on { c.t.accent.alpha(0.42) } else { c.t.ink(0.07) });
+    let color = Color::rgb(color);
+    c.fill(r, tile_radius(c), color);
+    // The edge keeps black and white visible on every theme.
+    c.stroke(r, tile_radius(c), c.t.ink(0.2));
+    if on {
+        tile_ring(c, r, c.t.accent);
+        c.icon(glyph::CHECK, r, 12.0, color.contrast());
+    } else if hover {
+        tile_ring(c, r, c.t.ink(0.35));
     }
     hover
 }
 
-pub fn color_spot(c: &Canvas, hits: &mut Hits, r: Rect, color: u32, on: bool, hit: Hit) -> bool {
-    let hover = spot_back(c, hits, r, on, hit);
-    let (x, y) = middle(r);
-    dot(c, x, y, 8.0, color);
-    hover
+/// A tile without a color of its own. Returns its ink.
+fn plain_tile(c: &Canvas, hits: &mut Hits, r: Rect, on: bool, hit: Hit) -> Color {
+    let hover = hits.add(r, hit);
+    c.fill(r, tile_radius(c), c.t.ink(if hover { 0.13 } else { 0.07 }));
+    if on {
+        tile_ring(c, r, c.t.accent);
+    }
+    c.t.ink(if on || hover { TEXT } else { DIM + 0.1 })
 }
 
 /// The color that Morphite chooses itself.
-pub fn auto_spot(c: &mut Canvas, hits: &mut Hits, r: Rect, on: bool, hit: Hit) {
-    let hover = spot_back(c, hits, r, on, hit);
-    c.text("A", r, Medium, 13.0, Center, c.t.ink(if on || hover { TEXT } else { DIM + 0.1 }));
+pub fn auto_tile(c: &mut Canvas, hits: &mut Hits, r: Rect, on: bool, hit: Hit) {
+    let ink = plain_tile(c, hits, r, on, hit);
+    c.text("A", r, Medium, 13.0, Center, ink);
 }
 
 /// The plus that opens the color dialog of Windows.
-pub fn mix_spot(c: &mut Canvas, hits: &mut Hits, r: Rect, hit: Hit) {
-    let hover = spot_back(c, hits, r, false, hit);
-    c.icon(glyph::ADD, r, 11.0, c.t.ink(if hover { TEXT } else { DIM + 0.1 }));
+pub fn mix_tile(c: &mut Canvas, hits: &mut Hits, r: Rect, hit: Hit) {
+    let ink = plain_tile(c, hits, r, false, hit);
+    c.icon(glyph::ADD, r, 11.0, ink);
 }
 
 /// A color that the user mixed. Under the mouse it shows a small button that removes it.
 /// `back` is true for the colors of backgrounds and false for the ones of drawings.
-pub fn own_spot(c: &mut Canvas, hits: &mut Hits, r: Rect, color: u32, on: bool, hit: Hit, back: bool) {
-    let hover = color_spot(c, hits, r, color, on, hit);
-    let (x, y) = middle(r);
-    let (bx, by) = (x + 9.0, y - 9.0);
+pub fn own_tile(c: &mut Canvas, hits: &mut Hits, r: Rect, color: u32, on: bool, hit: Hit, back: bool) {
+    let hover = color_tile(c, hits, r, color, on, hit);
+    let (bx, by) = (r.x + r.w - 2.0, r.y + 2.0);
     let over = hits.add(rect(bx - 7.0, by - 7.0, 14.0, 14.0), Hit::Do(Do::Unmix(color, back)));
     if hover || over {
         c.circle(bx, by, 7.5, panel_color(c));
@@ -2151,7 +2163,7 @@ impl Row {
             Row::Merge(_) | Row::Part(_) | Row::Metadata | Row::PageColor | Row::OwnColor(_) | Row::Joins | Row::Ways | Row::Note(_) => 0.0,
             Row::Kinds(_) => 36.0 + 10.0,
             Row::Sample(_) => SAMPLE + 16.0,
-            Row::Colors(count) | Row::Backdrop(count) => boxes_height(*count) + 12.0,
+            Row::Colors(count) | Row::Backdrop(count) => tiles_height(*count) + 12.0,
             Row::Slider(_, dial) if !super::film::stops(*dial).is_empty() => 72.0,
             Row::Slider(..) | Row::Number(..) => 58.0,
             Row::Pair(..) | Row::Takes | Row::Clear | Row::Font => 25.0 + 30.0 + 12.0,
@@ -2369,30 +2381,30 @@ fn draw_rows(c: &mut Canvas, s: &mut State, hits: &mut Hits, rows: &[Row], x: f3
             Row::Sample(kind) => sample(c, s, hits, *kind, rect(x, y, w, SAMPLE)),
             Row::Colors(count) => {
                 let now = s.editor.style().map_or(0, |l| l.color);
-                let (all, _) = color_boxes(c, x, y, w, *count);
+                let (all, _) = color_tiles(x, y, w, *count);
                 for (color, r) in COLORS.into_iter().zip(&all) {
-                    color_spot(c, hits, *r, color, color == now, Hit::Do(Do::Color(color)));
+                    color_tile(c, hits, *r, color, color == now, Hit::Do(Do::Color(color)));
                 }
                 for (color, r) in s.settings.mixed.iter().zip(&all[COLORS.len()..]) {
-                    own_spot(c, hits, *r, *color, *color == now, Hit::Do(Do::Color(*color)), false);
+                    own_tile(c, hits, *r, *color, *color == now, Hit::Do(Do::Color(*color)), false);
                 }
-                mix_spot(c, hits, all[count - 1], Hit::Do(Do::Mix));
+                mix_tile(c, hits, all[count - 1], Hit::Do(Do::Mix));
             }
             Row::Backdrop(count) => {
                 let now = s.settings.paint(Paint::Preview);
-                let (all, _) = color_boxes(c, x, y, w, *count);
+                let (all, _) = color_tiles(x, y, w, *count);
                 for (color, r) in PREVIEWS.iter().zip(&all) {
                     let (on, hit) = (*color == now, Hit::Paint(Paint::Preview, *color));
                     if *color == AUTO {
-                        auto_spot(c, hits, *r, on, hit);
+                        auto_tile(c, hits, *r, on, hit);
                     } else {
-                        color_spot(c, hits, *r, *color, on, hit);
+                        color_tile(c, hits, *r, *color, on, hit);
                     }
                 }
                 for (color, r) in s.settings.backdrops.iter().zip(&all[PREVIEWS.len()..]) {
-                    own_spot(c, hits, *r, *color, *color == now, Hit::Paint(Paint::Preview, *color), true);
+                    own_tile(c, hits, *r, *color, *color == now, Hit::Paint(Paint::Preview, *color), true);
                 }
-                mix_spot(c, hits, all[count - 1], Hit::PickPaint(Paint::Preview));
+                mix_tile(c, hits, all[count - 1], Hit::PickPaint(Paint::Preview));
             }
             Row::Number(name, num) => {
                 label(c, name, y);
@@ -2971,9 +2983,9 @@ mod tests {
         assert_eq!((s.merge_items()[0].turns.len(), s.merge_items()[1].turns.clone(), s.edited()), (0, vec![(0, 1)], true));
         // New drawings stand upright on it, together with the turn of the file.
         s.parts.entry("b.pdf".into()).or_default().1 = 1;
-        assert_eq!((s.file_turn(0), s.file_turn(1), s.new_ink(Kind::Line, 1, 0, (0.0, 0.0)).turn), (0, 2, 2));
+        assert_eq!((s.first_turn(0), s.first_turn(1), s.new_ink(Kind::Line, 1, 0, (0.0, 0.0)).turn), (0, 1, 2));
         s.undo_ink(false);
-        assert_eq!((s.editor.turns.len(), s.file_turn(1)), (0, 1));
+        assert_eq!((s.editor.turns.len(), s.first_turn(1)), (0, 0));
         s.undo_ink(true);
         for _ in 0..3 {
             s.act_ink(Do::TurnPage);
