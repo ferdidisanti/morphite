@@ -2,7 +2,7 @@
 
 # Morphite
 
-Your files, your PC, nobody else's server. Morphite converts, compresses, merges and edits files on Windows 11, and it works without internet.
+Your files, your PC, nobody else's server. Morphite converts, compresses, merges, edits and compares files on Windows 11, and it works without internet.
 
 It is one 10 MB program, free and open source, with no account, no ads and no watermark.
 
@@ -66,6 +66,12 @@ The same timeline for sounds. Split, trim, fade and reverse them, take out the p
 
 </details>
 
+### Compare
+
+Two pictures, videos, PDFs or sounds next to each other. Drag the line across the picture and zoom in to see which one looks better. The resolution, the size and the other facts of both files stand side by side.
+
+![Compare with two copies of a landscape in different resolutions, and the line between them](assets/compare.png)
+
 If a file can stay lossless, it does. If it cannot, Morphite tells you before you start.
 
 The [guide](docs/guide.md) explains every option, all formats, the shortcuts and the command line.
@@ -98,7 +104,7 @@ The installer is the same file as the program. It installs when its name contain
 
 - `src/formats.rs`: the format list and the rules for what converts to what
 - `src/engine/`: one file per group of formats, `merge.rs` for Merge, `pages.rs` for the pages of a merged PDF, `ink.rs` for the drawings on pages and videos, `draft.rs` for the preview of a merge, `options.rs` for the options, `preview.rs` for thumbnails, file details and the expected size, `parts.rs` for downloads and `setup.rs` for the installer
-- `src/ui/`: the window, drawn with Direct2D on the CPU. `gallery.rs` is the file view, `panel.rs` is the details sidebar, `editor.rs` is the editor of a merge and `film.rs` is the timeline of a video
+- `src/ui/`: the window, drawn with Direct2D on the CPU. `gallery.rs` is the file view, `panel.rs` is the details sidebar, `editor.rs` is the editor of a merge, `compare.rs` is Compare and `film.rs` is the timeline of a video
 - `src/keys.rs`: the shortcuts
 
 ## Credits

@@ -4,6 +4,7 @@ use super::editor::{self, Do};
 use super::gfx::{Align::*, Canvas, Color, Font::*, Rect, rect};
 use super::gallery::has_picture;
 use super::presets;
+use super::compare;
 use super::loader::{FULL, LARGE, LEAF, Want};
 use super::state::{Expected, Full, Group, Hit, Knob, Loaded, Mark, PAGE_GAP, Scroll, State, detent, file_size};
 use super::view::*;
@@ -23,6 +24,11 @@ pub fn want_pictures(s: &mut State) {
     let mut wants = vec![];
     if s.sounds() && !s.merge() && s.facts.contains_key(&file) && s.wave.as_ref().is_none_or(|w| w.0 != file) {
         wants.push(Want::Wave(file.clone()));
+    }
+    if let Some(other) = s.files.get(1).filter(|_| s.paired() && s.sounds()).cloned()
+        && s.wave_after.as_ref().is_none_or(|w| w.0 != other)
+    {
+        wants.push(Want::WaveAfter(other));
     }
     // While the preview plays, its pictures come from the player.
     if s.playing.is_some() {
@@ -71,6 +77,9 @@ fn sharpest(s: &State, i: usize, large: bool) -> Option<&Pixels> {
 
 /// What the preview shows: the selected file, or the file that Merge makes.
 pub fn preview_name(s: &State) -> String {
+    if s.compare() {
+        return compare::title(s);
+    }
     let path = if s.merge() { s.made.first().cloned().flatten() } else { s.files.get(s.selected).cloned() };
     match (path, s.target) {
         (Some(p), _) => p.file_name().unwrap_or_default().to_string_lossy().into_owned(),
@@ -84,7 +93,7 @@ fn lengths(s: &State) -> (f64, u32) {
     if s.merge() {
         return s.draft.as_ref().map_or((0.0, 0), |d| (d.seconds, d.pages));
     }
-    s.current_facts().map_or((0.0, 0), |f| (f.seconds, f.pages))
+    s.pair_lengths().or(s.current_facts().map(|f| (f.seconds, f.pages))).unwrap_or_default()
 }
 
 /// Draws the merged PDF as one long document, as a reader shows it. The large one has a zoom.
@@ -235,6 +244,10 @@ pub fn wave(c: &mut Canvas, s: &State, hits: &mut Hits, view: Rect, all: &[f32],
 /// Draws the selected picture, or says why there is none. With a result, a line divides before and after.
 pub fn shot(c: &mut Canvas, s: &mut State, hits: &mut Hits, view: Rect, large: bool) {
     let merge = s.merge();
+    let pair = s.paired();
+    if pair && s.sounds() {
+        return compare::waves(c, s, hits, view);
+    }
     if let Some(d) = s.draft.as_ref().filter(|_| merge) {
         if let Some(problem) = &d.problem {
             c.fill(view, small_radius(c), c.t.ink(0.04));
@@ -273,12 +286,33 @@ pub fn shot(c: &mut Canvas, s: &mut State, hits: &mut Hits, view: Rect, large: b
     // An icon is a square with empty bands around the picture. The square goes past the original, so that both match.
     let side = place.w.max(place.h);
     let square = rect(place.x + (place.w - side) / 2.0, place.y + (place.h - side) / 2.0, side, side);
-    let padded = pictures[0].is_some() && pictures[1].is_some_and(|p| p.w == p.h);
-    for (picture, (cut, place)) in pictures.into_iter().zip(parts.into_iter().zip([place, if padded { square } else { place }])) {
+    let padded = !pair && pictures[0].is_some() && pictures[1].is_some_and(|p| p.w == p.h);
+    let mut second = if padded { square } else { place };
+    if pair && let [Some(a), Some(b)] = pictures {
+        // A picture of another shape keeps it, inside the place of the first one.
+        let (first, own) = (a.w as f32 / a.h.max(1) as f32, b.w as f32 / b.h.max(1) as f32);
+        if (own / first - 1.0).abs() > 0.012 {
+            let w = place.w.min(place.h * own);
+            second = rect(place.x + (place.w - w) / 2.0, place.y + (place.h - w / own) / 2.0, w, w / own);
+        }
+    }
+    // The picture with fewer pixels stays soft until the other one is enlarged too. Squares would look worse than it is.
+    let most = pictures.iter().flatten().map(|p| p.w).max().unwrap_or(1);
+    let sharp = place.w * c.scale() >= most as f32 * 2.0;
+    for (picture, (cut, place)) in pictures.into_iter().zip(parts.into_iter().zip([place, second])) {
         let Some(picture) = picture else { continue };
         need_full |= large && place.w * c.scale() > picture.w as f32 * 1.05;
-        if cut.w >= 0.5 {
+        if cut.w < 0.5 {
+            continue;
+        }
+        if !pair {
             c.picture_part(picture, place, shown, cut, radius);
+            continue;
+        }
+        let (x, y) = (cut.x.max(place.x), cut.y.max(place.y));
+        let (w, h) = ((cut.x + cut.w).min(place.x + place.w) - x, (cut.y + cut.h).min(place.y + place.h) - y);
+        if w >= 0.5 && h >= 0.5 {
+            c.picture_pixels(picture, place, shown, rect(x, y, w, h), radius, sharp);
         }
     }
     if merge && s.in_pages() {
@@ -291,32 +325,42 @@ pub fn shot(c: &mut Canvas, s: &mut State, hits: &mut Hits, view: Rect, large: b
         c.unclip();
     }
     let only_before = compare && pictures[0].is_some() && pictures[1].is_none();
-    s.need_full = need_full;
     if large {
         hits.add(shown, Hit::Look);
     }
 
     let size = if large { 12.0 } else { 10.5 };
-    let pill = |c: &mut Canvas, text: &str, right: bool, room: f32| {
-        let w = c.measure(text, Medium, size) + 14.0;
-        if room > w + 12.0 {
+    // It shows the longest text that has room.
+    let pill = |c: &mut Canvas, texts: &[String], right: bool, room: f32| {
+        let fit = texts.iter().map(|t| (t, c.measure(t, Medium, size) + 14.0)).find(|t| room > t.1 + 12.0);
+        if let Some((text, w)) = fit {
             let x = if right { shown.x + shown.w - w - 6.0 } else { shown.x + 6.0 };
             let r = rect(x, shown.y + shown.h - size - 16.0, w, size + 10.0);
             c.fill(r, 5.0, BLACK.alpha(0.62));
             c.text(text, r, Medium, size, Center, WHITE.alpha(0.94));
         }
     };
+    let names = if pair { [compare::labels(s, 0), compare::labels(s, 1)] } else { [vec!["Before".into()], vec!["After".into()]] };
     if only_before {
-        let text = if s.after.is_some() && playing.is_none() { "No preview of the result" } else { "Making the result..." };
-        pill(c, text, true, shown.w);
+        let text = match s.after.is_some() && playing.is_none() {
+            true if pair => compare::missing(s, 1),
+            false if pair => "Loading...".into(),
+            true => "No preview of the result".into(),
+            false => "Making the result...".into(),
+        };
+        pill(c, &[text], true, shown.w);
+    }
+    if pair && pictures[0].is_none() {
+        let text = if s.before.is_some() { compare::missing(s, 0) } else { "Loading...".into() };
+        pill(c, &[text], false, shown.w);
     }
     if both {
         if playing.is_some_and(|p| p.waits) {
-            pill(c, "Making the result...", true, shown.w);
+            pill(c, &["Making the result...".into()], true, shown.w);
         }
-        pill(c, "Before", false, line - shown.x);
+        pill(c, &names[0], false, line - shown.x);
         if !playing.is_some_and(|p| p.waits) {
-            pill(c, "After", true, shown.x + shown.w - line);
+            pill(c, &names[1], true, shown.x + shown.w - line);
         }
         let grip = if large { 15.0 } else { 11.0 };
         let hover = hits.add(rect(line - grip, shown.y, grip * 2.0, shown.h), Hit::Slide(Knob::Split));
@@ -333,6 +377,7 @@ pub fn shot(c: &mut Canvas, s: &mut State, hits: &mut Hits, view: Rect, large: b
         }
     }
     s.lens = lens;
+    s.need_full = need_full;
 }
 
 fn no_picture(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect, large: bool) {
@@ -394,7 +439,8 @@ pub fn play_button(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect) {
 
 /// The choice between the sound of the original and of the result.
 pub fn hear(s: &State) -> [(&'static str, bool, Hit); 2] {
-    [("Before", !s.hear_after, Hit::Hear(false)), ("After", s.hear_after, Hit::Hear(true))]
+    let names = if s.compare() { ["Left", "Right"] } else { ["Before", "After"] };
+    [(names[0], !s.hear_after, Hit::Hear(false)), (names[1], s.hear_after, Hit::Hear(true))]
 }
 
 /// The loudspeaker and its slider, up to the right edge.
@@ -506,6 +552,10 @@ pub fn details_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect, 
         c.text(value, rect(x + 74.0, *y, w - 74.0, 22.0), Regular, 12.5, Right, color);
         *y += LINE;
     };
+    if s.compare() {
+        y = compare::table(c, s, x, y + 6.0, w) + 8.0;
+        return finish_panel(c, s, hits, area, top, y);
+    }
     let ink = c.t.ink(TEXT);
     let file = s.files.get(s.selected).cloned();
     let facts = file.as_ref().and_then(|f| s.facts.get(f)).cloned();
@@ -1155,12 +1205,14 @@ pub fn large_preview(c: &mut Canvas, s: &mut State, hits: &mut Hits) {
     } else {
         c.text(&preview_name(s), rect(20.0, 8.0, c.w - 240.0, 28.0), Medium, 14.0, Left, ink.alpha(TEXT));
     }
-    let edge = if s.files.len() > 1 { 48.0 } else { 24.0 };
+    // Compare has both files on screen.
+    let steps = s.files.len() > 1 && !s.compare();
+    let edge = if steps { 48.0 } else { 24.0 };
     let (seconds, pages) = lengths(s);
     shot(c, s, hits, rect(edge, TITLE_HEIGHT + 4.0, c.w - edge * 2.0, height - 4.0), true);
     editor::short_bar(c, s, hits, pages > 1 || seconds > 0.2);
 
-    if s.files.len() > 1 {
+    if steps {
         let old = std::mem::replace(&mut c.t.ink, ink);
         for (x, icon, step) in [(6.0, glyph::LEFT, -1), (c.w - 42.0, glyph::RIGHT, 1)] {
             icon_button(c, hits, rect(x, c.h / 2.0 - 24.0, 36.0, 48.0), icon, 16.0, Hit::Step(step));

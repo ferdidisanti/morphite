@@ -24,6 +24,7 @@ pub mod glyph {
     pub const CONVERT: char = '\u{E8AB}';
     pub const COMPRESS: char = '\u{E73F}';
     pub const MERGE: char = '\u{E71B}';
+    pub const COMPARE: char = '\u{E89A}';
     pub const STOP: char = '\u{E71A}';
     pub const SEARCH: char = '\u{E721}';
     pub const CHECK: char = '\u{E73E}';
@@ -287,7 +288,7 @@ pub fn main_window(c: &mut Canvas, s: &mut State, maximized: bool, hits: &mut Hi
         panel::large_preview(c, s, hits);
     }
     super::gallery::held_tile(c, s);
-    if details || s.large {
+    if details || s.looks() || s.compare() {
         panel::want_pictures(s);
     }
 
@@ -361,6 +362,11 @@ pub fn tip_text(s: &State, hit: Hit) -> Option<String> {
         Hit::Play => ("Play", Some(Action::Play)),
         Hit::Mute if s.volume() == 0 => ("Turn the sound on", None),
         Hit::Mute => ("Mute", None),
+        Hit::Swap if s.paired() => ("Swap both sides", None),
+        Hit::Side(_) => ("Choose a file", None),
+        Hit::Large(true) if s.compare() => ("Show it larger", Some(Action::Preview).filter(|_| s.play_length() <= 0.0)),
+        Hit::Hear(false) if s.compare() => ("Hear the left file", None),
+        Hit::Hear(true) if s.compare() => ("Hear the right file", None),
         Hit::Hear(false) => ("Hear the original", None),
         Hit::Hear(true) => ("Hear the result", None),
         Hit::Stop => ("Cancel", Some(Action::Cancel)),
@@ -645,6 +651,7 @@ fn sidebar(c: &mut Canvas, s: &mut State, hits: &mut Hits, width: f32) {
             Tool::Convert => "New conversion",
             Tool::Compress => "New compression",
             Tool::Merge => "New merge",
+            Tool::Compare => "New comparison",
         };
         side_row(c, hits, &mut y, 8.0, width, glyph::ADD, new, "", TEXT, Hit::New);
         y += 10.0;
@@ -661,10 +668,11 @@ fn sidebar(c: &mut Canvas, s: &mut State, hits: &mut Hits, width: f32) {
 /// Each tool with the files it made last. A list can fold away, and each file can leave it.
 fn tool_lists(c: &mut Canvas, s: &mut State, hits: &mut Hits, top: f32, width: f32) {
     let shown = |tool: Tool, flag: Flag| s.tool == tool || s.settings.on(flag);
-    let tools: Vec<(Tool, char, &str, Flag)> = [
+    let tools: Vec<(Tool, char, &str, Option<Flag>)> = [
         (Tool::Convert, glyph::CONVERT, "Convert", true),
         (Tool::Compress, glyph::COMPRESS, "Compress", shown(Tool::Compress, Flag::Compress)),
         (Tool::Merge, glyph::MERGE, "Merge", shown(Tool::Merge, Flag::Merge)),
+        (Tool::Compare, glyph::COMPARE, "Compare", shown(Tool::Compare, Flag::Compare)),
     ]
     .into_iter()
     .filter(|t| t.3)
@@ -673,7 +681,7 @@ fn tool_lists(c: &mut Canvas, s: &mut State, hits: &mut Hits, top: f32, width: f
     let tools = &tools[..];
     let count = |s: &State, tool: Tool| s.recent.iter().filter(|r| r.tool == tool).count();
     // A list stays folded until it has a file.
-    let open = |s: &State, tool: Tool, flag: Flag| !s.settings.on(flag) && count(s, tool) > 0;
+    let open = |s: &State, tool: Tool, flag: Option<Flag>| flag.is_some_and(|f| !s.settings.on(f)) && count(s, tool) > 0;
     let content: f32 = tools.iter().map(|t| 32.0 + if open(s, t.0, t.3) { count(s, t.0) as f32 * 30.0 + 8.0 } else { 0.0 }).sum();
     let list = rect(0.0, top, width, (c.h - 52.0 - top).max(0.0));
     s.side_room = (content - list.h).max(0.0);
@@ -765,6 +773,9 @@ fn side_row(
 
 /// The title, the sentence and the drop area.
 fn center(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
+    if s.compare() {
+        return super::compare::center(c, s, hits, area);
+    }
     let some = !s.files.is_empty();
     // Pictures use the space of a large window.
     let w = (area.w - 48.0).min(if some { 900.0 } else { 580.0 });
@@ -791,6 +802,7 @@ fn center(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
             Tool::Convert => "What should we convert?",
             Tool::Compress => "What should we compress?",
             Tool::Merge => "What should we merge?",
+            Tool::Compare => "What should we compare?",
         };
         c.text(question, rect(x, y, w, 46.0), Regular, 28.0, Center, c.t.ink(TEXT));
         y += 66.0;
@@ -841,6 +853,7 @@ fn center(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
         Tool::Convert => glyph::CONVERT,
         Tool::Compress => glyph::COMPRESS,
         Tool::Merge => glyph::MERGE,
+        Tool::Compare => glyph::COMPARE,
     };
     c.icon(icon, go, 15.0, ink);
     if let Status::Working { progress, .. } = &s.status {
@@ -878,7 +891,11 @@ fn center(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
     // Where files go, and what happened.
     folder_chips(c, s, hits, x, y, &names, &places);
     y += chips_h + 6.0;
-    let status = rect(x, y, w, 26.0);
+    status_line(c, s, hits, rect(x, y, w, 26.0));
+}
+
+/// What happened, or what the mouse is on.
+pub fn status_line(c: &mut Canvas, s: &State, hits: &mut Hits, status: Rect) {
     match &s.status {
         Status::Idle => {
             if let Hit::File(i) = hits.hover {
@@ -989,7 +1006,7 @@ fn convert_options(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect) {
 }
 
 /// An arrow that points down into a tray. `x` is the middle and `y` the top.
-fn drop_icon(c: &Canvas, x: f32, y: f32, color: Color) {
+pub fn drop_icon(c: &Canvas, x: f32, y: f32, color: Color) {
     c.lines(&[(x, y), (x, y + 23.0)], 1.8, color);
     c.lines(&[(x - 8.0, y + 15.0), (x, y + 23.0), (x + 8.0, y + 15.0)], 1.8, color);
     let tray = [
@@ -1278,6 +1295,7 @@ pub fn tool_verb(tool: Tool) -> &'static str {
         Tool::Convert => "Convert",
         Tool::Compress => "Compress",
         Tool::Merge => "Merge",
+        Tool::Compare => "Compare",
     }
 }
 
@@ -1312,6 +1330,7 @@ fn page_rows(s: &State, page: usize) -> Vec<(&'static str, Vec<Row>)> {
                 row("Details panel", "Preview, options, expected size and file details", Toggle(Flag::Panel)),
                 row("Show Compress", "The tool that makes files smaller", Toggle(Flag::Compress)),
                 row("Show Merge", "The tool that joins files into one", Toggle(Flag::Merge)),
+                row("Show Compare", "The tool that shows two files next to each other", Toggle(Flag::Compare)),
                 row("Sidebar width", "Or drag its edge. A double-click resets it", Slider(Num::SideWidth)),
                 row("Details width", "Or drag its edge. A double-click resets it", Slider(Num::PanelWidth)),
             ]),
@@ -1382,6 +1401,7 @@ fn page_rows(s: &State, page: usize) -> Vec<(&'static str, Vec<Row>)> {
                 row("Convert accent", "The color of Convert", Colors(Paint::Accent, ACCENTS)),
                 row("Compress accent", "The color of Compress", Colors(Paint::Compress, ACCENTS)),
                 row("Merge accent", "The color of Merge", Colors(Paint::Merge, ACCENTS)),
+                row("Compare accent", "The color of Compare", Colors(Paint::Compare, ACCENTS)),
                 row("Text", "A is automatic", Colors(Paint::Text, INKS)),
             ]),
             ("Background", main),
@@ -1465,7 +1485,7 @@ fn page_rows(s: &State, page: usize) -> Vec<(&'static str, Vec<Row>)> {
             };
             let keys = |from: Action, to: Action| ACTIONS[from as usize..=to as usize].iter().map(|a| key(a.action)).collect();
             vec![
-                ("Tools", keys(Action::ToolConvert, Action::ToolMerge)),
+                ("Tools", keys(Action::ToolConvert, Action::ToolCompare)),
                 ("Files", keys(Action::ChooseFiles, Action::New)),
                 ("Format menu", keys(Action::PickRow, Action::NextTab)),
                 ("Window", keys(Action::Settings, Action::ZoomReset)),
@@ -1874,7 +1894,7 @@ mod tests {
     fn settings_search() {
         assert!(found("").is_empty() && found("  ").is_empty() && found("qqq").is_empty());
         assert_eq!(found("remove meta"), ["Remove metadata"]);
-        assert_eq!(found("accent"), ["Convert accent", "Compress accent", "Merge accent"]);
+        assert_eq!(found("accent"), ["Convert accent", "Compress accent", "Merge accent", "Compare accent"]);
         // The words can be in the title, the group, the page or the choices.
         assert!(found("color").contains(&"Background"));
         assert!(found("appearance borders").contains(&"Borders"));

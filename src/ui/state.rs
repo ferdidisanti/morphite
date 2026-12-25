@@ -1,5 +1,6 @@
 //! What the window shows, without any drawing or Windows calls.
 
+use super::compare;
 use super::gfx::{Backdrop, Color, Rect};
 use super::loader::{Shot, Want};
 use super::presets::PresetDo;
@@ -28,6 +29,9 @@ pub enum Hit {
     Minimize,
     Maximize,
     Tool(Tool),
+    /// Compare: chooses the file of one side, and swaps both sides.
+    Side(usize),
+    Swap,
     /// Shows or hides the recent files of a tool.
     Fold(Tool),
     /// Opens or closes a section of the details.
@@ -211,11 +215,13 @@ pub fn quality_at(part: f32) -> u32 {
 }
 
 /// The setting that folds the recent files of a tool in the sidebar.
-pub fn fold_flag(tool: Tool) -> Flag {
+/// Compare makes no files, so it has no list.
+pub fn fold_flag(tool: Tool) -> Option<Flag> {
     match tool {
-        Tool::Convert => Flag::FoldConvert,
-        Tool::Compress => Flag::FoldCompress,
-        Tool::Merge => Flag::FoldMerge,
+        Tool::Convert => Some(Flag::FoldConvert),
+        Tool::Compress => Some(Flag::FoldCompress),
+        Tool::Merge => Some(Flag::FoldMerge),
+        Tool::Compare => None,
     }
 }
 
@@ -627,6 +633,10 @@ pub struct State {
     pub ears: HashMap<PathBuf, crate::engine::media::tape::Ear>,
     /// The loudness of a sound over time, for the preview.
     pub wave: Option<(PathBuf, Vec<f32>)>,
+    /// The same for the second sound of Compare.
+    pub wave_after: Option<(PathBuf, Vec<f32>)>,
+    /// The side of Compare that the next file takes.
+    pub side: Option<usize>,
     pub before: Option<Loaded>,
     pub after: Option<Loaded>,
     /// Before and after, only while the user looks closely.
@@ -902,6 +912,8 @@ impl State {
             tapes: HashMap::new(),
             ears: HashMap::new(),
             wave: None,
+            wave_after: None,
+            side: None,
             before: None,
             after: None,
             full: [None, None],
@@ -1298,7 +1310,20 @@ impl State {
         self.tool = tool;
         let mut all = std::mem::take(&mut self.files);
         all.append(&mut self.left_out);
-        let (good, other): (Vec<_>, Vec<_>) = all.into_iter().partition(|f| self.accepts(f));
+        let (mut good, mut other): (Vec<_>, Vec<_>) = all.into_iter().partition(|f| self.accepts(f));
+        if tool == Tool::Compare
+            && let Some(kind) = good.first().and_then(|f| compare::pair_of(f))
+        {
+            // The other files wait for the other tools.
+            let mut free = 2;
+            let (stay, wait): (Vec<_>, Vec<_>) = good.into_iter().partition(|f| {
+                let stays = free > 0 && compare::pair_of(f) == Some(kind);
+                free -= stays as i32;
+                stays
+            });
+            good = stay;
+            other.extend(wait);
+        }
         self.options = Options::default();
         self.set_files(good);
         if !other.is_empty() {
@@ -1306,6 +1331,12 @@ impl State {
                 Tool::Convert => "cannot be converted",
                 Tool::Compress => "cannot get smaller in the same format",
                 Tool::Merge => "cannot be merged",
+                Tool::Compare => {
+                    let n = other.len();
+                    self.status = Status::Failed(format!("{n} file{} left out. {}", if n == 1 { "" } else { "s" }, compare::KINDS));
+                    self.left_out = other;
+                    return;
+                }
             };
             self.status = Status::Failed(match other.len() {
                 1 => format!("1 file left out, because it {why}"),
@@ -1322,6 +1353,7 @@ impl State {
             Tool::Convert => FORMATS.iter().any(|dst| can_convert(src, dst, e)),
             Tool::Compress => can_shrink(src, e),
             Tool::Merge => merge::kind(src, e).is_some(),
+            Tool::Compare => compare::pair(src).is_some(),
         })
     }
 
@@ -1360,7 +1392,7 @@ impl State {
 
     pub fn can_start(&self) -> bool {
         let enough = if self.merge() { self.files.len() >= 2 || self.files.len() == 1 && self.edited() } else { !self.files.is_empty() };
-        self.running.is_none() && enough && (self.compress() || self.target.is_some())
+        self.running.is_none() && enough && !self.compare() && (self.compress() || self.target.is_some())
     }
 
     /// Replaces the files. Returns false if no file can be converted.
@@ -1375,10 +1407,18 @@ impl State {
             self.files.retain(|f| detect(f).and_then(|f| merge::kind(f, &e)) == Some(kind));
             other_kind = before - self.files.len();
         }
+        if self.compare() {
+            let kind = self.files.first().and_then(|f| compare::pair_of(f));
+            self.files.retain(|f| compare::pair_of(f) == kind);
+            self.files.truncate(2);
+        }
         self.left_out.clear();
         self.sizes = self.files.iter().map(|f| std::fs::metadata(f).map_or(0, |m| m.len())).collect();
         self.marks = vec![Mark::Waiting; self.files.len()];
         self.made = vec![None; self.files.len()];
+        if self.paired() {
+            self.made[0] = Some(self.files[1].clone());
+        }
         self.new_sizes = vec![0; self.files.len()];
         self.reached = vec![None; self.files.len()];
         self.show_result = true;
@@ -1408,6 +1448,7 @@ impl State {
         let kind = self.merge_kind();
         self.status = match (self.files.is_empty(), skipped) {
             (_, 0) => Status::Idle,
+            (false, n) if self.compare() => Status::Failed(format!("{n} file{} left out. {}", if n == 1 { "" } else { "s" }, compare::KINDS)),
             (false, n) if n == other_kind && n > 0 => {
                 let kind = kind.map_or("", |k| k.name());
                 Status::Failed(format!("{n} file{} left out, because Merge joins {kind} here", if n == 1 { "" } else { "s" }))
@@ -1419,7 +1460,7 @@ impl State {
             (true, _) => Status::Failed("These file types are not supported".into()),
             (false, n) => Status::Failed(format!("{n} unsupported file{} left out", if n == 1 { "" } else { "s" })),
         };
-        if !self.compress() && self.target.is_some_and(|t| !self.fits(t)) {
+        if !self.compress() && !self.compare() && self.target.is_some_and(|t| !self.fits(t)) {
             self.target = None;
         }
         if let Some(kind) = kind.filter(|_| self.merge() && self.target.is_none()) {
@@ -1430,6 +1471,16 @@ impl State {
 
     /// Adds files to the list. After a finished batch, the new files replace the old ones.
     pub fn add_files(&mut self, files: Vec<PathBuf>) -> bool {
+        let side = self.side.take();
+        if self.compare() {
+            return match compare::join(&self.files, files, side) {
+                Ok(all) => self.set_files(all),
+                Err(why) => {
+                    self.status = Status::Failed(why.into());
+                    false
+                }
+            };
+        }
         let mut all = if self.marks.iter().all(|m| *m == Mark::Waiting) { self.files.clone() } else { vec![] };
         for f in files {
             if !all.contains(&f) {
@@ -1451,7 +1502,8 @@ impl State {
     }
 
     pub fn select(&mut self, i: usize) {
-        self.selected = i;
+        // The right file of Compare only stands next to the left one.
+        self.selected = if self.compare() { 0 } else { i };
         self.chosen_place = None;
         // The preview of a merge stays until the new one is ready.
         if !self.merge() || self.files.is_empty() || self.before.as_ref().is_some_and(|b| !b.0.as_os_str().is_empty()) {
@@ -1470,7 +1522,7 @@ impl State {
 
     /// The sliders of the right sidebar. One that cannot change anything comes with the reason.
     pub fn sliders(&self) -> Vec<(Control, Option<String>)> {
-        if self.merge() {
+        if self.merge() || self.compare() {
             return vec![];
         }
         if self.compress() {
@@ -1536,6 +1588,9 @@ impl State {
             }
             return self.draft.as_ref().map_or((0.0, 0.0), |d| if d.pages > 0 { (1.0, d.pages as f64) } else { (0.0, d.seconds) });
         }
+        if let Some((seconds, pages)) = self.pair_lengths() {
+            return if pages > 0 { (1.0, pages as f64) } else { (0.0, seconds) };
+        }
         self.current_facts().map_or((0.0, 0.0), |f| if f.pages > 0 { (1.0, f.pages as f64) } else { (0.0, f.seconds) })
     }
 
@@ -1548,6 +1603,9 @@ impl State {
             end
         } else if self.merge() {
             self.draft.as_ref().filter(|d| d.problem.is_none()).map_or(0.0, |d| d.seconds)
+        } else if let Some((seconds, _)) = self.pair_lengths() {
+            // Without a film on the left there is nothing to play.
+            if self.current_facts().is_some_and(|f| f.seconds > 0.0) { seconds } else { 0.0 }
         } else {
             self.current_facts().map_or(0.0, |f| f.seconds)
         };
@@ -1678,6 +1736,9 @@ impl State {
 
     /// The same place in the new file.
     pub fn place_after(&self) -> f64 {
+        if let Some([_, b]) = self.pair_facts() {
+            return if b.pages > 0 { self.place() } else { self.place().min(b.seconds - 0.1).max(0.0) };
+        }
         let made = self.made.get(self.selected).and_then(|m| detect(m.as_ref()?));
         match made.map(|f| f.family) {
             Some(Family::Pdf | Family::Video) => {
@@ -1699,6 +1760,9 @@ impl State {
         // The preview of a merge shows the new file alone.
         if self.merge() {
             return false;
+        }
+        if self.compare() {
+            return self.paired() && !self.sounds();
         }
         let image = |f: Option<Fmt>| f.is_some_and(|f| f.family == Family::Image);
         let from = self.files.get(self.selected).and_then(|f| detect(f));
@@ -1837,9 +1901,9 @@ impl State {
     /// The list of a tool opens with its first file. Returns true if that changed a setting.
     pub fn remember(&mut self, source: &Path, made: &[PathBuf]) -> bool {
         let first = !made.is_empty() && !self.recent.iter().any(|r| r.tool == self.tool);
-        let fold = fold_flag(self.tool);
-        let unfolds = first && self.settings.on(fold);
-        if unfolds {
+        let fold = fold_flag(self.tool).filter(|f| first && self.settings.on(*f));
+        let unfolds = fold.is_some();
+        if let Some(fold) = fold {
             self.settings.set_flag(fold, false);
         }
         let from = detect(source).map_or("", |f| f.name);
@@ -1891,7 +1955,7 @@ impl State {
         let first = Settings::default();
         let (flags, nums, paints): (&[Flag], &[Num], &[Paint]) = match page {
             0 => (
-                &[Flag::Sidebar, Flag::Panel, Flag::Compress, Flag::Merge, Flag::OpenWhenDone, Flag::Sound, Flag::Strip, Flag::Quiet, Flag::Remember],
+                &[Flag::Sidebar, Flag::Panel, Flag::Compress, Flag::Merge, Flag::Compare, Flag::OpenWhenDone, Flag::Sound, Flag::Strip, Flag::Quiet, Flag::Remember],
                 &[Num::SideWidth, Num::PanelWidth],
                 &[],
             ),
@@ -1914,7 +1978,7 @@ impl State {
                     Num::PreviewOpacity,
                     Num::PreviewBlur,
                 ],
-                &[Paint::Background, Paint::Accent, Paint::Compress, Paint::Merge, Paint::Text, Paint::Preview],
+                &[Paint::Background, Paint::Accent, Paint::Compress, Paint::Merge, Paint::Compare, Paint::Text, Paint::Preview],
             ),
             2 => (&[Flag::AskTarget, Flag::AutoStart, Flag::Lossless], &[Num::Office], &[]),
             3 => (&[Flag::CompressStart, Flag::Suffix], &[Num::Quality, Num::CompressBy, Num::JpgMethod, Num::PngMethod, Num::WebpMethod, Num::VideoCodec], &[]),

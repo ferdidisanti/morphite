@@ -109,6 +109,7 @@ impl State {
                 Kind::Video => "merge_video",
                 Kind::Audio => "merge_audio",
             },
+            Tool::Compare => return None,
         })
     }
 

@@ -502,6 +502,13 @@ impl Canvas<'_> {
     /// Draws the part of a picture inside `cut`. The whole picture would fill `place`.
     /// Only the pixels of that part are copied, so a large picture costs no more than a small one.
     pub fn picture_part(&self, b: &Backdrop, place: Rect, shown: Rect, cut: Rect, radius: f32) {
+        // Enlarged pixels stay sharp squares, so that small differences are easy to see.
+        let sharp = place.w / b.w.max(1) as f32 * self.scale() >= 2.0;
+        self.picture_pixels(b, place, shown, cut, radius, sharp);
+    }
+
+    /// The same with a choice between sharp squares and soft pixels.
+    pub fn picture_pixels(&self, b: &Backdrop, place: Rect, shown: Rect, cut: Rect, radius: f32, sharp: bool) {
         if self.blind {
             return;
         }
@@ -514,8 +521,6 @@ impl Canvas<'_> {
         let size = D2D_SIZE_U { width: right - x, height: bottom - y };
         let format = D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED };
         let properties = D2D1_BITMAP_PROPERTIES { pixelFormat: format, dpiX: 96.0, dpiY: 96.0 };
-        // Enlarged pixels stay sharp squares, so that small differences are easy to see.
-        let sharp = kx * self.scale() >= 2.0;
         let edge = D2D1_BITMAP_BRUSH_PROPERTIES {
             extendModeX: D2D1_EXTEND_MODE_CLAMP,
             extendModeY: D2D1_EXTEND_MODE_CLAMP,
