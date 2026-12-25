@@ -1,7 +1,7 @@
 //! Compare: two files of the same kind with a line between them. It makes no file. The second file takes the place
 //! that the new file of a conversion has in the preview.
 
-use super::editor;
+use super::{art, editor};
 use super::gfx::{Align::*, Canvas, Color, Font::*, Rect, rect};
 use super::loader::Want;
 use super::panel;
@@ -230,65 +230,48 @@ pub fn title(s: &State) -> String {
 
 /// The middle of the window: which files, and the picture with its line.
 pub fn center(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
-    let some = !s.files.is_empty();
     // Two pictures side by side deserve all the room.
-    let w = (area.w - 48.0).min(if some { 1500.0 } else { 580.0 });
+    let w = (area.w - 40.0).min(1600.0);
     let x = (area.x + (area.w - w) / 2.0).round();
-    let bar = 62.0;
-    let fixed = bar + 12.0 + 32.0;
-    let room = c.h - TITLE_HEIGHT - fixed - 8.0;
-    let title = !some;
-    let drop_h = if some { room.max(116.0) } else { (room - 66.0).clamp(116.0, 168.0) };
-    let total = fixed + drop_h + if title { 66.0 } else { 0.0 };
-    let mut y = ((c.h - total) / 2.0).max(TITLE_HEIGHT).round();
-    if title {
-        c.text("What should we compare?", rect(x, y, w, 46.0), Regular, 28.0, Center, c.t.ink(TEXT));
-        y += 66.0;
-    }
-
-    // The sentence: Compare [file] with [file].
-    let line = rect(x, y, w, bar);
-    super::view::panel(c, line, 0.05);
-    let word = |c: &mut Canvas, x: f32, text: &str| {
-        let w = c.measure(text, Regular, 15.0);
-        c.text(text, rect(x, y + 14.0, w + 4.0, 34.0), Regular, 15.0, Left, c.t.ink(DIM));
-        w + 10.0
-    };
-    let with = c.measure("with", Regular, 15.0) + 20.0;
-    let from = x + 18.0 + word(c, x + 18.0, "Compare");
-    let each = ((x + w - 62.0 - from - with) / 2.0).max(40.0);
+    let y = TITLE_HEIGHT + 8.0;
+    // The two files, with the button that swaps them between.
+    let each = (w - 52.0) / 2.0;
     for i in 0..2 {
-        let r = rect(from + i as f32 * (each + with), y + 14.0, each, 34.0);
-        if i == 1 {
-            word(c, r.x - with + 10.0, "with");
-        }
-        let file = s.on_side(i);
+        let r = rect(x + i as f32 * (each + 52.0), y, each, 48.0);
+        let file = s.on_side(i).cloned();
         let hover = hits.add(r, Hit::Side(i));
-        c.fill(r, small_radius(c), c.t.ink(if hover { 0.14 } else { 0.085 }));
-        let text = file.map_or("Choose a file".to_string(), |f| name(f));
-        c.text(&text, rect(r.x + 12.0, r.y, r.w - 24.0, r.h), Medium, 14.0, Left, c.t.ink(if file.is_some() { TEXT } else { DIM }));
+        let warm = c.ease_on(("side", i), hover);
+        super::view::panel(c, r, 0.05 + 0.05 * warm);
+        let left = match file.as_ref().and_then(|f| detect(f)) {
+            Some(f) if each > 130.0 => {
+                art::format_tile(c, rect(r.x + 10.0, r.y + 10.0, 38.0, 28.0), f);
+                r.x + 58.0
+            }
+            _ => r.x + 14.0,
+        };
+        let room = r.x + r.w - left - 12.0;
+        c.text(["Left", "Right"][i], rect(left, r.y + 5.0, room, 17.0), Regular, 11.0, Left, c.t.ink(FAINT + 0.06));
+        let text = file.as_ref().map_or("Choose a file".to_string(), |f| name(f));
+        c.text(&text, rect(left, r.y + 21.0, room, 21.0), Medium, 13.0, Left, c.t.ink(if file.is_some() { TEXT } else { DIM }));
     }
-    let go = rect(x + w - 48.0, y + 14.0, 34.0, 34.0);
+    let (mx, my) = (x + w / 2.0, y + 24.0);
     let ready = s.paired();
-    let hover = hits.add(go, Hit::Swap) && ready;
-    let (fill, ink) = match ready {
-        true => (if hover { c.t.accent.mix(c.t.ink, 0.15) } else { c.t.accent }, c.t.accent.contrast()),
-        false => (c.t.ink(0.10), c.t.ink(FAINT)),
-    };
-    c.circle(go.x + 17.0, go.y + 17.0, 17.0, fill);
-    c.icon(glyph::CONVERT, go, 15.0, ink);
-    y += bar + 12.0;
-
-    let drop = rect(x, y, w, drop_h);
-    let hover = !some && hits.add(drop, Hit::AddFiles);
-    c.fill(drop, c.t.radius, c.t.base.mix(c.t.ink, if hover { 0.08 } else { 0.035 }).alpha(c.t.panel));
-    c.dashes(drop, c.t.radius, if hover { c.t.accent } else { c.t.ink(0.24) });
-    if some {
-        stage(c, s, hits, drop.inset(12.0, 12.0));
-    } else {
-        invite(c, drop, "Drop two files here", hover);
+    let hover = hits.add(rect(mx - 18.0, my - 18.0, 36.0, 36.0), Hit::Swap) && ready;
+    let warm = c.ease_on("swap", hover);
+    let (fill, ink) = if ready { (c.t.accent.mix(c.t.ink, 0.15 * warm), c.t.accent.contrast()) } else { (c.t.ink(0.10), c.t.ink(FAINT)) };
+    c.circle(mx, my, 17.0 + warm, fill);
+    let d = 6.0 + warm;
+    for (up, way) in [(-3.5, 1.0f32), (3.5, -1.0)] {
+        c.lines(&[(mx - d, my + up), (mx + d, my + up)], 1.6, ink);
+        c.lines(&[(mx + way * (d - 3.0), my + up - 3.0), (mx + way * d, my + up), (mx + way * (d - 3.0), my + up + 3.0)], 1.6, ink);
     }
-    status_line(c, s, hits, rect(x, y + drop_h + 6.0, w, 26.0));
+
+    let top = y + 58.0;
+    let drop = rect(x, top, w, (c.h - 32.0 - top).max(116.0));
+    c.fill(drop, c.t.radius, c.t.base.mix(c.t.ink, 0.03).alpha(c.t.panel));
+    c.stroke(drop, c.t.radius, c.t.ink(0.07));
+    stage(c, s, hits, drop.inset(12.0, 12.0));
+    status_line(c, s, hits, rect(x, drop.y + drop.h + 3.0, w, 26.0));
 }
 
 /// An empty place that waits for files.
@@ -390,6 +373,23 @@ pub fn table(c: &mut Canvas, s: &State, x: f32, mut y: f32, w: f32) -> f32 {
         c.paragraph("Add two pictures, videos, PDFs or sounds to see them next to each other.", rect(x, y, w, 60.0), 12.5, c.t.ink(FAINT));
         return y + 63.0;
     }
+    if let Some(text) = sentence(s) {
+        let high = c.paragraph_height(&text, w - 24.0, 13.0).ceil();
+        let r = rect(x, y, w, high + 62.0);
+        c.fill(r, small_radius(c), c.t.accent.alpha(0.12));
+        c.paragraph(&text, rect(x + 12.0, y + 9.0, w - 24.0, high + 2.0), 13.0, c.t.ink(TEXT));
+        // Both sizes as bars.
+        let most = s.sizes.iter().take(2).max().copied().unwrap_or(1).max(1) as f32;
+        for (i, name) in ["Left", "Right"].into_iter().enumerate() {
+            let line = y + high + 17.0 + i as f32 * 19.0;
+            c.text(name, rect(x + 12.0, line, 40.0, 16.0), Regular, 11.0, Left, c.t.ink(DIM));
+            let bar = rect(x + 50.0, line + 5.0, w - 62.0, 6.0);
+            c.fill(bar, 3.0, c.t.ink(0.08));
+            let part = c.ease((i, "side size"), s.sizes[i] as f32 / most);
+            c.fill(rect(bar.x, bar.y, (bar.w * part).max(6.0), 6.0), 3.0, if i == 0 { c.t.ink(0.4) } else { c.t.accent.alpha(1.0) });
+        }
+        y += r.h + 12.0;
+    }
     let each = (w - 12.0) / 2.0;
     let left = |i: usize| x + i as f32 * (each + 12.0);
     for i in 0..2 {
@@ -421,6 +421,39 @@ pub fn table(c: &mut Canvas, s: &State, x: f32, mut y: f32, w: f32) -> f32 {
         y += high + 7.0;
     }
     y
+}
+
+/// How two numbers differ, such as "twice as large" or "15% larger". Nothing if they are nearly the same.
+fn times(more: f64, less: f64, word: &str) -> Option<String> {
+    let part = more / less.max(1e-9);
+    match part {
+        _ if less <= 0.0 || part < 1.01 => None,
+        _ if part < 1.95 => Some(format!("{}% {word}", ((part - 1.0) * 100.0).round())),
+        _ if part < 10.0 => Some(format!("{} times {word}", (part * 10.0).round() / 10.0)),
+        _ => Some(format!("{} times {word}", part.round())),
+    }
+}
+
+/// The main differences in one or two sentences.
+fn sentence(s: &State) -> Option<String> {
+    if !s.paired() {
+        return None;
+    }
+    let sizes = [s.sizes.first().copied()? as f64, s.sizes.get(1).copied()? as f64];
+    let of = |i: usize| ["Left", "Right"][i];
+    let large = (sizes[1] > sizes[0]) as usize;
+    let weight = times(sizes[large], sizes[1 - large], "larger").map(|t| format!("{} is {t}.", of(large)));
+    let mut parts = vec![weight.unwrap_or("Both files have about the same size.".into())];
+    if let Some([a, b]) = s.pair_facts() {
+        let points = [a, b].map(|f| f.size.0 as f64 * f.size.1 as f64);
+        let many = (points[1] > points[0]) as usize;
+        if points[0] > 0.0 && points[1] > 0.0 {
+            parts.push(times(points[many], points[1 - many], "more pixels").map_or("Both have the same number of pixels.".into(), |t| format!("{} has {t}.", of(many))));
+        } else if a.pages != b.pages && a.pages.min(b.pages) > 0 {
+            parts.push(format!("Left has {} pages and right has {}.", a.pages, b.pages));
+        }
+    }
+    Some(parts.join(" "))
 }
 
 /// The name of a fact, and its value for both files.
@@ -646,7 +679,7 @@ fn percent(part: u64, all: u64) -> String {
 
 /// How much the whole pictures differ, and the buttons for that view. Returns where it ends.
 pub fn measured(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, mut y: f32, w: f32) -> f32 {
-    c.text("Differences", rect(x, y, w, 26.0), Medium, 13.5, Left, c.t.ink(TEXT));
+    c.text("What differs", rect(x, y, w, 26.0), Medium, 13.5, Left, c.t.ink(TEXT));
     y += 32.0;
     let text = match s.measured() {
         Some(Some(d)) => {
@@ -660,7 +693,7 @@ pub fn measured(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, mut y: f32, 
                 y += 38.0;
             }
             let all = d.w as u64 * d.h as u64;
-            fact(c, x, y, w, "Same pixels", &percent(d.same, all));
+            fact(c, x, y, w, "Exactly the same", &percent(d.same, all));
             fact(c, x, y + 23.0, w, "Visibly different", &percent(d.visible, all));
             fact(c, x, y + 46.0, w, "Largest difference", &format!("{} of 255", d.largest));
             fact(c, x, y + 69.0, w, "Compared at", &format!("{} x {}", d.w, d.h));
@@ -739,6 +772,14 @@ mod tests {
         let all = rows(&s);
         assert_eq!(all[2..], [("Video", ["H.264".into(), "AV1".into()]), ("Audio", [String::new(), "Opus".into()])]);
         assert_eq!((s.pair_lengths(), s.play_length()), (Some((7.0, 0)), 7.0));
+    }
+
+    #[test]
+    fn differences_in_words() {
+        assert_eq!(times(150.0, 100.0, "larger").unwrap(), "50% larger");
+        assert_eq!(times(250.0, 100.0, "larger").unwrap(), "2.5 times larger");
+        assert_eq!(times(1604.0, 100.0, "larger").unwrap(), "16 times larger");
+        assert!(times(100.5, 100.0, "larger").is_none() && times(5.0, 0.0, "larger").is_none());
     }
 
     #[test]

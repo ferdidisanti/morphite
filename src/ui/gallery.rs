@@ -1,7 +1,7 @@
 //! The files as pictures. Each one keeps its own shape, and the rows fill the width.
 
 use super::editor;
-use super::gfx::{Align::*, Backdrop, Canvas, Font::*, Rect, rect};
+use super::gfx::{Color, Align::*, Backdrop, Canvas, Font::*, Rect, rect};
 use super::loader::Want;
 use super::state::{Hit, Mark, State, file_size};
 use super::view::*;
@@ -265,6 +265,12 @@ pub fn gallery(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
         if !good && detect(file).is_some_and(has_picture) {
             s.wants.push(Want::Thumb(file.clone(), load_size(need)));
         }
+        // A sound without a cover shows its wave. Long or many sounds would keep the PC busy.
+        let sound = detect(file).is_some_and(|f| f.cat == Cat::Audio) && s.thumbs.get(file).is_some_and(|t| t.1.is_none());
+        let short = s.facts.get(file).is_some_and(|f| f.seconds > 0.0 && f.seconds < 1200.0);
+        if sound && short && s.files.len() <= 24 && !s.tapes.contains_key(file) {
+            s.wants.push(Want::Tape(file.clone()));
+        }
     }
     // Pictures out of sight only use memory.
     if s.thumbs.len() > visible.len() + 120 {
@@ -288,6 +294,22 @@ pub fn held_tile(c: &mut Canvas, s: &State) {
     } else {
         let icon = detect(file).map_or('\u{E8A5}', |f| category_icon(f.cat));
         c.icon(icon, r, 26.0, c.t.ink(DIM));
+    }
+}
+
+/// The loudness of a sound from its start to its end.
+fn sound_wave(c: &Canvas, wave: &[[f32; 2]], r: Rect, color: Color) {
+    let area = r.inset((r.w * 0.09).max(8.0), r.h * 0.24);
+    let count = (area.w / 5.0).floor().max(4.0) as usize;
+    let loud = |i: usize| {
+        let part = |i: usize| i * wave.len() / count;
+        wave[part(i)..part(i + 1).max(part(i) + 1).min(wave.len())].iter().fold(0.0f32, |a, b| a.max(b[0]))
+    };
+    let all: Vec<f32> = (0..count).map(loud).collect();
+    let most = all.iter().fold(0.05f32, |a, b| a.max(*b));
+    for (i, loud) in all.iter().enumerate() {
+        let h = (loud / most * area.h).max(3.0);
+        c.fill(rect(area.x + i as f32 * area.w / count as f32, area.y + (area.h - h) / 2.0, 3.0, h), 1.5, color.alpha(0.9));
     }
 }
 
@@ -331,8 +353,15 @@ fn tile(c: &mut Canvas, s: &State, hits: &mut Hits, i: usize, r: Rect) {
             let size = (r.h / 18.0).clamp(6.5, 12.0);
             c.paragraph(text, rect(r.x + 10.0, r.y + 30.0, r.w - 14.0, r.h - 34.0), size, c.t.ink(DIM));
         } else {
-            let icon = format.map_or('\u{E8A5}', |f| category_icon(f.cat));
-            c.icon(icon, r, (r.h * 0.26).clamp(22.0, 64.0), c.t.ink(FAINT));
+            let color = format.map_or(c.t.ink(FAINT), |f| c.t.status(super::art::category_color(f.cat)));
+            c.shade(r, radius, color.alpha(0.16), color.alpha(0.04));
+            match s.tapes.get(file).filter(|w| !w.is_empty()) {
+                Some(wave) => sound_wave(c, wave, r, color),
+                None => {
+                    let icon = format.map_or('\u{E8A5}', |f| category_icon(f.cat));
+                    c.icon(icon, r, (r.h * 0.26).clamp(22.0, 64.0), color.alpha(0.75));
+                }
+            }
         }
     }
     if i == s.selected {
@@ -377,7 +406,16 @@ fn tile(c: &mut Canvas, s: &State, hits: &mut Hits, i: usize, r: Rect) {
     c.text(&name, rect(r.x - 2.0, r.y + r.h + 3.0, r.w + 4.0, 18.0), Regular, 12.0, Center, ink);
     let mut about = file_size(s.sizes.get(i).copied().unwrap_or(0));
     if s.compress() && s.made.get(i).is_some_and(Option::is_some) {
-        about += &format!(" to {}", file_size(s.new_sizes[i]));
+        let (old, new) = (s.sizes.get(i).copied().unwrap_or(0), s.new_sizes[i]);
+        about += &format!(" to {}", file_size(new));
+        if old > new {
+            // The bar is the old file, and its bright part is the new one.
+            let bar = rect(r.x + 8.0, r.y + r.h - 12.0, r.w - 44.0, 5.0);
+            c.fill(rect(bar.x - 2.0, bar.y - 2.0, bar.w + 4.0, bar.h + 4.0), 4.5, BLACK.alpha(0.55));
+            c.fill(bar, 2.5, WHITE.alpha(0.28));
+            let part = c.ease((file, "new size"), new as f32 / old as f32);
+            c.fill(rect(bar.x, bar.y, (bar.w * part).max(5.0), bar.h), 2.5, c.t.accent.alpha(1.0));
+        }
     } else if s.marks.get(i) == Some(&Mark::Kept) {
         about += ", already small";
     } else if let Some(f) = facts {

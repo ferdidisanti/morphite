@@ -1,7 +1,7 @@
 //! The options of Merge in the details panel, and the text fields for a name and for a part of a file.
 
 use super::gfx::{Align::*, Canvas, Font::*, Rect, rect};
-use super::panel;
+use super::{art, panel};
 use super::state::{Group, Hit, Knob, State};
 use super::view::*;
 use crate::engine::media;
@@ -124,7 +124,7 @@ pub fn inside(s: &State, group: Group, list: &[Row]) -> String {
         }
     }
     if group == Group::File && s.settings.on(Flag::Strip) {
-        words.push("metadata removed".into());
+        words.push("hidden info removed".into());
     }
     words.join(", ")
 }
@@ -251,38 +251,6 @@ fn papers(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect, num: Num) {
     let line = rect(r.x + EDGE, r.y + r.h - MEASURES + 5.0, r.w - 2.0 * EDGE, 20.0);
     c.text(&format!("{:.0} x {:.0} mm", a / 72.0 * 25.4, b / 72.0 * 25.4), line, Medium, 11.5, Left, c.t.ink(TEXT));
     c.text(&format!("{} x {} in", inch(a), inch(b)), line, Regular, 11.0, Right, c.t.ink(DIM + 0.1));
-}
-
-/// Cards next to each other, each with an outline of its page. Returns the height.
-fn cards(c: &mut Canvas, hits: &mut Hits, x: f32, y: f32, w: f32, num: Num, now: i32, choices: &[&str]) -> f32 {
-    const HIGH: f32 = 74.0;
-    let wide = (w - 8.0 * (choices.len() - 1) as f32) / choices.len() as f32;
-    let radius = small_radius(c);
-    for (i, name) in choices.iter().enumerate() {
-        let r = rect(x + i as f32 * (wide + 8.0), y, wide, HIGH);
-        let on = now == i as i32;
-        let hover = hits.add(r, Hit::Set(num, i as i32));
-        c.fill(r, radius, if on { c.t.accent.alpha(0.16) } else { c.t.ink(if hover { 0.09 } else { 0.05 }) });
-        c.stroke(r, radius, if on { c.t.accent } else { c.t.ink(0.1) });
-        let ink = c.t.ink(if on || hover { TEXT } else { DIM });
-        let (mx, my) = (r.x + wide / 2.0, r.y + 27.0);
-        let page = |c: &Canvas, x: f32, y: f32, w: f32, h: f32| {
-            let r = rect(x - w / 2.0, y - h / 2.0, w, h);
-            c.stroke(r, 2.5, ink);
-            c.lines(&[(r.x + 5.0, r.y + h - 5.0), (r.x + w - 5.0, r.y + h - 5.0)], 1.0, ink);
-        };
-        match i {
-            1 => page(c, mx, my, 22.0, 30.0),
-            2 => page(c, mx, my, 30.0, 22.0),
-            // Each page keeps its own way, so both are here.
-            _ => {
-                page(c, mx - 13.0, my, 18.0, 25.0);
-                page(c, mx + 12.0, my + 3.5, 25.0, 18.0);
-            }
-        }
-        c.text(name, rect(r.x, r.y + HIGH - 25.0, wide, 20.0), Regular, 12.0, Center, ink);
-    }
-    HIGH
 }
 
 /// The places of the page numbers, in the order of `Num::MergeNumbers`.
@@ -422,6 +390,21 @@ pub fn swatches(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, w: f
     high
 }
 
+/// How many stops of a slider are words, such as "Largest". They are buttons.
+pub const WORDS: usize = 3;
+
+/// The sign next to a switch.
+pub fn sign(flag: Flag) -> char {
+    match flag {
+        Flag::MergeChapters | Flag::SoundChapters => '\u{E8FD}',
+        Flag::MergeLevel => '\u{E995}',
+        Flag::MergeMute => glyph::MUTE,
+        Flag::MergeTrim => '\u{E8C6}',
+        Flag::Strip => '\u{E72E}',
+        _ => glyph::CHECK,
+    }
+}
+
 /// The value of a slider in words.
 pub fn shown(num: Num, value: i32) -> String {
     if num == Num::MergeFade && value == 0 { "Off".into() } else { num.range().show(value) }
@@ -431,17 +414,17 @@ pub fn shown(num: Num, value: i32) -> String {
 pub fn row(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, mut y: f32, w: f32, row: Row) -> f32 {
     let label = |c: &mut Canvas, text: &str, y: f32| c.text(text, rect(x, y, w, 22.0), Regular, 12.5, Left, c.t.ink(DIM + 0.15));
     match row {
-        Row::Pick(name, num, names) => {
+        Row::Pick(name, num, names) | Row::Cards(name, num, names) => {
             label(c, name, y);
             let now = s.settings.num(num);
-            let items: Vec<_> = names.iter().enumerate().map(|(i, t)| (*t, now == i as i32, Hit::Set(num, i as i32))).collect();
-            y += 25.0 + choices(c, hits, x, y + 25.0, w, &items) + 12.0;
+            let items: Vec<_> = names.iter().enumerate().map(|(i, t)| (i, *t, now == i as i32, Hit::Set(num, i as i32))).collect();
+            y += 26.0 + art::cards(c, hits, x, y + 26.0, w, num, &items) + 13.0;
         }
         Row::Paper(name, num) => {
             label(c, name, y);
             let now = s.settings.num(num);
-            let item = |v: i32| (paper_name(v), now == v, Hit::Set(num, v));
-            y += 25.0 + choices(c, hits, x, y + 25.0, w, &[item(0), item(1), ("Paper", now > 1, Hit::Set(num, now.max(2)))]);
+            let item = |v: i32| (v as usize, paper_name(v), now == v, Hit::Set(num, v));
+            y += 26.0 + art::cards(c, hits, x, y + 26.0, w, num, &[item(0), item(1), (2, "Paper", now > 1, Hit::Set(num, now.max(2)))]);
             if now > 1 {
                 let r = rect(x, y + 8.0, w, stage(w));
                 papers(c, s, hits, r, num);
@@ -454,37 +437,38 @@ pub fn row(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, mut y: f32, w: f3
             y += 27.0;
             y += swatches(c, s, hits, x, y, w, colors, s.settings.paint(paint), |color| Hit::Paint(paint, color), Hit::PickPaint(paint)) + 12.0;
         }
-        Row::Cards(name, num, names) => {
-            label(c, name, y);
-            y += 26.0 + cards(c, hits, x, y + 26.0, w, num, s.settings.num(num), names) + 12.0;
-        }
         Row::Slide(name, num) => {
-            label(c, name, y);
             let range = num.range();
             let value = s.settings.num(num);
-            let text = shown(num, value);
-            panel::number(c, hits, s, x + w, y - 1.0, &text, Knob::Num(num), false);
             let part = (value - range.min) as f32 / (range.max - range.min) as f32;
             let steps = if range.step > 1 { range.steps() } else { 0 };
-            panel::slider(c, hits, s, rect(x + 8.0, y + 32.0, w - 16.0, 4.0), &[part], steps, Knob::Num(num));
-            y += 58.0;
+            y += art::named(c, s, hits, x, y, w, name, &shown(num, value), part, steps, art::DRAWN, Knob::Num(num));
         }
         Row::Stops(name, num, stops) => {
             label(c, name, y);
             let value = s.settings.num(num);
-            let at = stops.iter().position(|o| o.0 == value).unwrap_or(0);
+            let now = stops.iter().find(|o| o.0 == value).unwrap_or(&stops[0]);
             // The words get the value that they lead to.
-            let more = match s.merged_frame() {
-                Some(((w, h), _)) if num == Num::MergeFrame => format!(", {w} x {h}"),
+            let (words, fixed) = stops.split_at(WORDS);
+            let lead = s.merged_frame();
+            let more = match lead {
+                Some(((w, h), _)) if num == Num::MergeFrame => format!("{w} x {h}"),
                 // MPEG-2 has no lower rates.
-                Some((_, fps)) if num == Num::MergeFps && fps < 23.0 && s.target.is_some_and(|t| t.id == "mpg") => ", 30 in MPG".into(),
-                Some((_, fps)) if stops[at].2 == 0 => format!(", {}", (fps * 100.0).round() / 100.0),
-                _ => String::new(),
+                Some((_, fps)) if fps < 23.0 && s.target.is_some_and(|t| t.id == "mpg") => "30 per second in MPG".into(),
+                Some((_, fps)) => format!("{} per second", (fps * 100.0).round() / 100.0),
+                _ => now.1.into(),
             };
-            c.text(&format!("{}{more}", stops[at].1), rect(x + 80.0, y, w - 80.0, 22.0), Regular, 12.5, Right, c.t.ink(TEXT));
-            let last = stops.len() - 1;
-            panel::slider(c, hits, s, rect(x + 8.0, y + 32.0, w - 16.0, 4.0), &[at as f32 / last as f32], last as i32, Knob::Num(num));
-            y += 64.0;
+            c.text(&more, rect(x + 80.0, y, w - 80.0, 22.0), Regular, 12.5, Right, c.t.ink(TEXT));
+            let items: Vec<_> = words.iter().map(|o| (o.1, o.0 == value, Hit::Set(num, o.0))).collect();
+            y += 26.0 + choices(c, hits, x, y + 26.0, w, &items) + 7.0;
+            // Without a fixed value, the drawing shows the one that comes out.
+            let own = lead.map_or(0.0, |((w, h), fps)| if num == Num::MergeFrame { w.min(h) as f64 } else { fps });
+            let near = |i: &usize| (fixed[*i].2 as f64 - own).abs();
+            let at = fixed.iter().position(|o| o.0 == value).or((0..fixed.len()).min_by(|a, b| near(a).total_cmp(&near(b)))).unwrap_or(0);
+            let last = fixed.len() - 1;
+            let knob = Knob::Num(num);
+            art::drawn(c, hits, s, rect(x, y, w, art::DRAWN), art::look_of(s, knob), at as f32 / last as f32, last as i32, knob);
+            y += art::DRAWN + 14.0;
         }
         Row::Shape(name, num) => {
             label(c, name, y);
@@ -500,16 +484,12 @@ pub fn row(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, mut y: f32, w: f3
                 c.text("1", rect(x, y, w, 22.0), Regular, 12.5, Right, c.t.ink(DIM));
                 return y + 34.0;
             }
-            panel::number(c, hits, s, x + w, y - 1.0, &now.to_string(), Knob::Num(num), false);
-            let last = stops.len() - 1;
-            let part = stops.iter().position(|n| *n == now).unwrap_or(last) as f32 / last as f32;
-            panel::slider(c, hits, s, rect(x + 8.0, y + 32.0, w - 16.0, 4.0), &[part], last as i32, Knob::Num(num));
-            y += 64.0;
+            let names: Vec<String> = stops.iter().map(|n| n.to_string()).collect();
+            let items: Vec<_> = stops.iter().zip(&names).map(|(n, name)| (*n, name.as_str(), *n == now, Hit::Set(num, *n as i32))).collect();
+            y += 26.0 + art::cards(c, hits, x, y + 26.0, w, num, &items) + 13.0;
         }
         Row::Switch(name, flag) => {
-            c.text(name, rect(x, y, w - 44.0, 26.0), Regular, 12.5, Left, c.t.ink(DIM + 0.15));
-            toggle(c, hits, x + w, y + 3.0, s.settings.on(flag), Hit::Toggle(flag));
-            y += 32.0;
+            y += art::switch(c, hits, x, y, w, sign(flag), name, "", s.settings.on(flag), Hit::Toggle(flag)) + 8.0;
         }
     }
     y

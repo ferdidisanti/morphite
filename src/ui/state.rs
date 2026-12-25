@@ -71,6 +71,11 @@ pub enum Hit {
     Start,
     Stop,
     Reveal,
+    /// The start screens: the new format, and the size in KB that files must stay under (0 for a quality).
+    Format(&'static str),
+    Wish(u32),
+    /// Chooses files of one kind for Merge, then opens their editor.
+    Editor(Kind),
     Tab(usize),
     Row(usize),
     Star(usize),
@@ -201,8 +206,10 @@ pub enum Knob {
     Paper,
     /// A type of transition. The mouse drags it to the timeline.
     Join(usize),
-    /// The picture of an effect.
+    /// The picture of an effect, the curve of the tones, and the place of a clip in the frame.
     Pad,
+    Tones,
+    Spot,
     /// The timeline of a video, and how much of the video it shows.
     Track,
     TrackZoom,
@@ -551,6 +558,10 @@ pub struct State {
     pub notes: Vec<String>,
     /// Where the two select boxes are, so that menus open next to them.
     pub anchors: (Rect, Rect),
+    /// The size in KB that the user chose before the files came, or 0.
+    pub wish: u32,
+    /// The editor that opens when the user has chosen its files.
+    pub edit_next: Option<Kind>,
     pub caret: bool,
     /// The mouse rests on a button, so its name appears.
     pub tip: bool,
@@ -867,6 +878,8 @@ impl State {
             failures: vec![],
             notes: vec![],
             anchors: Default::default(),
+            wish: 0,
+            edit_next: None,
             caret: true,
             tip: false,
             see_through: false,
@@ -964,16 +977,16 @@ impl State {
         let (level, _) = self.verdict()?;
         let o = self.active_options();
         Some(match level {
-            Quality::Lossless => ("Lossless (100)".into(), true),
+            Quality::Lossless => ("Every pixel stays".into(), true),
             Quality::Copied => ("Copied, no loss".into(), true),
             Quality::Layout => ("Rebuilt".into(), false),
             Quality::Lossy if o.goal > 0 || o.limit > 0 => match self.reached_now() {
-                Some(r) => (format!("Lossy ({r})"), false),
-                None => ("Lossy".into(), false),
+                Some(r) => (r, false),
+                None => ("Fits the size".into(), false),
             },
-            Quality::Lossy if o.quality > 0 => (format!("Lossy ({})", o.quality), false),
-            Quality::Lossy if self.to().is_some_and(|t| t.id == "jpg") && o.goal == 0 && o.limit == 0 => ("Lossy (100)".into(), false),
-            Quality::Lossy => ("Lossy".into(), false),
+            Quality::Lossy if o.quality > 0 => (o.quality.to_string(), false),
+            Quality::Lossy if self.to().is_some_and(|t| t.id == "jpg") && o.goal == 0 && o.limit == 0 => ("100, nearly the same".into(), false),
+            Quality::Lossy => ("Close to the original".into(), false),
         })
     }
 
@@ -1454,7 +1467,7 @@ impl State {
         self.ears.retain(|p, _| self.files.contains(p));
         self.files_scroll = 0.0;
         self.options.range = None;
-        self.options.goal = 0;
+        self.options.goal = if self.compress() { self.wish } else { 0 };
         self.select(0);
         self.last = None;
         self.results.clear();
@@ -1716,8 +1729,8 @@ impl State {
     pub fn num_stops(&self, num: Num) -> Option<Vec<i32>> {
         Some(match num {
             Num::MergeSheet => self.sheet_stops().into_iter().map(|n| n as i32).collect(),
-            Num::MergeFrame => media::FRAMES.iter().map(|f| f.0).collect(),
-            Num::MergeFps => media::RATES.iter().map(|r| r.0).collect(),
+            Num::MergeFrame => media::FRAMES.iter().skip(super::merge::WORDS).map(|f| f.0).collect(),
+            Num::MergeFps => media::RATES.iter().skip(super::merge::WORDS).map(|r| r.0).collect(),
             _ => return None,
         })
     }
@@ -1857,7 +1870,7 @@ impl State {
             let lossless = o.goal == 0 && (full || crate::engine::lossless_method(&self.settings, to));
             level = if lossless { Quality::Lossless } else { Quality::Lossy };
             if lossless {
-                parts.push(if to.id == "webp" { "Lossless WebP" } else { "Optimize" }.into());
+                parts.push("Same pixels".into());
             }
         }
         match &self.how {
@@ -1982,7 +1995,7 @@ impl State {
                 &[],
             ),
             1 => (
-                &[Flag::Borders, Flag::BlurMenus],
+                &[Flag::Borders, Flag::BlurMenus, Flag::Motion],
                 &[
                     Num::PanelOpacity,
                     Num::Radius,
@@ -2093,9 +2106,13 @@ impl State {
         if q.is_empty() {
             return self.rows_of(menu, menu.tab);
         }
-        let mut found: Vec<Fmt> = FORMATS
-            .iter()
-            .filter(|f| self.allowed(menu.kind, f))
+        // One or two letters are the start of a name. In the longer texts they would find nearly everything.
+        let starts = |f: &Fmt| f.name.to_lowercase().starts_with(&q) || f.exts.iter().any(|e| e.starts_with(&q));
+        let allowed = || FORMATS.iter().filter(|f| self.allowed(menu.kind, f));
+        if q.chars().count() < 3 && allowed().any(|f| starts(&f)) {
+            return allowed().filter(starts).collect();
+        }
+        let mut found: Vec<Fmt> = allowed()
             .filter(|f| {
                 f.name.to_lowercase().contains(&q)
                     || f.desc.to_lowercase().contains(&q)
@@ -2288,13 +2305,13 @@ impl Method {
     }
 }
 
-const SAME: &str = "Lossless, every pixel stays";
-const USES_QUALITY: &str = "Lossy, follows the quality";
+const SAME: &str = "Every pixel stays, and it saves less";
+const USES_QUALITY: &str = "Follows the quality";
 
 pub const METHODS: [Method; 4] = [
-    Method { name: "JPG", num: Num::JpgMethod, choices: &["Re-encode", "Optimize"], notes: &[USES_QUALITY, SAME] },
-    Method { name: "PNG", num: Num::PngMethod, choices: &["Fewer colors", "Optimize"], notes: &[USES_QUALITY, SAME] },
-    Method { name: "WebP", num: Num::WebpMethod, choices: &["Lossy", "Lossless"], notes: &[USES_QUALITY, SAME] },
+    Method { name: "JPG", num: Num::JpgMethod, choices: &["Smaller file", "Same pixels"], notes: &[USES_QUALITY, SAME] },
+    Method { name: "PNG", num: Num::PngMethod, choices: &["Fewer colors", "Same pixels"], notes: &[USES_QUALITY, SAME] },
+    Method { name: "WebP", num: Num::WebpMethod, choices: &["Smaller file", "Same pixels"], notes: &[USES_QUALITY, SAME] },
     Method {
         name: "Video",
         num: Num::VideoCodec,

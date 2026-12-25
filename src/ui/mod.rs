@@ -1,9 +1,11 @@
 //! The window: messages, mouse, keyboard and dialogs. Nothing runs while the app is idle.
 
+mod art;
 mod compare;
 mod editor;
 mod film;
 mod gallery;
+mod home;
 mod gfx;
 mod loader;
 mod merge;
@@ -62,6 +64,8 @@ const CARET_TIMER: usize = 1;
 const GUESS_TIMER: usize = 2;
 /// Shows the name of a button after the mouse rests on it.
 const TIP_TIMER: usize = 3;
+/// Draws the next picture of something that moves.
+const MOTION_TIMER: usize = 4;
 /// Sent by the worker thread. `lparam` owns a boxed `Event`.
 const WM_FILE_DONE: u32 = WM_APP + 1;
 /// Sent by the worker thread. `wparam` is the progress in 1/1000.
@@ -274,10 +278,12 @@ pub fn run(mode: Mode) -> Result<()> {
         if let Some(setup) = &state.setup {
             size = (view::SETUP_WIDTH, view::setup_height(setup));
         }
+        let mut gfx = Gfx::new()?;
+        gfx.motion.get_mut().off = !gfx::movement_on();
         let mut ui = Ui {
             main,
             popup,
-            gfx: Gfx::new()?,
+            gfx,
             state,
             areas: Default::default(),
             hover: Default::default(),
@@ -434,6 +440,7 @@ impl Ui {
         let theme = self.theme();
         let set = &self.state.settings;
         ZOOM.store(set.num(Num::Zoom) as u32, Ordering::Relaxed);
+        self.gfx.motion.get_mut().off = !(set.on(Flag::Motion) && gfx::movement_on());
         self.gfx.set_look(Look {
             family: set.font.clone(),
             size: set.part(Num::TextSize),
@@ -498,7 +505,10 @@ impl Ui {
         let mut hits = view::Hits::new(self.hover[0]);
         let maximized = unsafe { IsZoomed(self.main).as_bool() };
         let state = &mut self.state;
-        let _ = self.gfx.paint(self.main, scale(self.main), theme, |c| {
+        let moves = self.gfx.paint(self.main, scale(self.main), theme, |c| {
+            // Another tool brings its color in smoothly.
+            let to = c.t.accent;
+            c.t.accent = Color(c.ease("red", to.0), c.ease("green", to.1), c.ease("blue", to.2), 1.0);
             if state.setup.is_some() {
                 view::setup_window(c, state, &mut hits)
             } else {
@@ -506,6 +516,7 @@ impl Ui {
             }
         });
         self.areas[0] = hits.areas;
+        self.move_on(moves);
         if self.state.setup.is_some() {
             return;
         }
@@ -1094,11 +1105,18 @@ impl Ui {
         self.select_file((self.state.selected as i32 + step).max(0) as usize);
     }
 
+    /// Asks for the next picture if something moves. Nothing runs while everything stands still.
+    fn move_on(&self, moves: bool) {
+        if moves {
+            unsafe { SetTimer(Some(self.main), MOTION_TIMER, 10, None) };
+        }
+    }
+
     fn paint_popup(&mut self) {
         let theme = self.theme();
         let mut hits = view::Hits::new(self.hover[1]);
         let state = &self.state;
-        let _ = self.gfx.paint(self.popup, scale(self.popup), theme, |c| match &state.menu {
+        let moves = self.gfx.paint(self.popup, scale(self.popup), theme, |c| match &state.menu {
             Some(m) if m.kind == MenuKind::Folder => view::folder_menu(c, state, m, &mut hits),
             Some(m) if m.kind == MenuKind::Track => editor::track_menu(c, state, m.selected, &mut hits),
             Some(m) if m.kind == MenuKind::Preset => presets::menu(c, state, m, &mut hits),
@@ -1107,6 +1125,7 @@ impl Ui {
             None => {}
         });
         self.areas[1] = hits.areas;
+        self.move_on(moves);
     }
 
     /// The mouse position of a message, in pixels at 100% zoom.
@@ -1369,6 +1388,10 @@ impl Ui {
         let dir = i.checked_sub(1).and_then(|i| self.state.settings.folders.get(i).cloned());
         *self.state.settings.dir_mut(self.state.tool) = dir;
         self.save_settings();
+        // The button starts again, because the files can go to the new folder too.
+        if self.state.last.is_some() {
+            self.options_changed();
+        }
     }
 
     fn hold(&mut self, hit: Hit, lparam: LPARAM) -> bool {
@@ -1720,7 +1743,7 @@ impl Ui {
             Knob::Dial(Dial::Loud) if s.dial(Dial::Loud) < -60.0 => "-\u{221E}".into(),
             Knob::Dial(Dial::Speed) => (s.dial(Dial::Speed) / 100.0).to_string(),
             Knob::Dial(d) => ((s.dial(d) * 10.0).round() / 10.0).to_string(),
-            Knob::Split | Knob::Pan | Knob::Ink | Knob::Pages | Knob::Options | Knob::Edge(_) | Knob::Paper | Knob::Join(_) | Knob::Pad | Knob::Track | Knob::TrackZoom => return,
+            Knob::Split | Knob::Pan | Knob::Ink | Knob::Pages | Knob::Options | Knob::Edge(_) | Knob::Paper | Knob::Join(_) | Knob::Pad | Knob::Tones | Knob::Spot | Knob::Track | Knob::TrackZoom => return,
         };
         s.edit = Some(Edit { knob, end, text, fresh: true });
         s.caret = true;
@@ -1814,7 +1837,7 @@ impl Ui {
             // 2 is twice the speed, and so is 200.
             Knob::Dial(Dial::Speed) if value <= 30.0 => s.set_dial(Dial::Speed, value as f32 * 100.0),
             Knob::Dial(d) => s.set_dial(d, value as f32),
-            Knob::Split | Knob::Pan | Knob::Ink | Knob::Pages | Knob::Options | Knob::Edge(_) | Knob::Name | Knob::Part | Knob::Preset(_) | Knob::Paper | Knob::Join(_) | Knob::Pad | Knob::Track | Knob::TrackZoom => {}
+            Knob::Split | Knob::Pan | Knob::Ink | Knob::Pages | Knob::Options | Knob::Edge(_) | Knob::Name | Knob::Part | Knob::Preset(_) | Knob::Paper | Knob::Join(_) | Knob::Pad | Knob::Tones | Knob::Spot | Knob::Track | Knob::TrackZoom => {}
         }
     }
 
@@ -1882,6 +1905,8 @@ impl Ui {
             Knob::Track => return s.drag_film(x, y),
             Knob::Join(_) => return s.drag_card(x, y),
             Knob::Pad => return s.drag_pad(r, x, y),
+            Knob::Tones => return s.drag_tones(r, y),
+            Knob::Spot => return s.drag_spot(r, x, y),
             Knob::Paper => return s.settings.set_num(Num::MergePaper, merge::paper_at(r, (x, y))),
             Knob::Pages => {
                 s.held = Some((knob, 0.0));
@@ -1905,6 +1930,8 @@ impl Ui {
         }
         // The area is 8 wider than the track on both sides.
         let part = ((x - r.x - 8.0) / (r.w - 16.0)).clamp(0.0, 1.0);
+        // The end of a sound fades from the right side.
+        let part = if knob == Knob::Dial(Dial::Fall) { 1.0 - part } else { part };
         s.held = Some((knob, part));
         let (first, last) = s.range_ends();
         let pages = s.in_pages();
@@ -1945,7 +1972,7 @@ impl Ui {
             Knob::Zoom => s.zoom_look(MAX_LENS.powf(part), None),
             Knob::Dial(d) => s.slide_dial(d, part),
             Knob::TrackZoom => s.show_film(part),
-            Knob::Split | Knob::Pan | Knob::Ink | Knob::Pages | Knob::Options | Knob::Edge(_) | Knob::Name | Knob::Part | Knob::Preset(_) | Knob::Paper | Knob::Join(_) | Knob::Pad | Knob::Track => {}
+            Knob::Split | Knob::Pan | Knob::Ink | Knob::Pages | Knob::Options | Knob::Edge(_) | Knob::Name | Knob::Part | Knob::Preset(_) | Knob::Paper | Knob::Join(_) | Knob::Pad | Knob::Tones | Knob::Spot | Knob::Track => {}
         }
     }
 
@@ -1979,7 +2006,7 @@ impl Ui {
             Knob::Pan if std::mem::take(&mut self.state.eye.taps) => self.state.choose_spot(self.pan.0),
             // A click next to the pages or the video goes back to the files.
             Knob::Pan if std::mem::take(&mut self.state.editor.blank) => self.show_large(false),
-            Knob::Dial(_) | Knob::Pad => self.state.end_dial(),
+            Knob::Dial(_) | Knob::Pad | Knob::Tones | Knob::Spot => self.state.end_dial(),
             Knob::Edge(_) | Knob::Pages | Knob::Options => self.save_settings(),
             Knob::Option(_) if self.state.options != self.old_options => self.options_changed(),
             _ => {}
@@ -2112,6 +2139,11 @@ impl Ui {
             Knob::Pad => {
                 if let Some((_, r)) = self.drag {
                     self.state.press_pad(r, x, y);
+                }
+            }
+            Knob::Tones => {
+                if let Some((_, r)) = self.drag {
+                    self.state.press_tones(r, x);
                 }
             }
             _ => {}
@@ -2291,6 +2323,23 @@ impl Ui {
             }
             Hit::Start => self.start(),
             Hit::Stop => self.stop(),
+            Hit::Format(id) => {
+                let format = crate::formats::by_name(id);
+                match format.filter(|f| self.state.target != Some(*f)) {
+                    Some(format) => self.set_target(format),
+                    None => self.state.target = None,
+                }
+            }
+            Hit::Editor(kind) if self.state.running.is_none() => {
+                self.state.edit_next = Some(kind);
+                return Some(Later::PickFiles(None));
+            }
+            Hit::Editor(_) => {}
+            Hit::Wish(goal) => {
+                self.state.wish = goal;
+                self.state.settings.set_num(Num::CompressBy, (goal > 0) as i32);
+                self.save_settings();
+            }
             Hit::Reveal => return self.state.results.last().cloned().map(Later::Reveal),
             Hit::Tab(i) => self.state.edit_menu(|m| {
                 m.tab = i;
@@ -3035,11 +3084,12 @@ fn finish(hwnd: HWND, later: Option<Option<Later>>) {
                 None => {
                     let tool = with(|ui| ui.state.tool).unwrap_or(Tool::Convert);
                     let kind = with(|ui| ui.state.kind_wanted()).flatten();
+                    let edit = with(|ui| ui.state.edit_next).flatten();
                     let e = engine::engines();
                     let shown = FORMATS.iter().filter(|f| match tool {
                         Tool::Convert => true,
                         Tool::Compress => can_shrink(f, &e),
-                        Tool::Merge => engine::merge::kind(f, &e).is_some(),
+                        Tool::Merge => engine::merge::kind(f, &e).is_some_and(|k| edit.is_none_or(|x| x == k)),
                         Tool::Compare => compare::pair(f).is_some_and(|p| kind.is_none_or(|k| k == p)),
                     });
                     ("All formats", shown.flat_map(|f| f.exts).copied().collect())
@@ -3047,9 +3097,14 @@ fn finish(hwnd: HWND, later: Option<Option<Later>>) {
             };
             let most = with(|ui| ui.state.most_files()).unwrap_or(usize::MAX);
             if let Ok(files) = pick(hwnd, Some(pattern), most) {
-                with(|ui| ui.set_files(files));
+                with(|ui| {
+                    ui.set_files(files);
+                    if ui.state.edit_next.is_some() && ui.state.merge_kind() == ui.state.edit_next {
+                        ui.show_large(true);
+                    }
+                });
             }
-            with(|ui| ui.state.side = None);
+            with(|ui| (ui.state.side, ui.state.edit_next) = (None, None));
         }
         Some(Later::PickFolder(tool)) => {
             if let Ok(folders) = pick(hwnd, None, usize::MAX) {
@@ -3388,6 +3443,7 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
             WM_SETTINGCHANGE | WM_THEMECHANGED => {
                 with(|ui| {
                     ui.state.see_through = gfx::transparency_on();
+                    ui.gfx.motion.get_mut().off = !(ui.state.settings.on(Flag::Motion) && gfx::movement_on());
                     ui.apply();
                 });
             }
@@ -3621,6 +3677,11 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                         let _ = KillTimer(Some(hwnd), CARET_TIMER);
                     }
                 });
+                return LRESULT(0);
+            }
+            WM_TIMER if wparam.0 == MOTION_TIMER => {
+                let _ = KillTimer(Some(hwnd), MOTION_TIMER);
+                with(|ui| ui.redraw());
                 return LRESULT(0);
             }
             WM_TIMER if wparam.0 == TIP_TIMER => {

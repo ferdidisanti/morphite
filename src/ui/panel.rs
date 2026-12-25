@@ -1,12 +1,13 @@
 //! The details panel on the right: preview, options, expected result and file details. Also the large preview.
 
+use super::art;
 use super::editor::{self, Do};
 use super::gfx::{Align::*, Canvas, Color, Font::*, Rect, rect};
 use super::gallery::has_picture;
 use super::presets;
 use super::compare;
 use super::loader::{FULL, LARGE, LEAF, Want};
-use super::state::{Expected, Full, Group, Hit, Knob, Loaded, Mark, PAGE_GAP, Scroll, State, detent, file_size};
+use super::state::{Expected, less, Full, Group, Hit, Knob, Loaded, Mark, PAGE_GAP, Scroll, State, detent, file_size};
 use super::view::*;
 use crate::engine::merge::Kind;
 use crate::engine::options::{Axis, Control, place_of};
@@ -542,7 +543,7 @@ pub fn details_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect, 
     if c.t.borders {
         c.fill(rect(all.x, all.y, 1.0, all.h), 0.0, c.t.ink(0.11));
     }
-    c.text("Details", rect(all.x + 16.0, 8.0, 90.0, 28.0), Medium, 14.0, Left, c.t.ink(TEXT));
+    c.text(if s.compare() { "Details" } else { "Options" }, rect(all.x + 16.0, 8.0, 90.0, 28.0), Medium, 14.0, Left, c.t.ink(TEXT));
     let mut area = rect(all.x, TITLE_HEIGHT, all.w, (all.h - TITLE_HEIGHT - covered).max(1.0));
     if presets::has_footer(s) {
         // It keeps its place below everything that scrolls, away from the options.
@@ -651,25 +652,27 @@ pub fn details_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect, 
     if !methods.is_empty() && head(c, s, hits, x, &mut y, w, Group::Method, "Method", &names.join(", ")) {
         for m in &methods {
             let Some(now) = m.picks.iter().find(|p| p.on) else { continue };
-            let from = c.measure(m.name, Regular, 12.5) + 10.0;
             c.text(m.name, rect(x, y, w, 22.0), Regular, 12.5, Left, c.t.ink(DIM + 0.15));
+            let color = if now.lossless { c.t.status(GREEN) } else { c.t.ink(FAINT + 0.08) };
             if m.picks.len() == 1 {
                 // Nothing to choose.
-                c.text(now.name, rect(x + from, y, w - from, 22.0), Regular, 12.5, Right, c.t.ink(TEXT));
-                y += 20.0;
-            }
-            let color = if now.lossless { c.t.status(GREEN) } else { c.t.ink(FAINT + 0.06) };
-            if m.picks.len() == 1 {
-                c.text(&now.note, rect(x, y, w, 20.0), Regular, 12.0, Left, color);
-                y += 32.0;
+                c.text(now.name, rect(x + 60.0, y, w - 60.0, 22.0), Regular, 12.5, Right, c.t.ink(TEXT));
+                c.text(&now.note, rect(x, y + 20.0, w, 20.0), Regular, 12.0, Left, color);
+                y += 52.0;
                 continue;
             }
-            // Without room for all of it, the first part says enough.
-            let short = now.note.strip_suffix(" (Recommended)").filter(|_| c.measure(&now.note, Regular, 12.0) > w - from);
-            c.text(short.unwrap_or(&now.note), rect(x + from, y, w - from, 22.0), Regular, 12.0, Right, color);
-            let items: Vec<_> = m.picks.iter().map(|p| (p.name, p.on, p.hit)).collect();
+            let num = if let Hit::Set(num, _) = now.hit { num } else { Num::VideoCodec };
+            let kind = |i: usize, name: &str| match name {
+                _ if num != Num::VideoCodec => i,
+                "H.264" => 0,
+                "AV1" => 2,
+                _ => 1,
+            };
+            let items: Vec<_> = m.picks.iter().enumerate().map(|(i, p)| (kind(i, p.name), p.name, p.on, p.hit)).collect();
             y += 26.0;
-            y += choices(c, hits, x, y, w, &items) + 14.0;
+            y += art::cards(c, hits, x, y, w, num, &items) + 5.0;
+            c.text(&now.note, rect(x, y, w, 20.0), Regular, 12.0, Left, color);
+            y += 32.0;
         }
     }
 
@@ -712,7 +715,7 @@ pub fn details_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect, 
     }
 
     let meta = facts.as_ref().and_then(|f| f.meta.clone());
-    if !s.merge() && file.is_some() && head(c, s, hits, x, &mut y, w, Group::File, "Metadata", &metadata_note(s, meta.as_ref())) {
+    if !s.merge() && file.is_some() && head(c, s, hits, x, &mut y, w, Group::File, "Hidden info", &metadata_note(s, meta.as_ref())) {
         y = metadata(c, s, hits, x, y, w, meta.as_ref());
     }
 
@@ -737,7 +740,7 @@ pub fn details_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect, 
         divider(c, y);
     }
     let result = s.show_result;
-    let selected = if s.merge() { "Selected file" } else { "Details" };
+    let selected = if s.merge() { "Selected file" } else { "Original" };
     choices(c, hits, x, y + 12.0, w, &[(selected, !result, Hit::ShowResult(false)), ("Result", result, Hit::ShowResult(true))]);
     y += 54.0;
     let facts = facts.unwrap_or_default();
@@ -776,30 +779,35 @@ pub fn head(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: &mut f32, w: 
     open
 }
 
-/// The switch that removes the metadata, and the metadata of the selected file.
+/// The switch that removes the metadata, and the metadata of the selected file. What goes away is crossed out.
 pub fn metadata(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, mut y: f32, w: f32, meta: Option<&Vec<String>>) -> f32 {
     let strip = s.settings.on(Flag::Strip);
-    c.text("Remove metadata", rect(x, y, w - 44.0, 26.0), Regular, 12.5, Left, c.t.ink(DIM + 0.15));
-    toggle(c, hits, x + w, y + 3.0, strip, Hit::Toggle(Flag::Strip));
-    y += 32.0;
+    y += art::switch(c, hits, x, y, w, super::merge::sign(Flag::Strip), "Remove hidden info", "Place, camera, author and tags", strip, Hit::Toggle(Flag::Strip)) + 10.0;
+    let gone = c.ease_on("gone", strip);
+    let mut at = x;
     for line in meta.into_iter().flatten() {
-        let icon = if strip { glyph::REMOVE } else { glyph::INFO };
-        c.icon(icon, rect(x, y, 14.0, 20.0), 9.5, c.t.ink(FAINT));
-        let color = if strip { c.t.ink(FAINT) } else { c.t.ink(DIM + 0.1) };
-        c.text(line, rect(x + 20.0, y, w - 20.0, 20.0), Regular, 12.0, Left, color);
-        y += 20.0;
+        let wide = (c.measure(line, Regular, 11.5) + 20.0).min(w);
+        if at > x && at + wide > x + w {
+            (at, y) = (x, y + 30.0);
+        }
+        let r = rect(at, y, wide, 24.0);
+        c.fill(r, 12.0, c.t.ink(0.09 - 0.05 * gone));
+        c.text(line, r.inset(10.0, 0.0), Regular, 11.5, Left, c.t.ink(TEXT - 0.55 * gone));
+        c.fill(rect(r.x + 9.0, r.y + 12.0, (r.w - 18.0) * gone, 1.2), 0.0, c.t.status(WARM).alpha(0.9 * gone));
+        at += wide + 6.0;
     }
-    if meta.is_some_and(Vec::is_empty) {
-        c.text("None found in this file", rect(x, y - 4.0, w, 18.0), Regular, 12.0, Left, c.t.ink(FAINT));
-        y += 18.0;
+    match meta {
+        Some(list) if list.is_empty() => c.text("This file has none", rect(x, y - 2.0, w, 20.0), Regular, 12.0, Left, c.t.ink(FAINT + 0.05)),
+        None => return y + 2.0,
+        _ => {}
     }
-    y + 8.0
+    y + 34.0
 }
 
 /// What happens to the metadata, in a few words.
 fn metadata_note(s: &State, meta: Option<&Vec<String>>) -> String {
     match meta.map_or(0, Vec::len) {
-        _ if s.settings.on(Flag::Strip) => "Metadata removed".into(),
+        _ if s.settings.on(Flag::Strip) => "Removed".into(),
         0 => String::new(),
         1 => "1 entry stays".into(),
         n => format!("{n} entries stay"),
@@ -914,7 +922,7 @@ fn result_rows(c: &mut Canvas, s: &State, x: f32, mut y: f32, w: f32, from: Fmt,
     }
     fact(c, x, w, &mut y, "Type", &to.kind(), ink, None);
     if let Some((text, kept)) = s.after_quality() {
-        fact(c, x, w, &mut y, "Quality", &text, c.t.status(if kept { GREEN } else { WARM }), None);
+        fact(c, x, w, &mut y, "Quality", &text, if kept { c.t.status(GREEN) } else { ink }, None);
     }
     let before = s.sizes.get(s.selected).copied().unwrap_or(0);
     let made = s.made.get(s.selected).cloned().flatten();
@@ -924,24 +932,21 @@ fn result_rows(c: &mut Canvas, s: &State, x: f32, mut y: f32, w: f32, from: Fmt,
         (_, _, Some((path, bytes)), Expected::About(_)) if s.files.get(s.selected) == Some(path) => Some(*bytes),
         _ => None,
     };
-    match after {
-        Some(bytes) => {
-            let text = file_size(bytes);
-            let extra = if mark == Some(Mark::Kept) {
-                Some(("(already small)".to_string(), c.t.ink(FAINT + 0.06)))
-            } else {
-                change(c, before as f64, bytes as f64, true)
-            };
-            fact(c, x, w, &mut y, "Size", &text, ink, extra);
-        }
-        None => {
-            let text = match s.expected {
-                Expected::Working => "Calculating...",
-                _ if s.compress() => "After compressing",
-                _ => "After converting",
-            };
-            fact(c, x, w, &mut y, "Size", text, c.t.ink(FAINT), None);
-        }
+    let waits = after.is_none() && s.expected != Expected::Working;
+    if waits {
+        fact(c, x, w, &mut y, "Size", if s.compress() { "After compressing" } else { "After converting" }, c.t.ink(FAINT), None);
+    } else {
+        y += 4.0;
+        y += art::sizes(c, x, y, w, before, after);
+        let (text, tint) = match after {
+            Some(_) if mark == Some(Mark::Kept) => ("Already small".to_string(), c.t.ink(FAINT + 0.06)),
+            Some(bytes) if bytes < before => (format!("{} smaller", less(before, bytes)), c.t.status(GREEN)),
+            Some(bytes) if bytes > before => (format!("{} larger", file_size(bytes - before)), c.t.ink(DIM)),
+            Some(_) => ("The same size".into(), c.t.ink(DIM)),
+            None => ("Calculating...".into(), c.t.ink(FAINT)),
+        };
+        c.text(&text, rect(x, y - 4.0, w, 20.0), Medium, 12.0, Right, tint);
+        y += 24.0;
     }
     let rows: Vec<(&str, String)> = match s.made_facts() {
         Some(m) => m.rows.iter().map(|(l, v)| (*l, v.clone())).collect(),
@@ -1037,7 +1042,6 @@ fn off_slider(c: &mut Canvas, hits: &mut Hits, control: Control, x: f32, y: f32,
 /// Draws one option. Returns the used height.
 fn option(c: &mut Canvas, s: &State, hits: &mut Hits, control: Control, x: f32, y: f32, w: f32) -> f32 {
     let o = &s.options;
-    let track = rect(x + 8.0, y + 38.0, w - 16.0, 4.0);
     let knob = Knob::Option(control);
     let label = |c: &mut Canvas, text: &str| c.text(text, rect(x, y + 1.0, w, 24.0), Regular, 12.5, Left, c.t.ink(DIM + 0.15));
     // The size limits the width or the height. The two words work as tabs, so they do not look like the number.
@@ -1075,9 +1079,10 @@ fn option(c: &mut Canvas, s: &State, hits: &mut Hits, control: Control, x: f32, 
         c.text("to", rect(x + w - used - 22.0, y + 1.0, 20.0, 24.0), Regular, 12.0, Center, c.t.ink(FAINT));
         number(c, hits, s, x + w - used - 24.0, y + 1.0, &text(a), knob, false);
         let part = |v: f64| ((v - first) / (last - first)) as f32;
-        let steps = if pages { (last - first) as i32 } else { 0 };
-        slider(c, hits, s, track, &[part(a), part(b)], steps, knob);
-        return 64.0;
+        let sound = s.wave.as_ref().filter(|v| Some(&v.0) == s.files.get(s.selected)).map(|v| &v.1[..]);
+        let count = if pages { (last - first) as usize + 1 } else { 0 };
+        art::trim(c, hits, s, rect(x, y + 31.0, w, art::DRAWN), [part(a), part(b)], count, sound, knob);
+        return 31.0 + art::DRAWN + 14.0;
     }
     let now = s.value(control);
     let name = match control {
@@ -1094,21 +1099,19 @@ fn option(c: &mut Canvas, s: &State, hits: &mut Hits, control: Control, x: f32, 
         Control::Kbps if now == 0 && !s.compress() => "Highest".into(),
         _ => option_text(control, now),
     };
-    let used = number(c, hits, s, x + w, y + 1.0, &text, knob, false);
-    let _ = used;
+    number(c, hits, s, x + w, y + 1.0, &text, knob, false);
     if control == Control::Side {
         axis(c, hits);
     } else {
         label(c, name);
     }
     let stops = s.stops(control);
-    if stops.is_empty() {
-        let steps = if control == Control::Quality { super::state::QUALITY_STEPS } else { 0 };
-        slider(c, hits, s, track, &[quality_place(if now > 0 { now } else { 100 })], steps, knob);
-        return 62.0;
-    }
-    slider(c, hits, s, track, &[place_of(&stops, now)], stops.len() as i32 - 1, knob);
-    70.0
+    let (part, steps) = match stops.len() {
+        0 => (quality_place(if now > 0 { now } else { 100 }), if control == Control::Quality { super::state::QUALITY_STEPS } else { 0 }),
+        n => (place_of(&stops, now), n as i32 - 1),
+    };
+    art::drawn(c, hits, s, rect(x, y + 31.0, w, art::DRAWN), art::look_of(s, knob), part, steps, knob);
+    31.0 + art::DRAWN + 14.0
 }
 
 /// A size in KB as the user types it: 500 for 500 KB, 2.5 for 2.5 MB.
@@ -1185,29 +1188,35 @@ pub fn large_preview(c: &mut Canvas, s: &mut State, hits: &mut Hits) {
         let side = s.editor.side.w;
         // The bar at the top has the color of the panels, not of the background.
         let ink = if s.editor.top.is_some() { c.t.ink } else { ink };
-        let (old, mut left) = (c.t.ink, side + 16.0);
+        let old = c.t.ink;
+        let light = c.t.accent.alpha(0.13);
+        c.shade(rect(0.0, 0.0, c.w - s.editor.options.w, TITLE_HEIGHT), 0.0, light, light.alpha(0.03));
+        c.t.ink = ink;
+        editor::back(c, hits);
+        c.t.ink = old;
+        let many = s.draft.as_ref().is_some_and(|d| d.pages > 1);
+        let left = editor::title_at(side, many || film);
 
         if s.draft.as_ref().is_some_and(|d| d.pages > 1) {
             if side == 0.0 {
                 c.t.ink = ink;
-                left = 52.0;
             }
-            layout_button(c, hits, rect(8.0, 8.0, 36.0, 28.0), false, side > 0.0, Hit::Do(Do::Pages));
+            layout_button(c, hits, rect(90.0, 8.0, 36.0, 28.0), false, side > 0.0, Hit::Do(Do::Pages));
         }
         if film {
             c.t.ink = ink;
-            left = 52.0;
-            timeline_button(c, hits, rect(8.0, 8.0, 36.0, 28.0), s.settings.on(Flag::EditorPages));
+            timeline_button(c, hits, rect(90.0, 8.0, 36.0, 28.0), s.settings.on(Flag::EditorPages));
         }
         c.t.ink = old;
         // At the right are the tools or the buttons.
         let end = if let Some(x) = s.editor.top {
             x - 12.0
-        } else if s.editor.options.w > 0.0 {
-            s.editor.options.x - 52.0
         } else {
-            c.w - 230.0
+            editor::title_end(c, s.editor.options.w)
         };
+        if s.editor.options.w == 0.0 {
+            super::home::small_export(c, s, hits, rect(c.w - 188.0 - editor::EXPORT, 8.0, editor::EXPORT, 28.0));
+        }
         c.t.ink = ink;
         super::merge::title(c, s, hits, left, (end - left).max(0.0));
         c.t.ink = old;

@@ -1761,7 +1761,7 @@ pub fn clip_tab(s: &State) -> Vec<Row> {
             let mut rows = vec![slider("Size", Dial::Zoom)];
             // A picture that fills the frame exactly has no other place.
             if s.clip_moves() {
-                rows.extend([slider("Left and right", Dial::X), slider("Up and down", Dial::Y)]);
+                rows.push(Row::Spot);
             }
             if s.clip_bars() {
                 rows.push(Row::OwnColor("Own color for these bars"));
@@ -1811,7 +1811,7 @@ pub fn whole_tab(s: &State) -> Vec<Row> {
     match s.editor.film.whole_tab {
         1 => merge::sections(s, Kind::Video).into_iter().filter(|p| p.0 == Group::Picture).flat_map(|p| p.2).map(Row::Merge).collect(),
         2 => {
-            let mute = Row::Switch("Remove the sound", "The new video has no sound.", Flag::MergeMute);
+            let mute = Row::Switch("Remove the sound", "The video is silent.", Flag::MergeMute);
             let level = Row::Switch("Same loudness", "All clips play equally loud.", Flag::MergeLevel);
             if s.settings.on(Flag::MergeMute) { vec![mute] } else { vec![level, mute, Row::Pauses] }
         }
