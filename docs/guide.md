@@ -21,35 +21,47 @@ Open Settings, Programs, Uninstall, or use the list of installed apps in Windows
 
 1. Drop files on the window, or click the first box and pick a format.
 2. Pick the target format in the second box.
-3. Press Enter or click the arrow.
+3. Press Enter or click the button at the bottom right.
 
 The format menu opens when you add files. "Ask for the format" in Settings, Convert turns that off.
 
-The drop area shows a picture of each file with its name and size. Every picture keeps its own shape. One file fills the area, and more files get smaller until you need to scroll. Click a file to select it. Press Space for a large preview.
+The drop area shows a picture of each file with its name and size. Every picture keeps its own shape. One file fills the area, and more files get smaller until you need to scroll. Click a file to select it. Press Space for a large preview, or click "Preview and options" below the files to open it with the options.
 
-The sidebar lists the recent files under the tool that made them. Each tool has its own sign and color, and the top of the window shows the name of the open one. Without the sidebar, the signs of all tools are at the top. A list opens with its first file, and the arrow on a tool row folds it away. The cross on a file takes it off the list, and the cross on a tool row empties that list. The files stay on your disk. The details sidebar on the right is about the selected file:
+The sidebar lists the recent files under the tool that made them. Each tool has its own sign and color, and the top of the window shows the name of the open one. Without the sidebar, the signs of all tools are at the top. A list opens with its first file, and the arrow on a tool row folds it away. The cross on a file takes it off the list, and the cross on a tool row empties that list. The files stay on your disk. The details sidebar on the right has the title "Details" and is about the selected file:
 
-- Preview: the image, the PDF page or the video frame. Drag the line on the picture to compare before and after. For images and videos this works before you convert. For a video, Morphite converts one second at the time of the slider and shows its first frame. In the large preview, the mouse wheel zooms up to 1600%, and dragging moves the picture.
+- Preview: the image, the PDF page or the video frame. Click it to open the large preview. For a sound without a cover, click the button in the corner of the preview. Drag the line on the picture to compare before and after. For images and videos this works before you convert. For a video, Morphite converts one second at the time of the slider and shows its first frame. In the large preview, the mouse wheel zooms up to 1600%, and dragging moves the picture.
 - Play and stop: videos and sounds play in the preview of every tool, also in the large one. Merge plays the merged result with its shape, fades and volumes before you make it, with up to 30 frames per second. The sound is off until you click the loudspeaker or move its slider, and Morphite remembers the volume. A sound without a cover shows how loud it is, and a click on it goes to that moment. Playback stops when you go to another moment, and when you open or close the large preview.
 - Before and after while it plays: in Convert and Compress, the original and the result play at the same time. The line on the picture divides them, and Listen to changes between the two sounds at the same moment. Before you start, FFmpeg makes the result while it plays. A slow computer may need a pause for that. This preview uses the fast mode of AV1 and VP9, so for these two the picture that stands still is closer to the new file. GIF results play only after the conversion.
-- Sections: the options are in groups such as Method, Picture and Sound. Click a title to close or open its section. Morphite remembers this. A closed section says what is set inside.
-- Options for the target: size, frame rate, bit rate, part of a video, or pages of a PDF. The size slider limits the width or the height, as you choose with Max width and Max height. The other side follows, so the picture keeps its shape. The size and the frame rate stop at the values of the selected file. Every slider is a drawing of what it changes, such as bars that rise for the quality. Drag anywhere on it. Click the number to type a value.
-- Original and Result: the same facts about the selected file, before and after. Result shows first. Original shows the file as it is: type, size, resolution, color, and for video and sound the length and the codecs. Result shows the same lines for the new file. Two bars compare the size now with the new size, with the change below them, such as "62% smaller". Before you start, Result comes from the options and a test run of the file. After the work, Morphite reads the new file. Quality says "Every pixel stays", or the number of the slider. With Max size, it is the quality that the limit leads to, such as 83. For a video, Morphite finds it from two short pieces. If even quality 10 is too large, the bit rate and the picture size go down, and Result says "Lossy (below 10)".
-- Hidden info: what the file says about itself, such as the GPS location or the author. Morphite reads EXIF, XMP and PNG text in pictures, the details of a camera in HEIC and RAW photos, the tags of video and sound, and the properties of PDF, Office, OpenDocument and RTF files.
+- Original and Result: the same facts about the selected file, before and after. In Merge, the first one has the name "Selected file". Result shows first. Original shows the file as it is: type, size, resolution, color, and for video and sound the length and the codecs. Result shows the same lines for the new file. Two bars compare the size now with the new size, with the change below them, such as "62% smaller". Before you start, Result comes from the options and a test run of the file. After the work, Morphite reads the new file. Quality says "Every pixel stays", or the number of the slider. With Max file size, it is the quality that the limit leads to, such as 83. For a video, Morphite finds it from two short pieces. If even quality 10 is too large, the bit rate and the picture size go down, and Result says "Lossy (below 10)".
+- Hidden info: what the file says about itself, such as the GPS location or the author. Morphite reads EXIF, XMP and PNG text in pictures, the details of a camera in HEIC and RAW photos, the tags of video and sound, and the properties of PDF, Office, OpenDocument and RTF files. The switch "Remove hidden info" removes it from the new files.
+
+"Presets" and "Reset all options" are at the bottom of the details sidebar.
+
+The options are in a panel at the right side of the large preview. They apply to all files in the list. "Files" at the top left or Esc goes back to the files. The button that starts is below the options. The panel of Convert has these options:
+
+- New format, and Quality or Max file size. Both are also in the bar above the files.
+- Picture: the size, the frame rate, or the pixels per inch of PDF pages. The size slider limits the width or the height, as you choose with Max width and Max height. The other side follows, so the picture keeps its shape. The size and the frame rate stop at the values of the selected file.
+- Sound: the bit rate.
+- Part or Pages: the part of a video or a sound, or the pages of a PDF. This works only with one file in the list.
+- Background: the color behind the large preview. It does not change the new file.
+
+Morphite shows only the sections that fit the files. Click a title to close or open its section. Morphite remembers this. A closed section says what is set inside. Every slider is a drawing of what it changes, such as bars that rise for the quality. Drag anywhere on it. Click the number to type a value.
 
 ## Compress
 
 Compress in the sidebar makes files smaller and keeps their format. It works with JPG, PNG, WebP, AVIF and GIF pictures, with videos, and with MP3, M4A, AAC, OGG, Opus and WMA sound. Formats that always keep everything, such as BMP, WAV and FLAC, cannot get smaller this way. Convert can change them into a smaller format.
 
 1. Drop files on the window.
-2. Choose Quality or Max size, and move the slider.
+2. Choose Quality or Max file size, and move the slider.
 3. Press Enter or click the button.
 
-Quality 75 is the first value. Lower numbers make smaller files. Max size keeps each file under a limit such as 500 KB or 8 MB. You can type the unit after the number: 300k or 2m.
+The slider is in the bar above the files. "Preview and options" below the files opens the large preview with all options at its right side: Quality or Max file size, Method, Picture, Sound and Background. The button that starts is below them.
+
+Quality 75 is the first value. Lower numbers make smaller files. Max file size keeps each file under a limit such as 500 KB or 8 MB. You can type the unit after the number: 300k or 2m.
 
 The Sound section sets the bit rate of the sound in a video, from 32 to 256 kbps. Auto keeps sound with up to 200 kbps as it is, and encodes larger sound at 160 kbps, at 96 kbps below quality 50, or at 384 kbps for surround sound. Sound that already has fewer bits than you choose stays as it is.
 
-The Method section of the details sidebar sets how each kind of file gets smaller. It shows the kinds that you added. Settings, Compress sets the same choices.
+The Method section sets how each kind of file gets smaller. It shows the kinds that you added. Settings, Compress sets the same choices.
 
 | Kind | Methods |
 |---|---|
@@ -63,9 +75,9 @@ The Method section of the details sidebar sets how each kind of file gets smalle
 
 The recommended video format says "(Recommended)" and is chosen until you pick another. It is H.265 for an H.265 video and H.264 for the rest, because turning H.265 into H.264 makes the file larger. For WebM it is VP9. A format with one method shows it without a choice.
 
-A method that keeps every pixel ignores the quality. PNG and WebP at quality 100 keep every pixel with any method. Max size always loses detail, because a limit needs it. A JPG that gets a new size is encoded again. Theora at quality 100 makes a file larger than most OGV files, so Morphite keeps the original. A lower quality or a max size makes it smaller.
+A method that keeps every pixel ignores the quality. PNG and WebP at quality 100 keep every pixel with any method. Max file size always loses detail, because a limit needs it. A JPG that gets a new size is encoded again. Theora at quality 100 makes a file larger than most OGV files, so Morphite keeps the original. A lower quality or a max size makes it smaller.
 
-A new file gets "-small" in its name, such as photo-small.jpg. If the new file would not be smaller, Morphite keeps the original and saves nothing. The bar shows the size of all files before and after, and each file shows its own sizes. Convert and Compress each have a page in the settings with the same groups: Start and New files. Compress also sets the first quality and the methods there. Settings, Appearance sets the accent color of each tool. "Show Compress" in Settings, General hides it from the sidebar.
+A new file gets "-small" in its name, such as photo-small.jpg. If the new file would not be smaller, Morphite keeps the original and saves nothing. The bar at the bottom shows the expected size of all files or the result, and each file shows its own sizes. Convert and Compress each have a page in the settings with the same groups: Start and New files. Compress also sets the first quality and the methods there. Settings, Appearance sets the accent color of each tool. "Show Compress" in Settings, General hides it from the sidebar.
 
 ## Merge
 
@@ -77,9 +89,9 @@ Merge joins two or more files into one. A single video or audio file works too, 
 | Videos | One video in any video format | The streams are copied without loss if all videos have the same format, size, frame rate and sound. Otherwise Morphite encodes them once at quality 100 (or the one you choose), at the size of the first video, with black bars where a picture has another shape. A video without sound gets silence. |
 | Audio files | One audio file in any audio format | The sound is copied without loss if all files match and the format can hold it. Otherwise it is encoded once. WAV, AIFF and FLAC stay lossless. |
 
-Files of another kind stay out, and the line under the files says so. The target starts at the format of the first file, or PDF for pages. Merge joins the files from left to right, and each picture shows its place. Drag a file to another place, or press Alt+Left and Alt+Right. The round arrow on a file turns the file by 90 degrees. The paper of a PDF stays as it is, and the editor can turn a whole page. Type a name for the new file in the bar. Without one, it takes the name of the first file with "-merged", such as photo-merged.pdf. The details sidebar shows the new file before you merge: a PDF that you scroll page by page, the frames of a video, or the loudness of a sound over time. Click it, or "Open the PDF editor", "Open the Video editor" or "Open the Audio editor" below the files, to open the editor. The start screen of Merge can also open one file there: "Edit a PDF", "Edit a video" or "Edit a sound". In the editor you can draw and write on PDFs and videos, and cut videos and sounds. The preview follows every option that changes the picture or the sound, also while you drag a slider, and the files in the middle show their paper, margin, turn, page number and place on a shared sheet. A click on a file moves the preview to its start. Result shows the pages or the length, and how the files join. Merge has its own folder and accent color in the settings. "Show Merge" in Settings, General hides it from the sidebar.
+Files of another kind stay out, and the bar at the bottom says so. The target starts at the format of the first file, or PDF for pages. Merge joins the files from left to right, and each picture shows its place. Drag a file to another place, or press Alt+Left and Alt+Right. The round arrow on a file turns the file by 90 degrees. The paper of a PDF stays as it is, and the editor can turn a whole page. Type a name for the new file in the bar above the files. Without one, it takes the name of the first file with "-merged", such as photo-merged.pdf. The details sidebar shows the new file before you merge: a PDF that you scroll page by page, the frames of a video, or the loudness of a sound over time. Click it, or "Open the PDF editor", "Open the Video editor" or "Open the Audio editor" below the files, to open the editor. The start screen of Merge can also open one file there: "Edit a PDF", "Edit a video" or "Edit a sound". In the editor you can draw and write on PDFs and videos, and cut videos and sounds. The preview follows every option that changes the picture or the sound, also while you drag a slider, and the files in the middle show their paper, margin, turn, page number and place on a shared sheet. A click on a file moves the preview to its start. Result shows the pages or the length, and how the files join. Merge has its own folder and accent color in the settings. "Show Merge" in Settings, General hides it from the sidebar.
 
-The details sidebar has the options. For a file with pages, Selected file sets which of them go into the new file, such as 1-3, 8, or 5-1 for backwards. The other options apply to all files:
+The options are only in the editors, in the panel at the right. For a file with pages, the section "Selected file" sets which of them go into the new file, such as 1-3, 8, or 5-1 for backwards. The other options apply to all files:
 
 | New file | Options |
 |---|---|
@@ -87,7 +99,7 @@ The details sidebar has the options. For a file with pages, Selected file sets w
 | Video | Size (first, largest or smallest video, 144p, 240p, 360p, 480p, 540p, 720p, 1080p, 2K, 4K), shape (21:9, 2:1, 16:9, 3:2, 4:3, 5:4, 1:1, 4:5, 3:4, 2:3, 9:16), bars in any color, blur or crop for videos of another shape, frame rate (first, highest or lowest of the videos, 10, 12, 15, 20, 24, 25, 30, 60), quality, and a chapter for each video (off at first) |
 | Audio | Crossfade or silence between files, fade in and out, bit rate, a chapter for each file, the same loudness for all, and a cut of the silence at both ends |
 
-The editor has all of these options too. Only there are the page numbers of a PDF, the sound, the effects and the transitions of a video, the tone and the effects of a sound, and an own color for one page or for the bars of one video.
+The editors also have the page numbers of a PDF, the sound, the effects and the transitions of a video, the tone and the effects of a sound, and an own color for one page or for the bars of one video.
 
 The page size has a drawing with all papers in their true proportions, A5, A4 and A3 at the left and Letter, Legal and Tabloid at the right. Click a paper to choose it. The line below shows its size in millimeters and in inches. The page color is black, sepia, white or a color of your own, and so are the bars of a video. The page color goes under everything on the page. A page that brings its own white background, such as a scan, covers it.
 
@@ -109,7 +121,7 @@ The editor of a PDF shows small copies of all pages at the left. A click on one 
 
 A second click on the active tool in the bar goes back to Select.
 
-The side panel at the right has the options of the tool or of the selected drawing. Draw and Shapes show their pens and shapes as icons, and the bar remembers the last one. Below them a small picture shows how the drawing will look. Color and Style are sections that open and close like the ones in the details. The plus after the colors opens a dialog for any other color. Morphite keeps the last nine of these. Point at one and click its small x to remove it. Each color is a tile, and the chosen one has a check mark. Rest the mouse on any color, here or in the settings, to see its hex code. Drawings keep their color. Lines have a thickness and an opacity. The pen, the highlighter, lines and arrows also have ends from square to round. Texts have a font, a size, bold, italic, underline, strikethrough and an alignment. The pages and the options can both be hidden. With the Select tool and no selected drawing, the panel changes the background of the preview: its color (with a plus for your own colors), its opacity, and how much the window behind it is blurred. Settings, Appearance has these options too. The sections above the background have the same options as the details, so you do not have to go back for them: the pages to use from the file on screen, orientation, page size, margin, page color, pages on a sheet and metadata. The page color is for all pages. The switch "Own color for this page" below it gives the page on screen another color, and turning it off gives the color of the others back. The button with the round arrow, between the zoom and the tools, turns the whole page on screen by 90 degrees to the right: its paper, its margin, its number and everything on it. A sheet with several pages turns as one. The section "Page numbers" puts a number in one of eight places at the edges of the pages. Delete removes the selected drawing. Ctrl+C, Ctrl+X, Ctrl+V and Ctrl+D copy, cut, paste and duplicate it, also to another page. A right click shows the same actions. The arrow buttons in the bar, or Ctrl+Z and Ctrl+Y, undo and redo.
+The side panel at the right has the options of the tool or of the selected drawing. Draw and Shapes show their pens and shapes as icons, and the bar remembers the last one. Below them a small picture shows how the drawing will look. Color and Style are sections that open and close like the ones in Convert. The plus after the colors opens a dialog for any other color. Morphite keeps the last nine of these. Point at one and click its small x to remove it. Each color is a tile, and the chosen one has a check mark. Rest the mouse on any color, here or in the settings, to see its hex code. Drawings keep their color. Lines have a thickness and an opacity. The pen, the highlighter, lines and arrows also have ends from square to round. Texts have a font, a size, bold, italic, underline, strikethrough and an alignment. The pages and the options can both be hidden. With the Select tool and no selected drawing, the panel changes the background of the preview: its color (with a plus for your own colors), its opacity, and how much the window behind it is blurred. Settings, Appearance has these options too. The sections above the background have the options of the new PDF: the pages to use from the file on screen, orientation, page size, margin, page color, pages on a sheet and metadata. The page color is for all pages. The switch "Own color for this page" below it gives the page on screen another color, and turning it off gives the color of the others back. The button with the round arrow, between the zoom and the tools, turns the whole page on screen by 90 degrees to the right: its paper, its margin, its number and everything on it. A sheet with several pages turns as one. The section "Page numbers" puts a number in one of eight places at the edges of the pages. Delete removes the selected drawing. Ctrl+C, Ctrl+X, Ctrl+V and Ctrl+D copy, cut, paste and duplicate it, also to another page. A right click shows the same actions. The arrow buttons in the bar, or Ctrl+Z and Ctrl+Y, undo and redo.
 
 A drawing belongs to the page of its file, so it moves along when you turn the file, change the margin or put more pages on a sheet. The merge writes the drawings and texts into the new PDF as shapes. They stay sharp at every zoom, but a search does not find the texts. Your own files do not change. Morphite forgets the drawings of a file when you remove it from the list.
 
@@ -125,7 +137,7 @@ A video opens in the same editor, with the same tools and a timeline below the p
 - The effects for the picture are blur, glow, vignette, grain, old film, VHS, pixels and shake. Each one has its own sliders, such as the strength of the grain, the lines of VHS and the speed of the shake. An effect changes the picture of the clip, and not the drawings above it.
 - An effect of the picture or of the sound covers the whole clip at first. "Starts at" and "Length" let it cover only a part, and a line in the timeline shows which one. Both count from the start of the clip. A split divides the effect too.
 - Play backwards turns the picture and the sound of a clip around. It works for clips of up to 10 minutes.
-- Without a chosen clip, the options are for the whole video. Info has its facts, the chapters and the metadata. Picture has the same options as the details: size, shape, bars, blur or crop, frame rate and quality. Sound makes all clips equally loud, removes the sound, or takes out the pauses of all clips. Transitions has the types of transitions, and a fade in and out. Esc lets a chosen clip go.
+- Without a chosen clip, the options are for the whole video. Info has its facts, the chapters and the metadata. Picture has the options for the new video: size, shape, bars, blur or crop, frame rate and quality. Sound makes all clips equally loud, removes the sound, or takes out the pauses of all clips. Transitions has the types of transitions, and a fade in and out. Esc lets a chosen clip go.
 - Drag a transition from this tab between two clips. Or move the mouse between them and click the plus, which adds the last type that you used. A click on a type without a drag puts it at the cut nearest to the line.
 - Click the sign of a transition in the timeline to change its type, its length (0.1 to 5 seconds) and its direction. You can also pull one of its ends in the timeline to change the length. The line snaps to the cut and to both ends of the transition. "Use for all" puts it between all clips, and Remove or the Delete key leaves a plain cut. Play starts one second before it.
 - Ctrl+C, Ctrl+X and Ctrl+V copy, cut and paste a clip. It goes between the two clips nearest to the line.
@@ -196,7 +208,7 @@ Each sidebar has its own width. Drag its inner edge to change it, and double-cli
 
 "Settings" at the bottom left opens the settings: colors, background (a color, your own image, or see-through with blur), pattern, panel opacity, font, text size, zoom (75 to 200%), shortcuts, what happens after a conversion, and the program for Office files. Start typing there to search for a setting. In General, a small picture of the window shows its parts. Click a part to show or hide it. "Smooth motion" in Appearance turns the movement of buttons and drawings off.
 
-New files go next to the originals. The plus button below the drop area adds other folders. Click a folder to save there. Drag folders to sort them, and right-click one to open it or delete it from the list. Existing files are never replaced.
+New files go next to the originals. The bar at the bottom of the window is one thin row. It has the folders after "Save to", the expected size or the result, and the button that starts. The plus button after the folders adds other folders. Click a folder to save there. Drag folders to sort them, and right-click one to open it or delete it from the list. Existing files are never replaced.
 
 These are the first shortcuts. You can change all of them except the last one in Settings, Shortcuts.
 
@@ -239,7 +251,7 @@ morphite --compress --under 500 photo.jpg clip.mp4
 
 PowerShell does not wait for the program to finish. Add `| Out-Host` to make it wait.
 
-The options of the details sidebar work here too:
+The options of Convert and Compress work here too:
 
 | Option | Example |
 |---|---|
@@ -267,9 +279,9 @@ The menu shows only targets that fit the selected files.
 
 ## Quality
 
-A second line of the bar sets Quality or Max size, as in Compress. You can set the quality before you add files. Max size needs a file and a target. Max size lowers the quality and the size until each file fits under the limit, such as 500 KB or 8 MB. Every slider starts at its right end. The quality slider stops every 5 and ends at 100, which keeps the most. The bit rate slider ends at "Highest". Where the format can keep everything, the result is lossless. JPG, MP3 and similar formats always lose a little. Quality 100 can make large files.
+The bar above the files sets Quality or Max file size, as in Compress. The panel next to the large preview has the same slider. You can set the quality before you add files. Max file size needs a file and a target. Max file size lowers the quality and the size until each file fits under the limit, such as 500 KB or 8 MB. Every slider starts at its right end. The quality slider stops every 5 and ends at 100, which keeps the most. The bit rate slider ends at "Highest". Where the format can keep everything, the result is lossless. JPG, MP3 and similar formats always lose a little. Quality 100 can make large files.
 
-A slider that cannot change anything for a format is gray and says "Not available". Rest the mouse on it to see the reason. In the bar, the reason takes the place of the slider. For example, PNG always keeps every pixel, so it has no quality setting.
+A slider that cannot change anything for a format is gray and says "Not available". Rest the mouse on it to see the reason. For Quality and Max file size, the reason takes the place of the slider. For example, PNG always keeps every pixel, so it has no quality setting.
 
 The details sidebar says when data is lost.
 

@@ -106,14 +106,34 @@ pub fn center(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
         }
     }
 
-    // Where the files go and the button. It keeps its place at the bottom.
+    // One thin row at the bottom: where the files go, what happens, and the button. A small window needs two.
     let mut names = vec!["Original folder".to_string()];
     names.extend(s.folder_names());
-    let tag = if w >= 520.0 { 66.0 } else { 0.0 };
-    let (places, chips_h) = place_chips(c, &names, w - 28.0 - tag);
+    let mut tag = if w >= 640.0 { 58.0 } else { 0.0 };
     let narrow = w < 560.0;
-    let foot_h = 12.0 + chips_h + 10.0 + if narrow { 74.0 } else { 46.0 } + 12.0;
-    let foot = rect(x, c.h - foot_h - 14.0, w, foot_h);
+    let (go_text, hit, part) = now(s);
+    let done = matches!(s.status, Status::Done(_));
+    // The button keeps its width while its text changes.
+    let mut go_w = (c.measure(&go_text, Medium, 13.0) + 36.0).clamp(if done { 136.0 } else { 190.0 }, 300.0);
+    let again = if done { 96.0 } else { 0.0 };
+    let words = words(s, hits);
+    let said = words.0.as_ref().map_or(0.0, |t| c.measure(&t.0, Medium, 12.5) + if done { 28.0 } else { 0.0 });
+    // The folders leave the text some room, and the others go to the next row.
+    let row_w = w - 2.0 * GAP;
+    let folders = if narrow { row_w } else { row_w - go_w - again - said.min(150.0) - 24.0 };
+    let (mut places, mut chips_h) = place_chips(c, &names, folders - tag);
+    let mut chips_w = places.iter().map(|p| p.x + p.w).fold(0.0, f32::max) + tag;
+    // A long message, such as the reason of a problem, gets its own line.
+    let mut left = row_w - chips_w - 32.0 - if narrow { 0.0 } else { go_w + again };
+    if done && said > left {
+        // The files are already in their folder, so the result takes the place of the folders.
+        places.clear();
+        (left, tag, chips_w, chips_h) = (left + chips_w, 0.0, 0.0, CHIP);
+    }
+    let long = said > left;
+    let extra = if long { 22.0 } else { 0.0 };
+    let foot_h = 2.0 * GAP + extra + chips_h + if narrow { CHIP + GAP } else { 0.0 };
+    let foot = rect(x, c.h - foot_h - 12.0, w, foot_h);
 
     let top = y + bar.h + 10.0;
     let stage = rect(x, top, w, (foot.y - 10.0 - top).max(100.0));
@@ -126,11 +146,16 @@ pub fn center(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
     if s.running.is_none() {
         end -= button(c, hits, end, line, "Clear", Hit::ClearFiles) + 8.0;
         end -= button(c, hits, end, line, "Add files", Hit::AddFiles) + 8.0;
-        if let Some(name) = editor_name(s) {
-            let name = format!("Open the {name}");
+        // The options are at the side of the large preview.
+        let name = match editor_name(s) {
+            Some(name) => Some(format!("Open the {name}")),
+            None if s.merge() => None,
+            None => Some("Preview and options".into()),
+        };
+        if let Some(name) = name {
             let wide = c.measure(&name, Medium, 12.5) + 28.0;
             let r = rect(end - wide, line, wide, 30.0);
-            let hover = hits.add(r, Hit::Large(true));
+            let hover = hits.add(r, Hit::Options);
             let warm = c.ease_on("open editor", hover);
             c.fill(r, small_radius(c), c.t.accent.alpha(0.24 + 0.16 * warm));
             c.text(&name, r, Medium, 12.5, Center, c.t.ink(TEXT));
@@ -143,18 +168,30 @@ pub fn center(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
     }
 
     super::view::panel(c, foot, 0.05);
+    let (at, mut y) = (x + GAP, foot.y + GAP);
+    if long {
+        say(c, words, rect(at + 4.0, y - 2.0, row_w - 8.0, 20.0), done);
+        y += extra;
+    } else {
+        say(c, words, rect(at + chips_w + if places.is_empty() { 6.0 } else { 14.0 }, y, left.max(0.0), CHIP), done);
+    }
     if tag > 0.0 {
-        c.text("Save to", rect(x + 16.0, foot.y + 12.0, tag, 30.0), Regular, 12.5, Left, c.t.ink(DIM));
+        c.text("Save to", rect(at + 6.0, y, tag, CHIP), Regular, 12.5, Left, c.t.ink(DIM));
     }
-    folder_chips(c, s, hits, x + 14.0 + tag, foot.y + 12.0, &names, &places);
-    // Next to the first line of folders, if there is room.
-    let kept = "Your originals stay as they are";
-    let used = places.iter().filter(|p| p.y < 1.0).map(|p| p.x + p.w).fold(0.0, f32::max) + x + 14.0 + tag + 20.0;
-    if used + c.measure(kept, Regular, 12.0) < x + w - 16.0 {
-        c.text(kept, rect(used, foot.y + 12.0, x + w - 16.0 - used, 30.0), Regular, 12.0, Right, c.t.ink(FAINT + 0.06));
+    folder_chips(c, s, hits, at + tag, y, &names, &places);
+    let line = foot.y + foot.h - GAP - CHIP;
+    if narrow {
+        go_w = row_w - if done { again + 6.0 } else { 0.0 };
     }
-    let line = foot.y + 12.0 + chips_h + 10.0;
-    finish_line(c, s, hits, rect(x + 14.0, line, w - 28.0, foot.y + foot.h - 12.0 - line), narrow);
+    let go = rect(x + w - GAP - go_w, line, go_w, CHIP);
+    if done {
+        // A second button, for the next files.
+        let r = rect(go.x - again - 6.0, line, again, CHIP);
+        let hover = hits.add(r, Hit::New);
+        c.fill(r, small_radius(c), c.t.ink(if hover { 0.16 } else { 0.08 }));
+        c.text("Start over", r, Medium, 12.5, Center, c.t.ink(TEXT));
+    }
+    go_button(c, hits, go, &go_text, hit, part);
 }
 
 /// The formats of the sentence: "[PNG] to [WEBP]". Returns where it ends.
@@ -194,28 +231,22 @@ fn quick(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect) {
     }
 }
 
-/// The quality or the size that the new files aim at, with the bars for it.
-fn aim(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect) {
-    let by = if s.compress() { Num::CompressBy } else { Num::ConvertBy };
-    let size = s.settings.num(by) == 1;
-    let items = [("Quality", !size, Hit::Set(by, 0)), ("Max size", size, Hit::Set(by, 1))];
-    segmented(c, hits, r.x, r.y + 5.0, &items);
-    let x = r.x + segments_width(c, &items) + 14.0;
-    let right = r.x + r.w;
-    let hint = rect(x, r.y, right - x, r.h);
-    let faint = c.t.ink(FAINT + 0.06);
+/// The quality or the size that the new files aim at: the place of the slider, its steps, its value and what it
+/// moves. Without an effect, the reason.
+pub fn aim_now(s: &State) -> Result<(f32, i32, String, Knob), String> {
+    let size = s.settings.num(if s.compress() { Num::CompressBy } else { Num::ConvertBy }) == 1;
     let reason = if s.compress() {
         (!size && s.all_lossless()).then(|| "Every pixel stays, so the quality has no effect".to_string())
     } else {
         s.bar_reason(if size { Control::Limit } else { Control::Quality }).filter(|_| !s.convert_open())
     };
     if let Some(reason) = reason {
-        return c.text(&reason, hint, Regular, 12.5, Left, faint);
+        return Err(reason);
     }
-    let (part, steps, text, knob) = if size {
+    Ok(if size {
         let stops = s.stops(Control::Goal);
         if stops.is_empty() {
-            return c.text("Choose the format first", hint, Regular, 12.5, Left, faint);
+            return Err("Choose the format first".into());
         }
         (place_of(&stops, s.goal()), stops.len() as i32 - 1, goal_text(s.goal()), Knob::Option(Control::Goal))
     } else if s.compress() {
@@ -225,13 +256,29 @@ fn aim(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect) {
         let now = s.value(Control::Quality);
         let now = if now == 0 { 100 } else { now };
         (quality_place(now), QUALITY_STEPS, now.to_string(), Knob::Option(Control::Quality))
+    })
+}
+
+/// The same in one row, with the bars for it.
+fn aim(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect) {
+    let by = if s.compress() { Num::CompressBy } else { Num::ConvertBy };
+    let size = s.settings.num(by) == 1;
+    let items = [("Quality", !size, Hit::Set(by, 0)), ("Max file size", size, Hit::Set(by, 1))];
+    segmented(c, hits, r.x, r.y + 5.0, &items);
+    let x = r.x + segments_width(c, &items) + 14.0;
+    let right = r.x + r.w;
+    let (part, steps, text, knob) = match aim_now(s) {
+        Ok(now) => now,
+        Err(reason) => return c.text(&reason, rect(x, r.y, right - x, r.h), Regular, 12.5, Left, c.t.ink(FAINT + 0.06)),
     };
     let used = panel::number(c, hits, s, right, r.y + 8.0, &text, knob, false);
     let room = rect(x, r.y, (right - used.max(44.0) - 10.0 - x).max(40.0), r.h);
     art::drawn(c, hits, s, room, art::Look::Rise, part, steps, knob);
 }
 
+/// The height of the folders and of the button, and the space around them.
 const CHIP: f32 = 30.0;
+const GAP: f32 = 7.0;
 
 /// Places the folders in rows. The last one is the plus button.
 fn place_chips(c: &mut Canvas, names: &[String], width: f32) -> (Vec<Rect>, f32) {
@@ -279,7 +326,8 @@ fn folder_chips(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, name
 fn go_button(c: &mut Canvas, hits: &mut Hits, r: Rect, text: &str, hit: Hit, part: Option<f32>) {
     let hover = hits.add(r, hit);
     let warm = c.ease_on("go", hover);
-    let radius = small_radius(c) + 2.0;
+    let radius = small_radius(c);
+    let size = if r.h < 36.0 { 13.0 } else { 14.0 };
     let accent = c.t.accent.alpha(1.0);
     if let Some(part) = part {
         let part = c.ease("done part", part);
@@ -289,10 +337,10 @@ fn go_button(c: &mut Canvas, hits: &mut Hits, r: Rect, text: &str, hit: Hit, par
         c.unclip();
         // The name of the color under the text changes along the way, so the text has a plain ink.
         let ink = if part > 0.5 { accent.contrast() } else { c.t.ink(TEXT) };
-        return c.text(if hover { "Cancel" } else { text }, r, Medium, 14.0, Center, ink);
+        return c.text(if hover { "Cancel" } else { text }, r, Medium, size, Center, ink);
     }
     c.shade(r, radius, accent.mix(WHITE, 0.10 + 0.10 * warm), accent.mix(BLACK, 0.12 - 0.10 * warm));
-    c.text(text, r, Medium, 14.0, Center, accent.contrast());
+    c.text(text, r, Medium, size, Center, accent.contrast());
 }
 
 /// What the button says, and what it does.
@@ -342,7 +390,15 @@ pub fn export(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect) {
     };
     c.text(text, rect(r.x + 14.0, r.y + 8.0, r.w - 28.0, 20.0), Regular, 12.0, Center, c.t.status(color));
     let (mut text, hit, part) = now(s);
-    let go = rect(r.x + 14.0, r.y + r.h - 54.0, r.w - 28.0, 42.0);
+    let mut go = rect(r.x + 14.0, r.y + r.h - 54.0, r.w - 28.0, 42.0);
+    if hit == Hit::Reveal && !s.merge() {
+        // The next files. An editor may still hold work, so it has no such button.
+        let r = rect(go.x, go.y, 92.0, go.h);
+        let hover = hits.add(r, Hit::New);
+        c.fill(r, small_radius(c), c.t.ink(if hover { 0.16 } else { 0.08 }));
+        c.text("Start over", r, Medium, 13.0, Center, c.t.ink(TEXT));
+        (go.x, go.w) = (go.x + 98.0, go.w - 98.0);
+    }
     if hit == Hit::AddFiles && !s.files.is_empty() {
         // One file as it is would only become a copy.
         c.fill(go, small_radius(c) + 2.0, c.t.ink(0.06));
@@ -366,57 +422,42 @@ pub fn small_export(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect) {
     go_button(c, hits, r, text, hit, part);
 }
 
-/// What happens or happened, and the button for the next step.
-fn finish_line(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect, narrow: bool) {
-    let done = matches!(s.status, Status::Done(_));
-    let (text, hit, part) = now(s);
-    let need = c.measure(&text, Medium, 14.0) + 48.0;
-    let mut go = rect(r.x, r.y + r.h - 46.0, r.w, 46.0);
-    if !narrow {
-        // It keeps its width while the text changes.
-        let w = need.max(250.0).min(r.w * 0.6);
-        go = rect(r.x + r.w - w, r.y, w, 46.0);
-    }
-    let mut left = rect(r.x + 4.0, r.y, if narrow { r.w - 8.0 } else { go.x - r.x - 20.0 }, if narrow { 24.0 } else { 46.0 });
-    if done {
-        // A second button, for the next files.
-        let w = 104.0;
-        let again = if narrow {
-            go.w -= w + 8.0;
-            rect(go.x + go.w + 8.0, go.y, w, 46.0)
-        } else {
-            left.w -= w + 8.0;
-            rect(go.x - w - 8.0, go.y, w, 46.0)
-        };
-        let hover = hits.add(again, Hit::New);
-        c.fill(again, small_radius(c) + 2.0, c.t.ink(if hover { 0.16 } else { 0.08 }));
-        c.text("Start over", again, Medium, 13.0, Center, c.t.ink(TEXT));
-    }
-    go_button(c, hits, go, &text, hit, part);
-
-    let (first, second) = words(s, hits);
-    let Some((first, color)) = first else { return };
+/// Writes what happens or happened. The second text needs room for all of it.
+fn say(c: &mut Canvas, words: Words, r: Rect, done: bool) {
+    let (Some((first, color)), second) = words else { return };
     let color = color.map_or(c.t.ink(TEXT), |k| c.t.status(k));
+    let mut x = r.x;
     if done {
         let shown = c.ease_on("done", true);
-        c.circle(left.x + 11.0, left.y + left.h / 2.0, 11.0 * shown, color.alpha(0.22));
-        c.icon(glyph::CHECK, rect(left.x, left.y, 22.0, left.h), 11.0, color);
-        left = rect(left.x + 32.0, left.y, left.w - 32.0, left.h);
+        c.circle(x + 9.0, r.y + r.h / 2.0, 9.0 * shown, color.alpha(0.22));
+        c.icon(glyph::CHECK, rect(x, r.y, 18.0, r.h), 9.5, color);
+        x += 26.0;
     }
-    match second.filter(|_| !narrow) {
-        Some(second) => {
-            c.text(&first, rect(left.x, left.y + 3.0, left.w, 21.0), Medium, 13.5, Left, color);
-            c.text(&second, rect(left.x, left.y + 23.0, left.w, 19.0), Regular, 12.0, Left, c.t.ink(DIM));
-        }
-        None if narrow || c.measure(&first, Medium, 13.0) <= left.w => c.text(&first, left, Medium, 13.0, Left, color),
-        None => {
-            let h = c.paragraph_height(&first, left.w, 12.5).min(left.h);
-            c.paragraph(&first, rect(left.x, left.y + (left.h - h) / 2.0, left.w, h + 2.0), 12.5, color);
+    let wide = c.measure(&first, Medium, 12.5) + 2.0;
+    c.text(&first, rect(x, r.y, r.x + r.w - x, r.h), Medium, 12.5, Left, color);
+    if let Some(second) = second {
+        x += wide + 10.0;
+        if x + c.measure(&second, Regular, 12.0) <= r.x + r.w {
+            c.text(&second, rect(x, r.y, r.x + r.w - x, r.h), Regular, 12.0, Left, c.t.ink(DIM));
         }
     }
 }
 
 type Words = (Option<(String, Option<Color>)>, Option<String>);
+
+/// The size that the new files will have, and what changes.
+pub fn expected(s: &State) -> Option<(String, Option<String>)> {
+    let Expected::About(after) = s.expected else { return None };
+    let before: u64 = s.sizes.iter().sum();
+    let change = if after * 100 < before * 99 {
+        Some(format!("{} smaller than now", less(before, after)))
+    } else if after * 100 > before * 101 {
+        Some(format!("{} now", file_size(before)))
+    } else {
+        None
+    };
+    (!s.merge() && after > 0).then(|| (format!("About {}", file_size(after)), change))
+}
 
 /// The text next to the button: a problem, a result, what the mouse is on, or what to expect.
 fn words(s: &State, hits: &Hits) -> Words {
@@ -433,22 +474,12 @@ fn words(s: &State, hits: &Hits) -> Words {
     }
     if let Hit::Folder(i) = hits.hover {
         return say(match i {
-            0 => "New files go next to the original files".into(),
+            0 => "New files go next to the originals, which stay as they are".into(),
             _ => s.settings.folders.get(i - 1).map(|f| f.display().to_string()).unwrap_or_default(),
         });
     }
-    let before: u64 = s.sizes.iter().sum();
     match s.expected {
-        Expected::About(after) if !s.merge() && after > 0 => {
-            let change = if after * 100 < before * 99 {
-                Some(format!("{} smaller than now", less(before, after)))
-            } else if after * 100 > before * 101 {
-                Some(format!("{} now", file_size(before)))
-            } else {
-                None
-            };
-            (Some((format!("About {}", file_size(after)), None)), change)
-        }
+        Expected::About(_) if let Some((size, change)) = expected(s) => (Some((size, None)), change),
         Expected::Working if !s.merge() => say("Estimating the size...".into()),
         _ if s.merge() && s.files.len() > 1 => say("Drag the files to change their order".into()),
         _ => (None, None),
@@ -591,7 +622,7 @@ pub fn editor_name(s: &State) -> Option<&'static str> {
     }
     s.merge_kind().map(|k| match k {
         Kind::Pages => "PDF editor",
-        Kind::Video => "Video editor",
-        Kind::Audio => "Audio editor",
+        Kind::Video => "video editor",
+        Kind::Audio => "audio editor",
     })
 }
