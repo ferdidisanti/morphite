@@ -177,7 +177,7 @@ morphite --merge --to flac a.wav --sound bass=4,fade-in=2 --join smooth:3 b.wav 
 
 Compare shows two files of the same kind next to each other: two pictures, two videos, two PDFs or two sounds. It makes no file and changes nothing.
 
-Drop both files, or click "Choose a file" in the bar. A third file takes the place of the right one. Click a name in the bar to choose another file for that side. The round button swaps the sides. When you come from another tool, Compare takes the first two files of the same kind and leaves out the others until you go back.
+Drop both files, or click the large box to choose one or two. Each small box in the bar takes one file for its side, and a click on a name there replaces that file. A third file that you drop takes the place of the right one. The round button swaps the sides. When you come from another tool, Compare takes the first two files of the same kind and leaves out the others until you go back.
 
 - Line: drag it to see more of the left or the right file. Each side shows its name and its resolution.
 - Zoom: the mouse wheel zooms up to 1600%, and dragging moves both pictures together. Both have the same size on the screen, so a picture with fewer pixels looks softer. If the files have different shapes, the right one fits into the left one without being stretched.
@@ -185,6 +185,8 @@ Drop both files, or click "Choose a file" in the bar. A third file takes the pla
 - PDFs: the slider goes through the pages of both files. If one file has fewer pages, a label says so.
 - Sounds: each one shows how loud it is over time. Switch between Left and Right while they play to hear the difference at the same moment.
 - Details: the type, size, resolution, length and codecs of both files. A value that differs is brighter.
+- Color at a point: point at the picture to see the color of both files there, with the pixels around it. Click to keep the point, and click it again to remove it. Click a color to copy it. "Difference" says if the eye can see it, and "Largest difference" is the number for red, green or blue, from 0 to 255. If one picture has more pixels, Morphite takes the mean color of the same area.
+- Differences: how many pixels are exactly the same, how many differ enough to see (a CIE 1976 distance of 2.3 or more), and the largest difference. Click "Differences" to see where they are. Black means the same, and brighter means more. Strength multiplies the differences, so that small ones show too. This needs two files with the same shape. Pictures of different sizes are compared at the smaller size, and very large ones at 6000 pixels on the longest side. A video has to stand still.
 
 The space bar plays videos and sounds here, and opens the large preview for pictures and PDFs. Left and Right go to another page or second. "Show Compare" in Settings, General hides the tool from the sidebar.
 

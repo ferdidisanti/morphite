@@ -232,9 +232,22 @@ pub fn header(path: &Path) -> Option<(u32, u32, u16, Option<Vec<u8>>)> {
         let (_, decoder) = wic_decoder(path).ok()?;
         let (mut w, mut h) = (0, 0);
         decoder.GetFrame(0).ok()?.GetSize(&mut w, &mut h).ok()?;
-        Some((w, h, 0, None))
+        Some((w, h, depth(path).unwrap_or(0), None))
     };
     own().ok().or_else(windows_codec)
+}
+
+/// The bits per channel of an AVIF or HEIC picture. Windows does not tell them.
+fn depth(path: &Path) -> Option<u16> {
+    use std::io::Read;
+    let mut start = vec![];
+    std::fs::File::open(path).ok()?.take(1 << 18).read_to_end(&mut start).ok()?;
+    if start.get(4..8)? != b"ftyp" {
+        return None;
+    }
+    // The name of the box, its version, the number of channels, and the bits of each one.
+    let at = start.windows(4).position(|w| w == b"pixi")?;
+    start.get(at + 9).map(|b| *b as u16).filter(|b| (1..=16).contains(b))
 }
 
 fn draw_svg(path: &Path) -> Res<DynamicImage> {

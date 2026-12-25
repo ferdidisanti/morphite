@@ -32,6 +32,12 @@ pub enum Hit {
     /// Compare: chooses the file of one side, and swaps both sides.
     Side(usize),
     Swap,
+    /// Compare: the picture shows the differences instead of the line, and how strong they look.
+    Differences(bool),
+    Strength(usize),
+    /// Compare: copies the color of one side, and forgets the point.
+    CopyColor(usize),
+    DropSpot,
     /// Shows or hides the recent files of a tool.
     Fold(Tool),
     /// Opens or closes a section of the details.
@@ -637,6 +643,10 @@ pub struct State {
     pub wave_after: Option<(PathBuf, Vec<f32>)>,
     /// The side of Compare that the next file takes.
     pub side: Option<usize>,
+    /// The side on which a single file stands.
+    pub alone: usize,
+    /// The colors and the differences of Compare.
+    pub eye: compare::Eye,
     pub before: Option<Loaded>,
     pub after: Option<Loaded>,
     /// Before and after, only while the user looks closely.
@@ -914,6 +924,8 @@ impl State {
             wave: None,
             wave_after: None,
             side: None,
+            alone: 0,
+            eye: Default::default(),
             before: None,
             after: None,
             full: [None, None],
@@ -1412,6 +1424,8 @@ impl State {
             self.files.retain(|f| compare::pair_of(f) == kind);
             self.files.truncate(2);
         }
+        self.alone = 0;
+        self.eye = Default::default();
         self.left_out.clear();
         self.sizes = self.files.iter().map(|f| std::fs::metadata(f).map_or(0, |m| m.len())).collect();
         self.marks = vec![Mark::Waiting; self.files.len()];
@@ -1473,8 +1487,16 @@ impl State {
     pub fn add_files(&mut self, files: Vec<PathBuf>) -> bool {
         let side = self.side.take();
         if self.compare() {
-            return match compare::join(&self.files, files, side) {
-                Ok(all) => self.set_files(all),
+            let alone = match self.files.len() {
+                0 => side.unwrap_or(0),
+                _ => self.alone,
+            };
+            return match compare::join(&self.files, files, side, alone) {
+                Ok(all) => {
+                    let any = self.set_files(all);
+                    self.alone = if self.files.len() == 1 { alone } else { 0 };
+                    any
+                }
                 Err(why) => {
                     self.status = Status::Failed(why.into());
                     false

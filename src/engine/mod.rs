@@ -2,6 +2,7 @@
 
 pub mod archive;
 mod data;
+pub mod differ;
 pub mod draft;
 pub mod effects;
 mod image;

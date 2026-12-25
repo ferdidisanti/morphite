@@ -553,6 +553,7 @@ impl Ui {
             }
             (Want::Still(path, n, _), Got::Still(picture)) => _ = s.stills.insert((path, n), picture),
             (Want::Tape(path), Got::Tape(all)) if s.files.contains(&path) => _ = s.tapes.insert(path, all),
+            (Want::Diff(a, at, b, then), Got::Diff(diff)) => s.eye.diff = Some(((a, at, b, then), diff)),
             (Want::WaveAfter(path), Got::Wave(all)) if s.files.get(1) == Some(&path) => s.wave_after = Some((path, all)),
             (Want::Wave(path), Got::Wave(all)) if s.files.get(s.selected) == Some(&path) => s.wave = Some((path, all)),
             _ => {}
@@ -1867,10 +1868,10 @@ impl Ui {
             Knob::Pan => {
                 let (from, center, top) = self.pan;
                 // A small tremble of the hand is still a click.
-                if s.editor.blank && (x - from.0).hypot(y - from.1) < 4.0 {
+                if (s.editor.blank || s.eye.taps) && (x - from.0).hypot(y - from.1) < 4.0 {
                     return;
                 }
-                s.editor.blank = false;
+                (s.editor.blank, s.eye.taps) = (false, false);
                 if s.scrolls() {
                     s.lens.center.0 = center.0 - (x - from.0) / s.scroll.wide.max(1.0);
                     return s.scroll_to(top - (y - from.1));
@@ -1975,6 +1976,7 @@ impl Ui {
             Knob::Ink => self.state.drop_ink(),
             Knob::Track => self.state.release_film(),
             Knob::Join(_) => self.state.drop_card(),
+            Knob::Pan if std::mem::take(&mut self.state.eye.taps) => self.state.choose_spot(self.pan.0),
             // A click next to the pages or the video goes back to the files.
             Knob::Pan if std::mem::take(&mut self.state.editor.blank) => self.show_large(false),
             Knob::Dial(_) | Knob::Pad => self.state.end_dial(),
@@ -1992,6 +1994,9 @@ impl Ui {
             return Some(if upright { IDC_SIZENS } else { IDC_SIZEWE });
         }
         let pulls = matches!(self.drag, Some((Knob::Ink, _)));
+        if self.hover[0] == Hit::Look && s.paired() && self.drag.is_none() {
+            return Some(IDC_CROSS);
+        }
         if !s.edits() || !pulls && self.hover[0] != Hit::Look {
             return None;
         }
@@ -2235,14 +2240,31 @@ impl Ui {
             Hit::Swap if self.state.paired() => {
                 let (split, zoom, center) = (self.state.lens.split, self.state.lens.zoom, self.state.lens.center);
                 let place = self.state.chosen_place;
+                let (shows, strength) = (self.state.eye.shows, self.state.eye.strength);
                 let files = self.state.files.iter().rev().cloned().collect();
                 self.stop_player();
                 self.state.set_files(files);
                 // Both files stay at the same spot and moment.
                 (self.state.lens.split, self.state.lens.zoom, self.state.lens.center) = (split, zoom, center);
                 self.state.chosen_place = place;
+                (self.state.eye.shows, self.state.eye.strength) = (shows, strength);
             }
             Hit::Swap => {}
+            Hit::Differences(on) => {
+                // A film has to stand still for this.
+                if on {
+                    self.stop_player();
+                }
+                self.state.eye.shows = on;
+            }
+            Hit::Strength(i) => self.state.eye.strength = i,
+            Hit::DropSpot => self.state.eye.spot = None,
+            Hit::CopyColor(i) => {
+                if let Some(color) = self.state.spot_colors().and_then(|s| s[i]) {
+                    copy_text(self.main, &compare::hex(color));
+                    self.state.eye.copied = Some(i);
+                }
+            }
             Hit::Step(step) => self.step_file(step),
             Hit::Recent(i) => {
                 let path = self.state.recent.get(i).map(|r| r.path.clone())?;
@@ -3012,23 +3034,25 @@ fn finish(hwnd: HWND, later: Option<Option<Later>>) {
                 Some(f) => (f.name, f.exts.to_vec()),
                 None => {
                     let tool = with(|ui| ui.state.tool).unwrap_or(Tool::Convert);
+                    let kind = with(|ui| ui.state.kind_wanted()).flatten();
                     let e = engine::engines();
                     let shown = FORMATS.iter().filter(|f| match tool {
                         Tool::Convert => true,
                         Tool::Compress => can_shrink(f, &e),
                         Tool::Merge => engine::merge::kind(f, &e).is_some(),
-                        Tool::Compare => compare::pair(f).is_some(),
+                        Tool::Compare => compare::pair(f).is_some_and(|p| kind.is_none_or(|k| k == p)),
                     });
                     ("All formats", shown.flat_map(|f| f.exts).copied().collect())
                 }
             };
-            if let Ok(files) = pick(hwnd, Some(pattern), true) {
+            let most = with(|ui| ui.state.most_files()).unwrap_or(usize::MAX);
+            if let Ok(files) = pick(hwnd, Some(pattern), most) {
                 with(|ui| ui.set_files(files));
             }
             with(|ui| ui.state.side = None);
         }
         Some(Later::PickFolder(tool)) => {
-            if let Ok(folders) = pick(hwnd, None, true) {
+            if let Ok(folders) = pick(hwnd, None, usize::MAX) {
                 with(|ui| {
                     folders.into_iter().for_each(|f| ui.state.settings.add_folder(tool, f));
                     ui.save_settings();
@@ -3036,7 +3060,7 @@ fn finish(hwnd: HWND, later: Option<Option<Later>>) {
             }
         }
         Some(Later::PickInstallFolder) => {
-            if let Some(mut folder) = pick(hwnd, None, false).ok().and_then(|mut f| f.pop()) {
+            if let Some(mut folder) = pick(hwnd, None, 1).ok().and_then(|mut f| f.pop()) {
                 // The program gets a folder of its own.
                 if !folder.file_name().is_some_and(|n| n.eq_ignore_ascii_case("Morphite")) {
                     folder.push("Morphite");
@@ -3063,7 +3087,7 @@ fn finish(hwnd: HWND, later: Option<Option<Later>>) {
         Some(Later::PickImage) => {
             let exts = FORMATS.iter().filter(|f| f.cat == crate::formats::Cat::Image && f.id != "svg");
             let pattern = ("Images", exts.flat_map(|f| f.exts).copied().collect());
-            let picked = pick(hwnd, Some(pattern), false).ok().and_then(|mut f| f.pop());
+            let picked = pick(hwnd, Some(pattern), 1).ok().and_then(|mut f| f.pop());
             with(|ui| {
                 if picked.is_some() {
                     ui.state.settings.image = picked;
@@ -3149,13 +3173,52 @@ fn pick_color(hwnd: HWND, now: u32) -> Option<u32> {
     chosen.then(|| swap(dialog.rgbResult.0))
 }
 
-/// The Windows dialog for choosing files. Without a filter (name and extensions), it chooses a folder.
-fn pick(hwnd: HWND, filter: Option<(&str, Vec<&str>)>, many: bool) -> Result<Vec<PathBuf>> {
+/// Keeps the dialog open if the user chooses too many files.
+#[windows::core::implement(IFileDialogEvents)]
+struct Limit(u32);
+
+impl IFileDialogEvents_Impl for Limit_Impl {
+    fn OnFileOk(&self, dialog: windows::core::Ref<IFileDialog>) -> Result<()> {
+        use windows::core::Interface;
+        unsafe {
+            let dialog = dialog.ok()?;
+            let count = dialog.cast::<IFileOpenDialog>()?.GetResults()?.GetCount()?;
+            if count <= self.0 {
+                return Ok(());
+            }
+            let owner = dialog.cast::<windows::Win32::System::Ole::IOleWindow>()?.GetWindow().ok();
+            let text = HSTRING::from(format!("You chose {count} files. Choose one or two."));
+            MessageBoxW(owner, &text, w!("Compare"), MB_OK | MB_ICONINFORMATION);
+            Err(S_FALSE.into())
+        }
+    }
+    fn OnFolderChanging(&self, _: windows::core::Ref<IFileDialog>, _: windows::core::Ref<IShellItem>) -> Result<()> {
+        Ok(())
+    }
+    fn OnFolderChange(&self, _: windows::core::Ref<IFileDialog>) -> Result<()> {
+        Ok(())
+    }
+    fn OnSelectionChange(&self, _: windows::core::Ref<IFileDialog>) -> Result<()> {
+        Ok(())
+    }
+    fn OnShareViolation(&self, _: windows::core::Ref<IFileDialog>, _: windows::core::Ref<IShellItem>) -> Result<FDE_SHAREVIOLATION_RESPONSE> {
+        Ok(FDESVR_DEFAULT)
+    }
+    fn OnTypeChange(&self, _: windows::core::Ref<IFileDialog>) -> Result<()> {
+        Ok(())
+    }
+    fn OnOverwrite(&self, _: windows::core::Ref<IFileDialog>, _: windows::core::Ref<IShellItem>) -> Result<FDE_OVERWRITE_RESPONSE> {
+        Ok(FDEOR_DEFAULT)
+    }
+}
+
+/// The Windows dialog for choosing files, at most `most`. Without a filter (name and extensions), it chooses folders.
+fn pick(hwnd: HWND, filter: Option<(&str, Vec<&str>)>, most: usize) -> Result<Vec<PathBuf>> {
     unsafe {
         let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
         let mut options = dialog.GetOptions()? | FOS_FORCEFILESYSTEM | FOS_DONTADDTORECENT;
         options |= if filter.is_none() { FOS_PICKFOLDERS } else { FOS_FILEMUSTEXIST };
-        if many {
+        if most > 1 {
             options |= FOS_ALLOWMULTISELECT;
         }
         dialog.SetOptions(options)?;
@@ -3164,6 +3227,10 @@ fn pick(hwnd: HWND, filter: Option<(&str, Vec<&str>)>, many: bool) -> Result<Vec
             let exts = HSTRING::from(exts.iter().map(|e| format!("*.{e}")).collect::<Vec<_>>().join(";"));
             let filter = COMDLG_FILTERSPEC { pszName: PCWSTR(name.as_ptr()), pszSpec: PCWSTR(exts.as_ptr()) };
             dialog.SetFileTypes(&[filter])?;
+        }
+        if (2..usize::MAX).contains(&most) {
+            let limit: IFileDialogEvents = Limit(most as u32).into();
+            dialog.Advise(&limit)?;
         }
         dialog.Show(Some(hwnd))?;
         let items = dialog.GetResults()?;
@@ -3357,7 +3424,8 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                         let hit = ui.hit(0, lparam);
                         ui.state.editor.mouse = ui.point(lparam);
                         // The circle of the eraser follows the mouse. The papers show the one next to it.
-                        if hit == Hit::Look && ui.state.editor.tool == InkTool::Eraser || matches!(hit, Hit::Slide(Knob::Paper | Knob::Track)) || ui.hover[0] == Hit::Slide(Knob::Track) {
+                        let reads = ui.state.paired() && ui.state.eye.spot.is_none();
+                        if hit == Hit::Look && (reads || ui.state.editor.tool == InkTool::Eraser) || matches!(hit, Hit::Slide(Knob::Paper | Knob::Track)) || ui.hover[0] == Hit::Slide(Knob::Track) {
                             redraw(hwnd);
                         }
                         ui.mouse_move(0, hwnd, hit);
@@ -3392,6 +3460,7 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                         },
                         hit => return ui.hold(hit, lparam).then_some(()),
                     };
+                    ui.state.eye.taps = knob == Knob::Pan && ui.state.paired();
                     ui.hold_slider(knob, lparam);
                     Some(())
                 });
@@ -3407,7 +3476,7 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                 let held = with(|ui| {
                     let over = ui.state.looks() && ui.drag.is_none() && ui.hit(0, lparam) == Hit::Look;
                     if over {
-                        ui.state.editor.blank = false;
+                        (ui.state.editor.blank, ui.state.eye.taps) = (false, false);
                         ui.hold_slider(Knob::Pan, lparam);
                     }
                     over
