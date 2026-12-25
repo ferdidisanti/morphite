@@ -375,7 +375,9 @@ pub fn drawn(c: &Canvas, hits: &mut Hits, s: &State, r: Rect, look: Look, part: 
         _ => part,
     };
     let warm = c.ease_on((knob, "warm"), hover || held.is_some());
-    let part = c.ease((knob, "part"), part.clamp(0.0, 1.0));
+    // The handle stays under the mouse. A typed number and a reset move it smoothly to its new place.
+    let part = part.clamp(0.0, 1.0);
+    let part = if held.is_some() { part } else { c.ease((knob, "part"), part) };
     c.fill(r, small_radius(c), c.t.ink(0.045 + 0.025 * warm));
     let at = track.x + track.w * if look == Look::FadeOut { 1.0 - part } else { part };
     let accent = c.t.accent.alpha(1.0);
