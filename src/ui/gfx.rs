@@ -607,12 +607,10 @@ impl Canvas<'_> {
         let step = (b.pixels.len() / 61).max(1);
         let mark = Mark::new(self.gfx.loaded).add(b.pixels.as_ptr() as u64).add((b.w as u64) << 32 | b.h as u64);
         let mark = b.pixels.iter().step_by(step).fold(mark, |m, p| m.add(*p as u64));
-        (Image { w: b.w, h: b.h, pixels: b.pixels.as_ptr() }, mark)
+        (Image { w: b.w, h: b.h, pixels: b.pixels.clone() }, mark)
     }
 
     /// Draws the picture. `fit` is 0 to fill the area, 1 to show the whole picture, 2 to stretch it.
-    /// Its pixels are read after the end of the layout. So the state must keep it until then, which is
-    /// true for all functions that draw a picture.
     pub fn picture(&self, b: &Backdrop, area: Rect, fit: i32) {
         self.whole_picture(b, self.image(b).1, area, fit);
     }
@@ -629,7 +627,7 @@ impl Canvas<'_> {
             rect(area.x + (area.w - w * k) / 2.0, area.y + (area.h - h * k) / 2.0, w * k, h * k)
         };
         if full(b) {
-            let image = Image { w: b.w, h: b.h, pixels: b.pixels.as_ptr() };
+            let image = Image { w: b.w, h: b.h, pixels: b.pixels.clone() };
             self.note(place, mark.add(13).rect(place), |_| What::Picture { image, place });
         }
     }
@@ -806,7 +804,7 @@ fn shrink(pixels: &[u32], w: usize, step: usize) -> Backdrop {
         }
         small.extend(sums.iter().map(|s| s[0] / s[4] | (s[1] / s[4]) << 8 | (s[2] / s[4]) << 16 | (s[3] / s[4]) << 24));
     }
-    Backdrop { w: sw as u32, h: sh as u32, pixels: small }
+    Backdrop { w: sw as u32, h: sh as u32, pixels: small.into() }
 }
 
 /// Three passes with a box, which look like a soft lens.
@@ -829,7 +827,7 @@ fn soften(mut b: Backdrop, radius: usize) -> Backdrop {
                 (0..4).for_each(|i| sum[i] = sum[i] + new[i] - old[i]);
             }
         }
-        b = Backdrop { w: h as u32, h: w as u32, pixels: out };
+        b = Backdrop { w: h as u32, h: w as u32, pixels: out.into() };
     }
     b
 }

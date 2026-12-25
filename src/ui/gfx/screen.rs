@@ -434,7 +434,7 @@ impl Screen {
         let size = D2D_SIZE_U { width: last(a.0, b.0, image.w).max(x + 1) - x, height: last(a.1, b.1, image.h).max(y + 1) - y };
         let properties = D2D1_BITMAP_PROPERTIES { pixelFormat: FORMAT, dpiX: 96.0, dpiY: 96.0 };
         // `Canvas` made sure that the picture has all its pixels.
-        let start = unsafe { image.pixels.add(y as usize * image.w as usize + x as usize) };
+        let start = unsafe { image.pixels.as_ptr().add(y as usize * image.w as usize + x as usize) };
         Ok((unsafe { t.CreateBitmap(size, Some(start.cast()), image.w * 4, &properties)? }, x, y))
     }
 }

@@ -5,6 +5,7 @@ use crate::engine::ink::{Paint, Seg};
 use std::collections::HashMap;
 use std::hash::Hasher;
 use std::ops::Range;
+use std::sync::Arc;
 use windows::Win32::Graphics::DirectWrite::IDWriteTextFormat;
 use windows_numerics::Matrix3x2;
 
@@ -62,12 +63,12 @@ impl Area {
     }
 }
 
-/// The pixels of a picture that lives in the state of the window.
-#[derive(Clone, Copy)]
+/// A picture that a step draws.
+#[derive(Clone)]
 pub struct Image {
     pub w: u32,
     pub h: u32,
-    pub pixels: *const u32,
+    pub pixels: Arc<Vec<u32>>,
 }
 
 pub enum What {

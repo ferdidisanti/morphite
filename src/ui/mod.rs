@@ -562,7 +562,7 @@ impl Ui {
         let limit = ((area.right - area.left).max(1) as u32, (area.bottom - area.top).max(1) as u32);
         std::thread::spawn(move || unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-            let loaded = engine::backdrop(&path, limit, blur as f32).map(|(w, h, pixels)| Backdrop { w, h, pixels });
+            let loaded = engine::backdrop(&path, limit, blur as f32).map(|(w, h, pixels)| Backdrop { w, h, pixels: pixels.into() });
             let raw = Box::into_raw(Box::new(loaded));
             if PostMessageW(Some(HWND(window as _)), WM_BACKDROP, WPARAM(request), LPARAM(raw as isize)).is_err() {
                 drop(Box::from_raw(raw));
@@ -795,7 +795,7 @@ impl Ui {
                     Drawing::Picture(p) if d.pages > 0 => {
                         s.leaves.retain(|n, _| *n < d.pages);
                         let list = if d.limit == loader::LEAF { &mut s.leaves } else { &mut s.sharp };
-                        let small = if d.limit == loader::LEAF { loader::smaller(&p, loader::TINY) } else { Backdrop { w: 0, h: 0, pixels: vec![] } };
+                        let small = if d.limit == loader::LEAF { loader::smaller(&p, loader::TINY) } else { Backdrop { w: 0, h: 0, pixels: vec![].into() } };
                         list.insert(d.place as u32, Leaf { id, limit: d.limit, picture: p, small });
                         (vec![], None)
                     }

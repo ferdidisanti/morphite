@@ -106,21 +106,23 @@ pub fn center(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
         }
     }
 
-    // One thin row at the bottom: where the files go, what happens, and the button. A small window needs two.
+    // One thin row at the bottom: where the files go, what happens, and the button. A small window can need two.
     let mut names = vec!["Original folder".to_string()];
     names.extend(s.folder_names());
     let mut tag = if w >= 640.0 { 58.0 } else { 0.0 };
-    let narrow = w < 560.0;
     let (go_text, hit, part) = now(s);
     let done = matches!(s.status, Status::Done(_));
+    let small = w < 560.0;
     // The button keeps its width while its text changes.
-    let mut go_w = (c.measure(&go_text, Medium, 13.0) + 36.0).clamp(if done { 136.0 } else { 190.0 }, 300.0);
+    let mut go_w = (c.measure(&go_text, Medium, 13.0) + 36.0).clamp(if done || small { 136.0 } else { 190.0 }, 300.0);
     let again = if done { 96.0 } else { 0.0 };
-    let words = words(s, hits);
+    let mut words = words(s, hits);
     let said = words.0.as_ref().map_or(0.0, |t| c.measure(&t.0, Medium, 12.5) + if done { 28.0 } else { 0.0 });
     // The folders leave the text some room, and the others go to the next row.
     let row_w = w - 2.0 * GAP;
-    let folders = if narrow { row_w } else { row_w - go_w - again - said.min(150.0) - 24.0 };
+    let alone = place_chips(c, &names, f32::MAX).0.last().map_or(0.0, |p| p.x + p.w);
+    let narrow = small && alone + go_w + again + 12.0 > row_w;
+    let folders = if narrow { row_w } else { row_w - go_w - again - if small { 12.0 } else { said.min(150.0) + 24.0 } };
     let (mut places, mut chips_h) = place_chips(c, &names, folders - tag);
     let mut chips_w = places.iter().map(|p| p.x + p.w).fold(0.0, f32::max) + tag;
     // A long message, such as the reason of a problem, gets its own line.
@@ -130,7 +132,11 @@ pub fn center(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
         places.clear();
         (left, tag, chips_w, chips_h) = (left + chips_w, 0.0, 0.0, CHIP);
     }
-    let long = said > left;
+    let mut long = said > left;
+    if long && matches!(s.status, Status::Idle) {
+        // A hint is not worth another row.
+        (words, long) = ((None, None), false);
+    }
     let extra = if long { 22.0 } else { 0.0 };
     let foot_h = 2.0 * GAP + extra + chips_h + if narrow { CHIP + GAP } else { 0.0 };
     let foot = rect(x, c.h - foot_h - 12.0, w, foot_h);

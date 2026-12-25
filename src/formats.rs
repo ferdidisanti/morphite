@@ -159,22 +159,27 @@ pub fn by_name(name: &str) -> Option<Fmt> {
     FORMATS.iter().find(|f| f.id == name || f.exts.contains(&name.as_str()))
 }
 
-/// Splits a file name into its stem and format. Handles double extensions such as `.tar.gz`.
-pub fn split_name(path: &Path) -> (String, Option<Fmt>) {
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let lower = name.to_lowercase();
+/// The length of the longest known extension of a file name, and its format.
+fn ending(name: &[u8]) -> Option<(usize, Fmt)> {
     let mut best: Option<(usize, Fmt)> = None;
     for fmt in FORMATS {
         for ext in fmt.exts {
-            let fits = lower.len() > ext.len() + 1
-                && lower.ends_with(ext)
-                && lower.as_bytes()[lower.len() - ext.len() - 1] == b'.';
+            let fits = name.len() > ext.len() + 1 && {
+                let (rest, end) = name.split_at(name.len() - ext.len());
+                rest.ends_with(b".") && end.eq_ignore_ascii_case(ext.as_bytes())
+            };
             if fits && best.is_none_or(|(len, _)| ext.len() > len) {
                 best = Some((ext.len(), fmt));
             }
         }
     }
-    match best {
+    best
+}
+
+/// Splits a file name into its stem and format. Handles double extensions such as `.tar.gz`.
+pub fn split_name(path: &Path) -> (String, Option<Fmt>) {
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    match ending(name.as_bytes()) {
         Some((len, fmt)) => {
             let mut cut = name.len().saturating_sub(len + 1);
             while !name.is_char_boundary(cut) {
@@ -187,7 +192,8 @@ pub fn split_name(path: &Path) -> (String, Option<Fmt>) {
 }
 
 pub fn detect(path: &Path) -> Option<Fmt> {
-    split_name(path).1
+    // The window asks this many times for each picture, so it makes no copy of the name.
+    ending(path.file_name()?.as_encoded_bytes()).map(|e| e.1)
 }
 
 /// Raster formats that PDF pages and slides can be drawn to.
