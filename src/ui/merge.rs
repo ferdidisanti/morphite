@@ -521,24 +521,26 @@ pub fn name_line(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect) {
 /// How much wider the name in the large preview is than its text.
 pub const TITLE_MORE: f32 = 36.0;
 
-/// The name of the new file at the top of the large preview. A click lets the user type another one.
-pub fn title(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, room: f32) {
+/// The name of the new file. A click on it lets the user type another one. `details` is the place that the click names.
+pub fn title(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect, size: f32, details: bool) {
     let name = panel::preview_name(s);
-    let ends = s.target.map(|t| format!(".{}", t.exts[0])).unwrap_or_default();
-    if let Some(edit) = s.edit.as_ref().filter(|e| e.knob == Knob::Name) {
+    let (x, room) = (r.x, r.w);
+    // In the details, the name can also be open for changes below its file.
+    if let Some(edit) = s.edit.as_ref().filter(|e| e.knob == Knob::Name && (!details || e.end)) {
         // The ending stays, so it is not a part of the field.
+        let ends = s.to().map(|t| format!(".{}", t.exts[0])).unwrap_or_default();
         let more = c.measure(&ends, Regular, 12.5) + 6.0;
         let wide = (c.measure(&edit.text, Regular, 12.5) + 26.0).max(140.0).min(room + 8.0 - more).max(40.0);
-        field(c, s, hits, rect(x - 8.0, 8.0, wide, 28.0), "", "", Knob::Name);
-        return c.text(&ends, rect(x + wide - 4.0, 8.0, more, 28.0), Regular, 12.5, Left, c.t.ink(DIM));
+        field(c, s, hits, rect(x - 8.0, r.y, wide, r.h), "", "", Knob::Name);
+        return c.text(&ends, rect(x + wide - 4.0, r.y, more, r.h), Regular, 12.5, Left, c.t.ink(DIM));
     }
-    let wide = (c.measure(&name, Medium, 14.0) + TITLE_MORE).min(room + 8.0);
-    let hover = s.running.is_none() && wide > 50.0 && hits.add(rect(x - 8.0, 8.0, wide, 28.0), Hit::Edit(Knob::Name, false));
+    let wide = (c.measure(&name, Medium, size) + TITLE_MORE).min(room + 8.0);
+    let hover = s.running.is_none() && wide > 50.0 && hits.add(rect(x - 8.0, r.y, wide, r.h), Hit::Edit(Knob::Name, details));
     if hover {
-        c.fill(rect(x - 8.0, 8.0, wide, 28.0), small_radius(c), c.t.ink(0.10));
-        c.icon('\u{E70F}', rect(x + wide - 32.0, 8.0, 20.0, 28.0), 11.0, c.t.ink(DIM));
+        c.fill(rect(x - 8.0, r.y, wide, r.h), small_radius(c), c.t.ink(0.10));
+        c.icon('\u{E70F}', rect(x + wide - 32.0, r.y, 20.0, r.h), 11.0, c.t.ink(DIM));
     }
-    c.text(&name, rect(x, 8.0, (wide - TITLE_MORE + 2.0).max(0.0), 28.0), Medium, 14.0, Left, c.t.ink(TEXT));
+    c.text(&name, rect(x, r.y, (wide - if hover { TITLE_MORE - 2.0 } else { 8.0 }).max(0.0), r.h), Medium, size, Left, c.t.ink(TEXT));
 }
 
 #[cfg(test)]

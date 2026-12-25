@@ -231,6 +231,11 @@ impl Item {
 /// The name of the new file without its ending. An empty wish takes the name of the first file.
 /// Windows does not allow some characters and names.
 pub fn stem(wish: &str, first: &Path, to: Fmt) -> String {
+    clean_name(wish, to).unwrap_or_else(|| format!("{}-merged", formats::split_name(first).0))
+}
+
+/// The name that the user typed, without its ending and without what Windows does not allow. `None` if nothing is left.
+pub fn clean_name(wish: &str, to: Fmt) -> Option<String> {
     let mut name: String = wish.chars().filter(|c| !c.is_control() && !r#"<>:"/\|?*"#.contains(*c)).collect();
     name.truncate(name.trim_end().len());
     for ext in to.exts {
@@ -242,14 +247,14 @@ pub fn stem(wish: &str, first: &Path, to: Fmt) -> String {
     }
     let name = name.trim().trim_end_matches(['.', ' ']);
     if name.is_empty() {
-        return format!("{}-merged", formats::split_name(first).0);
+        return None;
     }
     let device = name.split('.').next().unwrap_or("").trim_end().to_uppercase();
     let numbered = |d: &str| device.strip_prefix(d).is_some_and(|n| n.len() == 1 && n.chars().all(|c| c.is_ascii_digit()));
     if matches!(device.as_str(), "CON" | "PRN" | "AUX" | "NUL") || numbered("COM") || numbered("LPT") {
-        return format!("_{name}");
+        return Some(format!("_{name}"));
     }
-    name.to_string()
+    Some(name.to_string())
 }
 
 /// What Merge makes. The first file decides it.

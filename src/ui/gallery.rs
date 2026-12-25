@@ -3,7 +3,7 @@
 use super::editor;
 use super::gfx::{Color, Align::*, Backdrop, Canvas, Font::*, Rect, rect};
 use super::loader::Want;
-use super::state::{Hit, Mark, State, file_size};
+use super::state::{Hit, Knob, Mark, State, file_size};
 use super::view::*;
 use crate::engine::merge::Kind;
 use crate::engine::pages::Layout;
@@ -380,7 +380,10 @@ fn tile(c: &mut Canvas, s: &State, hits: &mut Hits, i: usize, r: Rect) {
         c.fill(place, 4.0, BLACK.alpha(0.58));
         c.text(&badge, place, Medium, 10.5, Center, WHITE.alpha(0.92));
     }
-    let any = hover || over_cross || over_turn;
+    let label = rect(r.x - 2.0, r.y + r.h + 2.0, r.w + 4.0, 20.0);
+    let renames = !s.merge() && s.running.is_none();
+    let over_name = renames && hits.add(label, Hit::Rename(i));
+    let any = hover || over_cross || over_turn || over_name;
     if any && s.running.is_none() {
         c.circle(cross.x + 12.0, cross.y + 12.0, 11.0, BLACK.alpha(if over_cross { 0.85 } else { 0.6 }));
         c.icon(glyph::REMOVE, cross, 9.0, WHITE.alpha(0.95));
@@ -401,9 +404,18 @@ fn tile(c: &mut Canvas, s: &State, hits: &mut Hits, i: usize, r: Rect) {
         c.icon(icon, rect(x - 11.0, y - 11.0, 22.0, 22.0), 11.0, color);
     }
 
-    let name = file.file_name().unwrap_or_default().to_string_lossy();
-    let ink = c.t.ink(if hover || i == s.selected { TEXT } else { DIM + 0.16 });
-    c.text(&name, rect(r.x - 2.0, r.y + r.h + 3.0, r.w + 4.0, 18.0), Regular, 12.0, Center, ink);
+    let typed = s.edit.as_ref().is_some_and(|e| e.knob == Knob::Name && !e.end) && i == s.selected && !s.merge() && !s.large;
+    let ink = c.t.ink(if any || i == s.selected { TEXT } else { DIM + 0.16 });
+    if typed {
+        super::merge::field(c, s, hits, rect(label.x, label.y - 1.0, label.w, 23.0), "", "", Knob::Name);
+    } else if over_name {
+        // The pencil shows that a click changes the name.
+        c.fill(label, 5.0, c.t.ink(0.12));
+        c.icon('\u{E70F}', rect(label.x + label.w - 20.0, label.y, 16.0, label.h), 10.0, c.t.ink(DIM));
+        c.text(&s.shown_name(i), rect(label.x + 6.0, label.y, label.w - 28.0, label.h), Regular, 12.0, Left, ink);
+    } else {
+        c.text(&s.shown_name(i), rect(label.x, label.y + 1.0, label.w, 18.0), Regular, 12.0, Center, ink);
+    }
     let mut about = file_size(s.sizes.get(i).copied().unwrap_or(0));
     if s.compress() && s.made.get(i).is_some_and(Option::is_some) {
         let (old, new) = (s.sizes.get(i).copied().unwrap_or(0), s.new_sizes[i]);

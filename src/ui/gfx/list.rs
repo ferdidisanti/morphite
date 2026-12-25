@@ -54,6 +54,22 @@ impl Area {
         Area::new(self.left.max(b.left), self.top.max(b.top), self.right.min(b.right), self.bottom.min(b.bottom))
     }
 
+    /// What is left of it without `b`, in up to four parts.
+    fn without(&self, b: Area) -> Vec<Area> {
+        let c = self.cut(b);
+        if c.empty() {
+            return if self.empty() { vec![] } else { vec![*self] };
+        }
+        let mut parts = vec![
+            Area::new(self.left, self.top, self.right, c.top),
+            Area::new(self.left, c.bottom, self.right, self.bottom),
+            Area::new(self.left, c.top, c.left, c.bottom),
+            Area::new(c.right, c.top, self.right, c.bottom),
+        ];
+        parts.retain(|a| !a.empty());
+        parts
+    }
+
     fn join(&self, b: Area) -> Area {
         Area::new(self.left.min(b.left), self.top.min(b.top), self.right.max(b.right), self.bottom.max(b.bottom))
     }
@@ -93,8 +109,25 @@ pub struct Step {
     /// The pixels that it can change.
     pub bounds: Area,
     pub clip: Area,
-    /// Stands for everything that changes how it looks.
+    /// Stands for everything that changes how it looks, without the part of the window that it is cut to.
     pub mark: u64,
+}
+
+impl Step {
+    /// True if nothing below it shows in this part of the window.
+    pub fn covers(&self, part: Area, scale: f32) -> bool {
+        let inside = self.bounds.cut(part) == part;
+        inside
+            && match &self.what {
+                What::Erase => true,
+                What::Fill { shape, radius, color } if color.3 >= 1.0 => {
+                    // The corners and the soft edges let something through.
+                    let a = Area::around(shape.inset(*radius, *radius), scale);
+                    Area::new(a.left + 2, a.top + 2, a.right - 2, a.bottom - 2).cut(part) == part
+                }
+                _ => false,
+            }
+    }
 }
 
 /// Everything that one picture of a window draws.
@@ -187,11 +220,13 @@ impl std::fmt::Write for Mark {
 const EXTRA: i64 = 24_000;
 
 /// The areas where two pictures of the same window differ.
-/// A step that both have in the same order leaves the same pixels, so only the others count.
+/// A step that both have in the same order leaves the same pixels, so only the others count. One that is only cut to
+/// another part, such as a picture under the line between before and after, changes the pixels that just one part has.
 pub fn changes(old: &[(u64, Area)], new: &[Step]) -> Vec<Area> {
-    let start = old.iter().zip(new).take_while(|(a, b)| a.0 == b.mark).count();
+    let same = |a: &(u64, Area), b: &Step| a.0 == b.mark && a.1 == b.bounds;
+    let start = old.iter().zip(new).take_while(|(a, b)| same(a, b)).count();
     let (old, new) = (&old[start..], &new[start..]);
-    let end = old.iter().rev().zip(new.iter().rev()).take_while(|(a, b)| a.0 == b.mark).count();
+    let end = old.iter().rev().zip(new.iter().rev()).take_while(|(a, b)| same(a, b)).count();
     let (old, new) = (&old[..old.len() - end], &new[..new.len() - end]);
     let mut areas = vec![];
     // The places of each step in the old picture, the last one first.
@@ -210,6 +245,7 @@ pub fn changes(old: &[(u64, Area)], new: &[Step]) -> Vec<Area> {
         match found {
             Some(i) => {
                 old[next..i].iter().for_each(|o| add(&mut areas, o.1));
+                old[i].1.without(step.bounds).into_iter().chain(step.bounds.without(old[i].1)).for_each(|a| add(&mut areas, a));
                 next = i + 1;
             }
             None => add(&mut areas, step.bounds),
@@ -253,6 +289,18 @@ mod tests {
         // The same steps in another order can cover each other in another way.
         assert_eq!(find(&[1, 3, 2, 4]), [2]);
         assert_eq!(find(&[]), [1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn another_cut_changes_only_the_difference() {
+        let cut = |x| Step { bounds: Area::new(0, 0, x, 1000), ..step(1, 0) };
+        let old = [(1, cut(500).bounds)];
+        assert_eq!(changes(&old, &[cut(510)]), [Area::new(500, 0, 510, 1000)]);
+        assert_eq!(changes(&old, &[cut(490)]), [Area::new(490, 0, 500, 1000)]);
+        assert!(changes(&old, &[cut(500)]).is_empty());
+        let (a, b) = (Area::new(0, 0, 10, 10), Area::new(2, 3, 5, 6));
+        assert_eq!(a.without(b).iter().map(Area::size).sum::<i64>(), 91);
+        assert_eq!((a.without(a).len(), a.without(Area::new(20, 0, 30, 10))), (0, vec![a]));
     }
 
     #[test]

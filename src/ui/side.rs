@@ -41,7 +41,6 @@ pub fn options(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect) {
     }
     y = methods(c, s, hits, x, y, w);
     y = controls(c, s, hits, x, y, w);
-    y = editor::background(c, s, hits, x, y, w);
 
     hits.range = None;
     c.unclip();

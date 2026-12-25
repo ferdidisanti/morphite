@@ -83,10 +83,12 @@ pub fn preview_name(s: &State) -> String {
     if s.compare() {
         return compare::title(s);
     }
-    let path = if s.merge() { s.made.first().cloned().flatten() } else { s.files.get(s.selected).cloned() };
-    match (path, s.target) {
+    if !s.merge() {
+        return s.shown_name(s.selected);
+    }
+    match (s.made.first().cloned().flatten(), s.target) {
         (Some(p), _) => p.file_name().unwrap_or_default().to_string_lossy().into_owned(),
-        (None, Some(to)) if s.merge() => format!("{}.{}", s.merge_name(), to.exts[0]),
+        (None, Some(to)) => format!("{}.{}", s.merge_name(), to.exts[0]),
         _ => "New file".into(),
     }
 }
@@ -215,7 +217,9 @@ pub fn wave(c: &mut Canvas, s: &State, hits: &mut Hits, view: Rect, all: &[f32],
     let r = rect(view.x, view.y + (view.h - h) / 2.0, view.w, h);
     c.fill(r, small_radius(c), c.t.ink(0.04));
     // In a merge, a click opens the editor.
-    if !s.merge() {
+    if s.merge() && s.large {
+        hits.add(r, Hit::Modal);
+    } else if !s.merge() {
         hits.add(r, Hit::Slide(Knob::Place));
     }
     let inner = r.inset(8.0, 8.0);
@@ -405,6 +409,10 @@ fn no_picture(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect, large: bool) 
     if let Some(text) = file.and_then(|f| s.facts.get(f)).and_then(|f| f.text.as_ref()) {
         let inner = r.inset(if large { 24.0 } else { 10.0 }, if large { 20.0 } else { 8.0 });
         c.fill(r, small_radius(c), c.t.ink(0.04));
+        if large {
+            // A click on the text must not close the preview.
+            hits.add(r, Hit::Modal);
+        }
         c.paragraph(text, inner, if large { 13.0 } else { 9.0 }, c.t.ink(DIM));
         return;
     }
@@ -577,7 +585,11 @@ pub fn details_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect, 
 
     // Preview.
     if file.is_some() {
-        title(c, &preview_name(s), y);
+        if s.merge() {
+            title(c, &preview_name(s), y);
+        } else {
+            super::merge::title(c, s, hits, rect(x, y + 7.0, w, 28.0), 13.5, true);
+        }
         y += 38.0;
         let ratio = facts.as_ref().map_or(1.5, |f| if f.ratio > 0.0 { f.ratio } else { 1.5 });
         let first = s.files.first().and_then(|f| s.facts.get(f)).map_or(1.5, |f| if f.ratio > 0.0 { f.ratio } else { 1.5 });
@@ -1001,6 +1013,28 @@ fn timeline_button(c: &Canvas, hits: &mut Hits, r: Rect, on: bool) {
 
 pub fn large_preview(c: &mut Canvas, s: &mut State, hits: &mut Hits) {
     hits.add(rect(0.0, TITLE_HEIGHT, c.w, c.h - TITLE_HEIGHT), Hit::Large(false));
+    let side = large_parts(c, s, hits);
+    let end = match side {
+        w if w > 0.0 => c.w - w,
+        // Compare has the button that closes the preview here. The others have the one that makes the file.
+        _ if s.compare() => c.w - 182.0,
+        _ => c.w - 188.0 - editor::EXPORT,
+    };
+    let button = rect(end - 44.0, 8.0, 36.0, 28.0);
+    let ink = if s.editor.top.is_some() { c.t.ink } else { preview_ink(c, s) };
+    let old = std::mem::replace(&mut c.t.ink, ink);
+    if s.look_menu {
+        c.fill(button, small_radius(c), c.t.accent.alpha(0.26));
+    }
+    icon_button(c, hits, button, glyph::SETTINGS, 14.0, Hit::LookMenu(!s.look_menu));
+    c.t.ink = old;
+    if s.look_menu {
+        look_menu(c, s, hits, button);
+    }
+}
+
+/// Draws the file with everything around it. Returns the width of the options.
+fn large_parts(c: &mut Canvas, s: &mut State, hits: &mut Hits) -> f32 {
     preview_back(c, s);
     let ink = preview_ink(c, s);
     if s.merge() && s.in_pages() {
@@ -1044,29 +1078,23 @@ pub fn large_preview(c: &mut Canvas, s: &mut State, hits: &mut Hits) {
             super::home::small_export(c, s, hits, rect(c.w - 188.0 - editor::EXPORT, 8.0, editor::EXPORT, 28.0));
         }
         c.t.ink = ink;
-        super::merge::title(c, s, hits, left, (end - left).max(0.0));
+        super::merge::title(c, s, hits, rect(left, 8.0, (end - left).max(0.0), 28.0), 14.0, false);
         c.t.ink = old;
-        return;
+        return s.editor.options.w;
     }
     // Compare has its options next to its pictures. The other tools have them at the side.
     let side = if s.compare() || !s.settings.on(Flag::EditorOptions) { 0.0 } else { (s.settings.num(Num::OptionsWidth) as f32).min(c.w - 330.0) };
     let room = c.w - side;
     if s.compare() {
-        c.text(&preview_name(s), rect(20.0, 8.0, c.w - 240.0, 28.0), Medium, 14.0, Left, ink.alpha(TEXT));
+        c.text(&preview_name(s), rect(20.0, 8.0, c.w - 284.0, 28.0), Medium, 14.0, Left, ink.alpha(TEXT));
     } else {
-        // A click next to the picture must not close the options.
-        hits.add(rect(0.0, TITLE_HEIGHT, room, c.h - TITLE_HEIGHT), Hit::Modal);
         let light = c.t.accent.alpha(0.13);
         c.shade(rect(0.0, 0.0, room, TITLE_HEIGHT), 0.0, light, light.alpha(0.03));
         let old = std::mem::replace(&mut c.t.ink, ink);
         editor::back(c, s, hits);
         let left = editor::title_at(0.0, false);
         let wide = (editor::title_end(c, side) - left).max(0.0);
-        if s.merge() {
-            super::merge::title(c, s, hits, left, wide);
-        } else {
-            c.text(&preview_name(s), rect(left, 8.0, wide, 28.0), Medium, 14.0, Left, c.t.ink(TEXT));
-        }
+        super::merge::title(c, s, hits, rect(left, 8.0, wide, 28.0), 14.0, false);
         c.t.ink = old;
         if side == 0.0 {
             super::home::small_export(c, s, hits, rect(c.w - 188.0 - editor::EXPORT, 8.0, editor::EXPORT, 28.0));
@@ -1089,4 +1117,5 @@ pub fn large_preview(c: &mut Canvas, s: &mut State, hits: &mut Hits) {
     if side > 0.0 {
         editor::side_panel(c, s, hits, side);
     }
+    side
 }

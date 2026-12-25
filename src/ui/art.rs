@@ -793,7 +793,10 @@ pub fn tones(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, w: f32)
     let accent = c.t.accent.alpha(1.0);
     let zero = y + TONES / 2.0;
     let dials = [(Dial::Bass, "Bass"), (Dial::Middle, "Middle"), (Dial::Treble, "Treble")];
-    let parts = dials.map(|d| c.ease((d.1, "tone"), s.film_dial_part(d.0).unwrap_or(0.5)));
+    // While the mouse holds a handle, it is where the mouse is.
+    let held = s.held.is_some_and(|h| h.0 == Knob::Tones);
+    let parts = dials.map(|d| s.film_dial_part(d.0).unwrap_or(0.5));
+    let parts = [0, 1, 2].map(|i| if held { parts[i] } else { c.ease((dials[i].1, "tone"), parts[i]) });
     let high = |t: f32| {
         // Each handle lifts its own range, and the ranges flow into each other.
         let bell = |i: usize| (-((t - tone_place(i)) * 4.6).powi(2)).exp();

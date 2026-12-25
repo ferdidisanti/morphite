@@ -474,7 +474,7 @@ impl Canvas<'_> {
         }
         let mut list = self.list.borrow_mut();
         let what = what(&mut list);
-        list.steps.push(Step { what, bounds, clip, mark: mark.area(bounds).done() });
+        list.steps.push(Step { what, bounds, clip, mark: mark.done() });
     }
 
     /// The value on its way to `to`. The same `key` always means the same thing in this window.
@@ -639,7 +639,7 @@ impl Canvas<'_> {
         let blur = blur * self.scale;
         // A blurred picture needs few pixels.
         let step = ((blur / 3.0) as usize).clamp(1, 12);
-        let from = self.list.get_mut().steps.iter().fold(Mark::new(0), |m, s| m.add(s.mark)).done();
+        let from = self.list.get_mut().steps.iter().fold(Mark::new(0), |m, s| m.add(s.mark).area(s.bounds)).done();
         match &mut self.gfx.frost {
             Some(_) if fresh => {}
             // The same window gives the same picture.
@@ -734,6 +734,19 @@ impl Canvas<'_> {
     fn draw_text(&mut self, text: &str, r: Rect, other: Option<&str>, font: Font, size: f32, align: Align, wrap: bool, c: Color) {
         if self.blind || text.is_empty() {
             return;
+        }
+        let (mut r, mut align) = (r, align);
+        if !wrap && other.is_none() {
+            // A line with enough room looks the same in any width, so its layout serves for all of them.
+            let wide = self.gfx.measure(text, font, size);
+            if wide < r.w && !text.ends_with(' ') {
+                let left = match align {
+                    Align::Left => 0.0,
+                    Align::Center => (r.w - wide) / 2.0,
+                    Align::Right => r.w - wide,
+                };
+                (r.x, r.w, align) = (r.x + left, wide.ceil() + 1.0, Align::Left);
+            }
         }
         let Ok((format, key)) = self.gfx.format(other, font, size, align, wrap) else { return };
         let key = key.nums(&[r.w, r.h]).text(text);

@@ -26,6 +26,7 @@ mod web;
 use crate::formats::{self, Engines, Family, Fmt};
 use options::Options;
 use crate::settings::{Num, Settings};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, RwLock};
@@ -41,6 +42,8 @@ pub struct Plan {
     pub to: Option<Fmt>,
     pub options: Options,
     pub settings: Settings,
+    /// The names that the user typed for some of the new files, without their endings.
+    pub names: HashMap<PathBuf, String>,
 }
 
 pub struct Outcome {
@@ -234,6 +237,9 @@ fn convert(file: &Path, plan: &Plan, cancel: &AtomicBool, progress: &(dyn Fn(f32
         if limit == 0 && lossless_method(settings, from) {
             options.quality = 100;
         }
+    }
+    if let Some(name) = plan.names.get(file).and_then(|n| merge::clean_name(n, to)) {
+        stem = name;
     }
     let options = &options;
     let out_dir = settings.out_dir.clone().unwrap_or_else(|| src.parent().unwrap_or(Path::new(".")).to_path_buf());

@@ -157,6 +157,7 @@ struct Ui {
     /// The picture file and the blur that were loaded last.
     picture: Option<(PathBuf, i32)>,
     picture_request: usize,
+    rolling: Option<Rolling>,
     started: std::time::Instant,
     /// The size of the files in the running batch.
     before: u64,
@@ -168,6 +169,32 @@ type Played = (Vec<engine::merge::Item>, Vec<i32>, (usize, u32), String);
 
 /// Everything that changes the preview of a merge: the files, the options, the place, and the size of the picture.
 type Wish = (Vec<engine::merge::Item>, Vec<i32>, At, u32);
+
+/// What the mouse wheel moves. The numbers are pixels, or steps of a zoom around a place.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Roll {
+    Menu,
+    Found,
+    Settings,
+    Thumbs,
+    Options,
+    Pages,
+    Aside,
+    Sidebar,
+    Details,
+    Files,
+    Film,
+    FilmZoom(f32),
+    Zoom(f32, f32),
+}
+
+/// A turn of the wheel on its way: what it moves, how much is left, and the time of the last step.
+type Rolling = (Roll, f32, std::time::Instant);
+
+/// The part of the way that a turn of the wheel goes in this time.
+fn roll_part(time: std::time::Duration) -> f32 {
+    1.0 - (-time.as_secs_f32() / 0.045).exp()
+}
 
 /// Work that opens a dialog or sends messages. It runs after the state is free again.
 enum Later {
@@ -310,6 +337,7 @@ pub fn run(mode: Mode) -> Result<()> {
             glass: None,
             picture: None,
             picture_request: 0,
+            rolling: None,
             started: std::time::Instant::now(),
             before: 0,
         };
@@ -582,6 +610,7 @@ impl Ui {
     }
 
     fn paint_main(&mut self) {
+        let rolls = self.roll_on(false);
         let theme = self.theme();
         let mut hits = view::Hits::new(self.hover[0]);
         let maximized = unsafe { IsZoomed(self.main).as_bool() };
@@ -597,7 +626,7 @@ impl Ui {
             }
         });
         self.areas[0] = hits.areas;
-        Pace::painted(self.main, moves);
+        Pace::painted(self.main, moves || rolls);
         if self.state.setup.is_some() {
             return;
         }
@@ -1108,6 +1137,7 @@ impl Ui {
             s.chosen_place = Some(s.scroll.page as f64);
         }
         s.large = on && !s.files.is_empty();
+        s.look_menu = false;
         if !s.large {
             s.lens.zoom = 1.0;
             s.sharp.clear();
@@ -1141,7 +1171,7 @@ impl Ui {
         let to = if s.compress() { None } else { Some(s.target?) };
         let mut settings = s.settings.clone();
         settings.out_dir = s.out_dir().clone();
-        Some(engine::Plan { to, options: s.active_options(), settings })
+        Some(engine::Plan { to, options: s.active_options(), settings, names: s.names.clone() })
     }
 
     /// Call this after a change of the options.
@@ -1191,6 +1221,7 @@ impl Ui {
     }
 
     fn paint_popup(&mut self) {
+        let rolls = self.roll_on(true);
         let theme = self.theme();
         let mut hits = view::Hits::new(self.hover[1]);
         let state = &self.state;
@@ -1203,7 +1234,103 @@ impl Ui {
             None => {}
         });
         self.areas[1] = hits.areas;
-        Pace::painted(self.popup, moves);
+        Pace::painted(self.popup, moves || rolls);
+    }
+
+    /// What a turn of the wheel at this place moves, and how far.
+    fn wheel(&self, x: f32, y: f32, delta: f32, ctrl: bool, shift: bool) -> Option<(Roll, f32)> {
+        let s = &self.state;
+        Some(if s.menu.is_some() {
+            (Roll::Menu, -delta * view::ROW * 2.0)
+        } else if s.page.is_some() && matches!(self.hover[0], Hit::Found(_)) {
+            (Roll::Found, -delta * view::FOUND * 2.0)
+        } else if s.page.is_some() {
+            (Roll::Settings, -delta * 90.0)
+        } else if s.large && s.editor.side.contains(x, y) {
+            (Roll::Thumbs, -delta * 110.0)
+        } else if s.large && s.timed() && s.editor.film.area.contains(x, y) {
+            if ctrl {
+                (Roll::FilmZoom(x), delta * 1.25f32.ln())
+            } else if self.drag.is_none() {
+                (Roll::Film, -delta * 90.0)
+            } else {
+                return None;
+            }
+        } else if s.large && s.editor.options.contains(x, y) {
+            (Roll::Options, -delta * 70.0)
+        } else if s.large || s.paired() && s.lens.view.contains(x, y) {
+            // While the mouse holds the picture or the line, the wheel would move it away.
+            if self.drag.is_some() {
+                return None;
+            }
+            // A document scrolls, and zooms with Ctrl, as in a PDF reader. Shift moves it to the side.
+            if s.scrolls() && shift {
+                (Roll::Aside, -delta * 90.0)
+            } else if s.scrolls() && !ctrl {
+                (Roll::Pages, -delta * 120.0)
+            } else {
+                (Roll::Zoom(x, y), delta * 1.2f32.ln())
+            }
+        } else if x < s.side_w {
+            (Roll::Sidebar, -delta * 60.0)
+        } else if s.scroll.room > 0.0 && s.scroll.area.contains(x, y) {
+            (Roll::Pages, -delta * 90.0)
+        } else if s.panel_area.contains(x, y) {
+            (Roll::Details, -delta * 70.0)
+        } else {
+            (Roll::Files, -delta * 80.0)
+        })
+    }
+
+    /// Moves something by a turn of the wheel, at once or in small steps over the next pictures.
+    fn roll(&mut self, what: Roll, by: f32, smooth: bool) {
+        // The place of the mouse can change during a zoom.
+        let same = |old: &Rolling| std::mem::discriminant(&old.0) == std::mem::discriminant(&what);
+        let left = match self.rolling.take() {
+            // A turn back stops the way forth.
+            Some(old) if same(&old) && old.1 * by > 0.0 => old.1,
+            _ => 0.0,
+        };
+        if smooth && !self.gfx.motion.get_mut().off {
+            // The first step comes with the next picture.
+            let start = std::time::Instant::now().checked_sub(std::time::Duration::from_millis(8));
+            self.rolling = start.map(|t| (what, left + by, t));
+        } else {
+            self.roll_by(what, left + by);
+        }
+    }
+
+    /// Goes the next step of a turn of the wheel. Returns true if there is more to go.
+    fn roll_on(&mut self, popup: bool) -> bool {
+        let Some((what, left, at)) = self.rolling.filter(|r| (r.0 == Roll::Menu) == popup) else { return false };
+        let now = std::time::Instant::now();
+        let step = left * roll_part(now - at);
+        let near = if matches!(what, Roll::Zoom(..) | Roll::FilmZoom(_)) { 0.002 } else { 0.5 };
+        let done = (left - step).abs() < near;
+        self.rolling = (!done).then_some((what, left - step, now));
+        self.roll_by(what, if done { left } else { step });
+        !done
+    }
+
+    fn roll_by(&mut self, what: Roll, by: f32) {
+        let s = &mut self.state;
+        let to = |at: &mut f32, room: f32| *at = (*at + by).clamp(0.0, room.max(0.0));
+        match what {
+            Roll::Menu => s.edit_menu(|m| m.scroll += by),
+            // The next paint keeps it inside the list.
+            Roll::Found => s.find.scroll += by,
+            Roll::Settings => to(&mut s.page_scroll, s.page_room),
+            Roll::Thumbs => to(&mut s.editor.side_at, s.editor.side_room),
+            Roll::Options => to(&mut s.editor.options_at, s.editor.options_room),
+            Roll::Pages => s.scroll_pages(by),
+            Roll::Aside => s.lens.center.0 += by / s.scroll.wide.max(1.0),
+            Roll::Sidebar => to(&mut s.side_scroll, s.side_room),
+            Roll::Details => to(&mut s.panel_scroll, s.panel_room),
+            Roll::Files => to(&mut s.files_scroll, s.files_room),
+            Roll::Film => s.scroll_film(by),
+            Roll::FilmZoom(x) => s.zoom_film(by.exp() as f64, Some(x)),
+            Roll::Zoom(x, y) => s.zoom_look(s.lens.zoom * by.exp(), Some((x, y))),
+        }
     }
 
     /// The mouse position of a message, in pixels at 100% zoom.
@@ -1805,7 +1932,9 @@ impl Ui {
         let text = match knob {
             Knob::Num(Num::MergeSheet) => s.sheet().to_string(),
             Knob::Num(num) => num.range().number(s.settings.num(num)),
-            Knob::Name => s.merge_name(),
+            Knob::Name if s.merge() => s.merge_name(),
+            Knob::Name if s.files.is_empty() => return,
+            Knob::Name => s.new_name(s.selected),
             Knob::Part => s.part(s.selected).0.to_string(),
             Knob::Preset(i) => s.settings.presets.get(i).map(|p| p.name.clone()).unwrap_or_default(),
             Knob::Option(Control::Range) => {
@@ -1851,8 +1980,16 @@ impl Ui {
             }
             let s = &mut self.state;
             if edit.knob == Knob::Name {
-                s.name = edit.text.trim().into();
-                s.outdate();
+                if s.merge() {
+                    s.name = edit.text.trim().into();
+                    s.outdate();
+                } else {
+                    s.rename(&edit.text);
+                    // The name changes no picture and no size, so only finished files go off the list.
+                    if s.last.is_some() {
+                        self.options_changed();
+                    }
+                }
             } else if let Err(e) = s.set_part(&edit.text) {
                 s.status = Status::Failed(e);
             } else if matches!(s.status, Status::Failed(_)) {
@@ -1984,7 +2121,10 @@ impl Ui {
             Knob::Track => return s.drag_film(x, y),
             Knob::Join(_) => return s.drag_card(x, y),
             Knob::Pad => return s.drag_pad(r, x, y),
-            Knob::Tones => return s.drag_tones(r, y),
+            Knob::Tones => {
+                s.held = Some((knob, 0.0));
+                return s.drag_tones(r, y);
+            }
             Knob::Spot => return s.drag_spot(r, x, y),
             Knob::Paper => return s.settings.set_num(Num::MergePaper, merge::paper_at(r, (x, y))),
             Knob::Pages => {
@@ -2316,6 +2456,11 @@ impl Ui {
             Hit::Modal | Hit::Look | Hit::Off(_) => {}
             Hit::File(i) => self.select_file(i),
             Hit::Edit(knob, end) => self.start_edit(knob, end),
+            Hit::Rename(i) => {
+                self.select_file(i);
+                self.start_edit(Knob::Name, false);
+            }
+            Hit::LookMenu(on) => self.state.look_menu = on,
             Hit::Record(action) => self.state.recording = Some(action).filter(|a| self.state.recording != Some(*a)),
             Hit::LookZoom(step) => self.zoom_look(step),
             Hit::Forget(i) => self.state.forget(i),
@@ -2638,6 +2783,11 @@ impl Ui {
             }
             return None;
         }
+        if key == VK_ESCAPE && self.state.look_menu && self.state.menu.is_none() && self.state.page.is_none() {
+            self.state.look_menu = false;
+            self.redraw();
+            return None;
+        }
         let writes = self.state.editor.typing.is_some() && self.state.menu.is_none();
         if writes {
             self.text_key(key, pressed);
@@ -2706,17 +2856,18 @@ impl Ui {
             // Keys without Ctrl or Alt type into the search field of the settings.
             _ if self.state.page.is_some() && bare && !(0x70..=0x87).contains(&key.0) => {}
             _ if found.is_some() => return self.act(found?),
+            // As in Explorer.
+            VK_F2 if bare && self.state.page.is_none() && !self.state.compare() => self.start_edit(Knob::Name, false),
             VK_UP | VK_DOWN | VK_PRIOR | VK_NEXT | VK_HOME | VK_END if self.state.large && self.state.scrolls() => {
-                let s = &mut self.state;
-                let page = s.scroll.area.h * 0.9;
-                s.scroll_pages(match key {
-                    VK_UP => -60.0,
-                    VK_DOWN => 60.0,
-                    VK_PRIOR => -page,
-                    VK_NEXT => page,
-                    VK_HOME => f32::MIN,
-                    _ => f32::MAX,
-                });
+                let page = self.state.scroll.area.h * 0.9;
+                match key {
+                    VK_UP => self.roll(Roll::Pages, -60.0, true),
+                    VK_DOWN => self.roll(Roll::Pages, 60.0, true),
+                    VK_PRIOR => self.roll(Roll::Pages, -page, true),
+                    VK_NEXT => self.roll(Roll::Pages, page, true),
+                    VK_HOME => self.roll(Roll::Pages, f32::MIN, false),
+                    _ => self.roll(Roll::Pages, f32::MAX, false),
+                }
                 self.redraw();
             }
             _ if bare && self.state.edits() && !self.state.tape() && editor::TOOLS.iter().any(|t| t.1 as u16 == key.0) => {
@@ -3587,6 +3738,7 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
             }
             WM_LBUTTONDOWN => {
                 let hit = with(|ui| {
+                    ui.rolling = None;
                     let hit = ui.hit(0, lparam);
                     ui.commit_edit();
                     if !matches!(hit, Hit::Record(_)) {
@@ -3678,50 +3830,9 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                     let mut p = POINT { x: lparam.0 as i16 as i32, y: (lparam.0 >> 16) as i16 as i32 };
                     let _ = ScreenToClient(hwnd, &mut p);
                     let (x, y) = (p.x as f32 / scale(hwnd), p.y as f32 / scale(hwnd));
-                    if ui.state.menu.is_some() {
-                        ui.state.edit_menu(|m| m.scroll -= delta * view::ROW * 2.0);
-                    } else if ui.state.page.is_some() && matches!(ui.hover[0], Hit::Found(_)) {
-                        // The next paint keeps it inside the list.
-                        ui.state.find.scroll -= delta * view::FOUND * 2.0;
-                    } else if ui.state.page.is_some() {
-                        ui.state.page_scroll = (ui.state.page_scroll - delta * 90.0).clamp(0.0, ui.state.page_room);
-                    } else if ui.state.large && ui.state.editor.side.contains(x, y) {
-                        let e = &mut ui.state.editor;
-                        e.side_at = (e.side_at - delta * 110.0).clamp(0.0, e.side_room);
-                    } else if ui.state.large && ui.state.timed() && ui.state.editor.film.area.contains(x, y) {
-                        if wparam.0 & 8 != 0 {
-                            ui.state.zoom_film(1.25f64.powf(delta as f64), Some(x));
-                        } else if ui.drag.is_none() {
-                            ui.state.scroll_film(-delta * 90.0);
-                        }
-                    } else if ui.state.large && ui.state.editor.options.contains(x, y) {
-                        let e = &mut ui.state.editor;
-                        e.options_at = (e.options_at - delta * 70.0).clamp(0.0, e.options_room);
-                    } else if ui.state.large || ui.state.paired() && ui.state.lens.view.contains(x, y) {
-                        // While the mouse holds the picture or the line, the wheel would move it away.
-                        if ui.drag.is_none() {
-                            let s = &mut ui.state;
-                            // A document scrolls, and zooms with Ctrl (the 8), as in a PDF reader.
-                            if s.scrolls() && wparam.0 & 4 != 0 {
-                                // Shift moves it to the side.
-                                s.lens.center.0 -= delta * 90.0 / s.scroll.wide.max(1.0);
-                            } else if s.scrolls() && wparam.0 & 8 == 0 {
-                                s.scroll_pages(-delta * 120.0);
-                            } else {
-                                s.zoom_look(s.lens.zoom * 1.2f32.powf(delta), Some((x, y)));
-                            }
-                        }
-                    } else {
-                        let s = &mut ui.state;
-                        if x < s.side_w {
-                            s.side_scroll = (s.side_scroll - delta * 60.0).clamp(0.0, s.side_room);
-                        } else if s.scroll.room > 0.0 && s.scroll.area.contains(x, y) {
-                            s.scroll_pages(-delta * 90.0);
-                        } else if s.panel_area.contains(x, y) {
-                            s.panel_scroll = (s.panel_scroll - delta * 70.0).clamp(0.0, s.panel_room);
-                        } else {
-                            s.files_scroll = (s.files_scroll - delta * 80.0).clamp(0.0, s.files_room);
-                        }
+                    if let Some((what, by)) = ui.wheel(x, y, delta, wparam.0 & 8 != 0, wparam.0 & 4 != 0) {
+                        // Two fingers on a touchpad send small steps, which are smooth on their own.
+                        ui.roll(what, by, delta.fract() == 0.0);
                     }
                     ui.redraw();
                 });
