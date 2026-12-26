@@ -379,8 +379,8 @@ pub fn footer(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect) {
     let all = rect(r.x + 16.0, r.y + 11.0, r.w - 32.0, 32.0);
     let plate = |c: &mut Canvas, b: Rect, hover: bool, on: bool| {
         let (fill, edge) = if on { (c.t.accent.alpha(if hover { 0.34 } else { 0.24 }), c.t.accent.alpha(0.6)) } else { (c.t.ink(if hover { 0.14 } else { 0.07 }), c.t.ink(if hover { 0.24 } else { 0.13 })) };
-        c.fill(b, small_radius(c), fill);
-        c.stroke(b, small_radius(c), edge);
+        c.fill(b, round(b), fill);
+        c.stroke(b, round(b), edge);
     };
     let mut left = all;
     if s.options_changed() {

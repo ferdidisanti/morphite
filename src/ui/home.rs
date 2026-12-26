@@ -103,7 +103,7 @@ pub fn center(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
     // One thin row at the bottom: where the files go, what happens, and the button. A small window can need two.
     let mut names = vec!["Original folder".to_string()];
     names.extend(s.folder_names());
-    let mut tag = if w >= 640.0 { 58.0 } else { 0.0 };
+    let mut tag = if w >= 640.0 { 54.0 } else { 0.0 };
     let (go_text, hit, part) = now(s);
     let done = matches!(s.status, Status::Done(_));
     let small = w < 560.0;
@@ -113,7 +113,7 @@ pub fn center(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
     let mut words = words(s, hits);
     let said = words.0.as_ref().map_or(0.0, |t| c.measure(&t.0, Medium, 12.5) + if done { 28.0 } else { 0.0 });
     // The folders leave the text some room, and the others go to the next row.
-    let row_w = w;
+    let row_w = w - 2.0 * INSET;
     let alone = place_chips(c, &names, f32::MAX).0.last().map_or(0.0, |p| p.x + p.w);
     let narrow = small && alone + go_w + again + 12.0 > row_w;
     let folders = if narrow { row_w } else { row_w - go_w - again - if small { 12.0 } else { said.min(150.0) + 24.0 } };
@@ -132,38 +132,41 @@ pub fn center(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
         (words, long) = ((None, None), false);
     }
     let extra = if long { 22.0 } else { 0.0 };
-    let foot_h = extra + chips_h + if narrow { CHIP + GAP } else { 0.0 };
-    let foot = rect(x, c.h - foot_h - 12.0, w, foot_h);
+    // The button is a little higher than the folders, and both have the same middle.
+    let lower = if narrow { 0.0 } else { (GO - CHIP) / 2.0 };
+    let foot_h = extra + chips_h + if narrow { GO + GAP } else { 2.0 * lower };
+    let foot = rect(x + INSET, c.h - foot_h - 18.0, row_w, foot_h);
 
     let top = y + bar.h + 10.0;
-    let stage = rect(x, top, w, (foot.y - 10.0 - top).max(100.0));
+    let stage = rect(x, top, w, (foot.y - 16.0 - top).max(100.0));
     c.fill(stage, c.t.radius, c.t.base.mix(c.t.ink, 0.03).alpha(c.t.panel));
     c.stroke(stage, c.t.radius, c.t.ink(0.07));
-    gallery::gallery(c, s, hits, rect(x + 8.0, top + 10.0, w - 12.0, stage.h - 10.0 - 46.0));
-    let line = top + stage.h - 40.0;
-    list_row(c, s, hits, rect(x + 10.0, line, w - 20.0, 30.0));
+    gallery::gallery(c, s, hits, rect(x + 8.0, top + 10.0, w - 12.0, stage.h - 10.0 - 56.0));
+    let line = top + stage.h - INSET - 30.0;
+    list_row(c, s, hits, rect(x + INSET, line, row_w, 30.0));
 
-    let (at, mut y) = (x, foot.y);
+    let (at, mut y) = (foot.x, foot.y);
     if long {
-        say(c, words, rect(at + 4.0, y - 2.0, row_w - 8.0, 20.0), done);
-        y += extra;
+        say(c, words, rect(at + 2.0, y - 2.0, row_w - 4.0, 20.0), done);
+        y += extra + lower;
     } else {
+        y += lower;
         say(c, words, rect(at + chips_w + if places.is_empty() { 6.0 } else { 14.0 }, y, left.max(0.0), CHIP), done);
     }
     if tag > 0.0 {
-        c.text("Save to", rect(at + 6.0, y, tag, CHIP), Regular, 12.5, Left, c.t.ink(DIM));
+        c.text("Save to", rect(at + 2.0, y, tag, CHIP), Regular, 12.5, Left, c.t.ink(DIM));
     }
     folder_chips(c, s, hits, at + tag, y, &names, &places);
-    let line = foot.y + foot.h - CHIP;
+    let line = foot.y + foot.h - GO;
     if narrow {
         go_w = row_w - if done { again + 6.0 } else { 0.0 };
     }
-    let go = rect(x + w - go_w, line, go_w, CHIP);
+    let go = rect(foot.x + foot.w - go_w, line, go_w, GO);
     if done {
         // A second button, for the next files.
-        let r = rect(go.x - again - 6.0, line, again, CHIP);
+        let r = rect(go.x - again - 6.0, line, again, GO);
         let hover = hits.add(r, Hit::New);
-        c.fill(r, small_radius(c), c.t.ink(if hover { 0.16 } else { 0.08 }));
+        c.fill(r, round(r), c.t.ink(if hover { 0.16 } else { 0.08 }));
         c.text("Start over", r, Medium, 12.5, Center, c.t.ink(TEXT));
     }
     go_button(c, s, hits, go, &go_text, hit, part);
@@ -251,8 +254,11 @@ fn aim(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect) {
     art::drawn(c, hits, s, room, art::Look::Rise, part, steps, knob);
 }
 
+/// The space between the edges of the file area and the rows of buttons in it and below it.
+const INSET: f32 = 14.0;
 /// The height of the folders and of the button, and the space between their rows.
-const CHIP: f32 = 37.0;
+const CHIP: f32 = 30.0;
+const GO: f32 = 36.0;
 const GAP: f32 = 9.0;
 
 /// Places the folders in rows. The last one is the plus button.
@@ -277,7 +283,7 @@ fn folder_chips(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, name
         let r = rect(x + place.x, y + place.y, place.w, place.h);
         let Some(name) = names.get(i) else {
             let hover = hits.add(r, Hit::AddFolder);
-            c.fill(r, small_radius(c), c.t.ink(if hover { 0.12 } else { 0.05 }));
+            c.fill(r, round(r), c.t.ink(if hover { 0.12 } else { 0.05 }));
             c.icon(glyph::ADD, r, 11.0, c.t.ink(if hover { TEXT } else { DIM }));
             continue;
         };
@@ -287,9 +293,9 @@ fn folder_chips(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, name
         };
         let hover = hits.add(r, Hit::Folder(i));
         let held = s.folder_drag.as_ref().is_some_and(|d| d.moved && d.index == i);
-        c.fill(r, small_radius(c), if selected { c.t.accent.alpha(0.26) } else { c.t.ink(if hover { 0.12 } else { 0.05 }) });
+        c.fill(r, round(r), if selected { c.t.accent.alpha(0.26) } else { c.t.ink(if hover { 0.12 } else { 0.05 }) });
         if held {
-            c.stroke(r, small_radius(c), c.t.accent);
+            c.stroke(r, round(r), c.t.accent);
         }
         let ink = c.t.ink(if selected || hover { TEXT } else { DIM });
         c.icon(glyph::FOLDER, rect(r.x + 9.0, r.y, 18.0, r.h), 13.0, ink);
@@ -302,7 +308,7 @@ fn folder_chips(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, name
 fn list_row(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect) {
     let count = s.files.len();
     let text = format!("{count} file{}, {}", if count == 1 { "" } else { "s" }, file_size(s.sizes.iter().sum()));
-    let mut wide = c.measure(&text, Regular, 12.5) + 22.0;
+    let mut wide = c.measure(&text, Regular, 12.5) + 18.0;
     let mut x = r.x;
     if s.running.is_none() {
         // The options are at the side of the large preview.
@@ -325,7 +331,7 @@ fn list_row(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect) {
         }
     }
     if wide > 0.0 {
-        c.text(&text, rect(r.x + 6.0, r.y, wide, r.h), Regular, 12.5, Left, c.t.ink(DIM));
+        c.text(&text, rect(r.x + 2.0, r.y, wide, r.h), Regular, 12.5, Left, c.t.ink(DIM));
     }
 }
 
@@ -348,9 +354,9 @@ fn go_button(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect, text: &str, hi
     let accent = c.t.accent.alpha(1.0);
     if let Some(part) = part {
         let part = c.ease("done part", part);
-        c.fill(r, small_radius(c), accent.alpha(0.24));
+        c.fill(r, round(r), accent.alpha(0.24));
         c.clip(rect(r.x, r.y, r.w * part, r.h));
-        c.fill(r, small_radius(c), accent);
+        c.fill(r, round(r), accent);
         c.unclip();
         // The name of the color under the text changes along the way, so the text has a plain ink.
         let ink = if part > 0.5 { accent.contrast() } else { c.t.ink(TEXT) };
@@ -411,13 +417,13 @@ pub fn export(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect) {
         // The next files. An editor may still hold work, so it has no such button.
         let r = rect(go.x, go.y, 92.0, go.h);
         let hover = hits.add(r, Hit::New);
-        c.fill(r, small_radius(c), c.t.ink(if hover { 0.16 } else { 0.08 }));
+        c.fill(r, round(r), c.t.ink(if hover { 0.16 } else { 0.08 }));
         c.text("Start over", r, Medium, 13.0, Center, c.t.ink(TEXT));
         (go.x, go.w) = (go.x + 98.0, go.w - 98.0);
     }
     if hit == Hit::AddFiles && !s.files.is_empty() {
         // One file as it is would only become a copy.
-        c.fill(go, small_radius(c), c.t.ink(0.06));
+        c.fill(go, round(go), c.t.ink(0.06));
         return c.text("Nothing has changed yet", go, Medium, 13.0, Center, c.t.ink(DIM));
     }
     if let Some(to) = s.target.filter(|_| hit == Hit::Start) {
