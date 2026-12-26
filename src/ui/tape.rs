@@ -129,11 +129,13 @@ pub fn rows_of(s: &State, tab: usize) -> Vec<Row> {
 /// The effects of a sound with the options of the chosen one, and its pitch.
 fn effect_rows(s: &State) -> Vec<Row> {
     let mut rows = vec![Row::Effects(false)];
+    if s.effect_now(false).kind > 0 {
+        rows.push(Row::Note(film::PULL));
+    }
     let tunes = EFFECTS[s.effect_now(false).kind].tunes;
     if !tunes.is_empty() {
         rows.push(Row::Pad);
         rows.extend(tunes.iter().enumerate().map(|(i, t)| Row::Slider(t.name, Dial::Tune(i))));
-        rows.extend(film::effect_times(false));
     }
     rows.push(Row::Slider("Pitch in semitones", Dial::Pitch));
     rows
@@ -174,7 +176,7 @@ pub fn effects(c: &mut Canvas, s: &State, hits: &mut Hits, look: bool, x: f32, y
     let list = if look { LOOKS } else { EFFECTS };
     for (i, Effect { name, .. }) in list.iter().enumerate() {
         let r = rect(x + (i % columns) as f32 * (wide + GAP), y + (i / columns) as f32 * (high + 26.0), wide, high);
-        let hover = hits.add(rect(r.x, r.y, r.w, high + 20.0), Hit::Do(if look { Do::Look(i) } else { Do::Effect(i) }));
+        let hover = hits.add(rect(r.x, r.y, r.w, high + 20.0), Hit::Slide(Knob::Effect(look, i)));
         let on = now == i;
         c.fill(r, 5.0, if on { c.t.accent.alpha(0.22) } else { c.t.ink(if hover { 0.10 } else { 0.055 }) });
         if on {
@@ -186,6 +188,14 @@ pub fn effects(c: &mut Canvas, s: &State, hits: &mut Hits, look: bool, x: f32, y
         c.text(name, rect(r.x - 3.0, r.y + high + 1.0, wide + 6.0, 20.0), Regular, 11.0, Center, c.t.ink(if on || hover { TEXT } else { DIM + 0.1 }));
     }
     list.len().div_ceil(columns) as f32 * (high + 26.0)
+}
+
+/// The card of an effect while the mouse drags it.
+pub fn effect_tile(c: &Canvas, look: bool, kind: usize, r: Rect) {
+    c.fill(r, 5.0, c.t.base.mix(c.t.accent, 0.4).alpha(0.95));
+    c.stroke(r, 5.0, c.t.ink(0.9));
+    let (x, y, ink) = (r.x + r.w / 2.0, r.y + r.h / 2.0, c.t.ink(TEXT));
+    if look { look_picture(c, kind, x, y, ink) } else { effect_picture(c, kind, x, y, ink) }
 }
 
 fn effect_picture(c: &Canvas, effect: usize, x: f32, y: f32, ink: Color) {
@@ -544,7 +554,6 @@ pub fn clip(c: &mut Canvas, s: &mut State, cuts: &[Cut], clips: &[(Track, Rect)]
     } else {
         c.fill(rect(r.x, middle - 0.5, r.w, 1.0), 0.0, c.t.ink(0.3));
     }
-    film::effect_line(c, t.effect, track.len, r, r.y + NAME - 1.5);
     let mut words = vec![film::file_name(cut), panel::precise(track.len + 1e-6)];
     if t.speed != 100 {
         words.push(format!("{}x", t.speed as f64 / 100.0));
@@ -554,9 +563,6 @@ pub fn clip(c: &mut Canvas, s: &mut State, cuts: &[Cut], clips: &[(Track, Rect)]
     }
     if t.back {
         words.push("Backwards".into());
-    }
-    if t.effect.kind > 0 {
-        words.push(EFFECTS[t.effect.kind].name.into());
     }
     let left = r.x.max(view.x) + 9.0;
     let room = (r.x + r.w).min(view.x + view.w) - left - 9.0;

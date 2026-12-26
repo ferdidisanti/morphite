@@ -447,8 +447,9 @@ pub fn row(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, mut y: f32, w: f3
             let at = fixed.iter().position(|o| o.0 == value).or((0..fixed.len()).min_by(|a, b| near(a).total_cmp(&near(b)))).unwrap_or(0);
             let last = fixed.len() - 1;
             let knob = Knob::Num(num);
-            art::drawn(c, hits, s, rect(x, y, w, art::DRAWN), art::look_of(s, knob), at as f32 / last as f32, last as i32, knob);
-            y += art::DRAWN + 14.0;
+            let high = art::tall(s, knob, art::DRAWN);
+            art::drawn(c, hits, s, rect(x, y, w, high), art::look_of(s, knob), at as f32 / last as f32, last as i32, knob);
+            y += high + 14.0;
         }
         Row::Shape(name, num) => {
             label(c, name, y);
@@ -458,15 +459,15 @@ pub fn row(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, mut y: f32, w: f3
             y += 26.0 + shapes(c, s, hits, x, y + 26.0, w, num) + 14.0;
         }
         Row::Sheet(name, num) => {
-            label(c, name, y);
             let (now, stops) = (s.sheet(), s.sheet_stops());
             if stops.len() < 2 {
+                label(c, name, y);
                 c.text("1", rect(x, y, w, 22.0), Regular, 12.5, Right, c.t.ink(DIM));
                 return y + 34.0;
             }
-            let names: Vec<String> = stops.iter().map(|n| n.to_string()).collect();
-            let items: Vec<_> = stops.iter().zip(&names).map(|(n, name)| (*n, name.as_str(), *n == now, Hit::Set(num, *n as i32))).collect();
-            y += 26.0 + art::cards(c, hits, x, y + 26.0, w, num, &items) + 13.0;
+            let last = stops.len() - 1;
+            let at = stops.iter().position(|n| *n == now).unwrap_or(0);
+            y += art::named(c, s, hits, x, y, w, name, &now.to_string(), at as f32 / last as f32, last as i32, art::DRAWN, Knob::Num(num));
         }
         Row::Switch(name, flag) => {
             y += art::switch(c, hits, x, y, w, sign(flag), name, "", s.settings.on(flag), Hit::Toggle(flag)) + 8.0;

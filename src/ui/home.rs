@@ -2,13 +2,13 @@
 
 use super::art;
 use super::gfx::{Align::*, Canvas, Color, Font::*, Rect, rect};
-use super::state::{Expected, Hit, Knob, MenuKind, QUALITY_STEPS, State, Status, file_size, less, quality_place};
+use super::state::{Expected, Hit, Knob, MenuKind, QUALITY_STEPS, State, Status, file_size, less, quality_place, tool_flag};
 use super::view::*;
 use super::{gallery, panel};
 use crate::engine::merge::Kind;
 use crate::engine::options::{Control, goal_text, place_of};
 use crate::formats::{Cat, by_name};
-use crate::settings::{Flag, Num, Tool};
+use crate::settings::{Num, Tool};
 
 /// The strip at the top: the sign and the name of the open tool. Without the sidebar it has the signs of all tools.
 /// Returns where it ends.
@@ -52,13 +52,7 @@ pub fn strip(c: &mut Canvas, s: &State, hits: &mut Hits, area: Rect) {
 
 /// The tools that the settings let the sidebar show. The open one is always there.
 pub fn shown_tools(s: &State) -> Vec<Tool> {
-    let flag = |tool: Tool| match tool {
-        Tool::Convert => None,
-        Tool::Compress => Some(Flag::Compress),
-        Tool::Merge => Some(Flag::Merge),
-        Tool::Compare => Some(Flag::Compare),
-    };
-    art::TOOLS.into_iter().filter(|t| s.tool == *t || flag(*t).is_none_or(|f| s.settings.on(f))).collect()
+    art::TOOLS.into_iter().filter(|t| s.tool == *t || s.settings.on(tool_flag(*t))).collect()
 }
 
 pub fn center(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {

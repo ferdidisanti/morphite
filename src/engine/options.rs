@@ -155,15 +155,39 @@ impl Control {
             Control::Kbps => (32, 320),
             Control::Dpi => (36, 1200),
             Control::Limit => (1, 10000),
-            Control::Goal => (10, 10_000_000),
+            Control::Goal => (1, 1_000_000_000),
             Control::Range => (0, 0),
         }
     }
 }
 
+/// The stops for the largest size of a new file in KB: round numbers from `low` on, and `high` as the last one.
+pub fn goal_stops(low: u32, high: u32) -> Vec<u32> {
+    let (low, high) = (low.max(1) as u64, high.max(1) as u64);
+    // Two digits are enough for the last one.
+    let mut unit = 1;
+    while high / unit >= 100 {
+        unit *= 10;
+    }
+    let last = high / unit * unit;
+    let mut list = vec![];
+    let mut ten = 1;
+    while ten <= last {
+        list.extend([10, 15, 20, 30, 40, 50, 60, 80].map(|n| n * ten / 10).into_iter().filter(|v| *v >= low && *v * 20 <= last * 19));
+        ten *= 10;
+    }
+    list.push(last);
+    list.dedup();
+    list.into_iter().map(|v| v as u32).collect()
+}
+
 /// A size such as "500 KB" or "2.5 MB". Counts in thousands, like the limits of web sites.
 pub fn goal_text(goal: u32) -> String {
-    if goal < 1000 { format!("{goal} KB") } else { format!("{} MB", goal as f64 / 1000.0) }
+    match goal {
+        0..1000 => format!("{goal} KB"),
+        1000..1_000_000 => format!("{} MB", goal as f64 / 1000.0),
+        _ => format!("{} GB", goal as f64 / 1_000_000.0),
+    }
 }
 
 /// The bit rate of compressed sound for a quality. 0 is the highest quality.
@@ -323,6 +347,10 @@ mod tests {
     #[test]
     fn small_sizes_count_in_thousands() {
         assert_eq!([500, 1000, 2500].map(goal_text), ["500 KB", "1 MB", "2.5 MB"]);
+        assert_eq!((goal_text(10_000_000), goal_stops(5, 102)), ("10 GB".into(), vec![5, 6, 8, 10, 15, 20, 30, 40, 50, 60, 80, 100]));
+        let large = goal_stops(1_000_000, 10_737_418);
+        assert_eq!((large[0], large.last()), (1_000_000, Some(&10_000_000)));
+        assert_eq!((goal_stops(1, 0), goal_stops(1, 3)), (vec![1], vec![1, 2, 3]));
         let o = Options { goal: 200, ..Default::default() };
         assert_eq!((o.limit_bytes(), o.limit_text()), (200_000, "200 KB".into()));
         assert!(sound_rate(0) > sound_rate(75) && sound_rate(75) > sound_rate(10));

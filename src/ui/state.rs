@@ -211,6 +211,8 @@ pub enum Knob {
     Paper,
     /// A type of transition. The mouse drags it to the timeline.
     Join(usize),
+    /// An effect of a picture (true) or of a sound, which the mouse can drag there too.
+    Effect(bool, usize),
     /// The picture of an effect, the curve of the tones, and the place of a clip in the frame.
     Pad,
     Tones,
@@ -230,6 +232,28 @@ pub fn quality_place(quality: u32) -> f32 {
 /// The quality at a place on the slider.
 pub fn quality_at(part: f32) -> u32 {
     10 + (part.clamp(0.0, 1.0) * QUALITY_STEPS as f32).round() as u32 * 5
+}
+
+/// The setting that shows a tool in the sidebar.
+pub fn tool_flag(tool: Tool) -> Flag {
+    match tool {
+        Tool::Convert => Flag::Convert,
+        Tool::Compress => Flag::Compress,
+        Tool::Merge => Flag::Merge,
+        Tool::Compare => Flag::Compare,
+    }
+}
+
+/// The tool that opens at the start: the last one, if the settings show it.
+fn start_tool(settings: &Settings) -> Tool {
+    let last = super::art::TOOLS[settings.num(Num::LastTool) as usize];
+    // Without any tool in the sidebar, Convert opens.
+    if settings.on(tool_flag(last)) { last } else { first_tool(settings).unwrap_or(Tool::Convert) }
+}
+
+/// The first tool that the settings show.
+fn first_tool(settings: &Settings) -> Option<Tool> {
+    super::art::TOOLS.into_iter().find(|t| settings.on(tool_flag(*t)))
 }
 
 /// The setting that folds the recent files of a tool in the sidebar.
@@ -875,8 +899,8 @@ impl State {
         }
         State {
             recent: if settings.on(Flag::Remember) { load_recent() } else { vec![] },
+            tool: start_tool(&settings),
             settings,
-            tool: Tool::Convert,
             left_out: vec![],
             files: vec![],
             target: None,
@@ -1136,9 +1160,13 @@ impl State {
             return false;
         }
         let to = if slot > i { slot - 1 } else { slot };
+        if !self.editor.film.cuts.is_empty() {
+            self.editor.save();
+        }
         let (file, size) = (self.files.remove(i), self.sizes.remove(i));
         self.files.insert(to, file);
         self.sizes.insert(to, size);
+        self.fit_cuts();
         self.selected = match self.selected {
             s if s == i => to,
             s if i < s && s <= to => s - 1,
@@ -1375,9 +1403,16 @@ impl State {
         stops.iter().rev().find(|s| **s <= half).or(stops.first()).copied().unwrap_or(1000)
     }
 
+    /// The tool to open after the settings hid the open one. A tool with files stays until the user opens another.
+    pub fn next_tool(&self) -> Option<Tool> {
+        let hidden = !self.settings.on(tool_flag(self.tool));
+        first_tool(&self.settings).filter(|_| hidden && self.running.is_none() && self.files.is_empty() && self.left_out.is_empty())
+    }
+
     /// Opens the other tool. The files stay, if it can use them.
     pub fn set_tool(&mut self, tool: Tool) {
         self.tool = tool;
+        self.settings.set_num(Num::LastTool, tool as i32);
         let mut all = std::mem::take(&mut self.files);
         all.append(&mut self.left_out);
         let (mut good, mut other): (Vec<_>, Vec<_>) = all.into_iter().partition(|f| self.accepts(f));
@@ -1503,6 +1538,7 @@ impl State {
         self.editor.inks.retain(|i| self.files.contains(&i.0));
         self.editor.papers.retain(|p| self.files.contains(&p.0));
         self.editor.turns.retain(|t| self.files.contains(&t.0));
+        self.fit_cuts();
         self.editor.forget();
         if self.files.is_empty() {
             self.name.clear();
@@ -1893,8 +1929,30 @@ impl State {
         }
     }
 
+    /// The smallest and the largest size in KB that make sense for the files. The largest file decides.
+    fn goal_ends(&self) -> Option<(u32, u32)> {
+        self.to()?;
+        let (i, size) = self.sizes.iter().copied().enumerate().max_by_key(|s| s.1).filter(|s| s.1 > 0)?;
+        let file = self.files.get(i)?;
+        let kb = size as f64 / 1000.0;
+        let seconds = self.facts.get(file).map_or(0.0, |f| f.seconds);
+        // A film with less than 300 kbps, or a sound with less than 32, would not be worth keeping.
+        let (part, rate) = match detect(file).map(|f| f.cat) {
+            Some(Cat::Video) => (0.1, 37.5),
+            Some(Cat::Audio) => (0.1, 4.0),
+            _ => (0.05, 0.0),
+        };
+        let low = (kb * part).max(seconds * rate).min(kb / 2.0);
+        // Another format can need more room than the file has now.
+        let high = if self.compress() { kb } else { kb * 2.0 };
+        Some((low as u32, high.min(1e9) as u32))
+    }
+
     /// The stops of an option for the selected file.
     pub fn stops(&self, control: Control) -> Vec<u32> {
+        if control == Control::Goal && let Some((low, high)) = self.goal_ends() {
+            return options::goal_stops(low, high);
+        }
         self.to().map_or(vec![], |to| control.stops_below(to, self.sizes(), self.full(control)))
     }
 
@@ -2036,7 +2094,7 @@ impl State {
         let first = Settings::default();
         let (flags, nums, paints): (&[Flag], &[Num], &[Paint]) = match page {
             0 => (
-                &[Flag::Sidebar, Flag::Panel, Flag::Compress, Flag::Merge, Flag::Compare, Flag::OpenWhenDone, Flag::Sound, Flag::Strip, Flag::Quiet, Flag::Remember],
+                &[Flag::Sidebar, Flag::Panel, Flag::Convert, Flag::Compress, Flag::Merge, Flag::Compare, Flag::OpenWhenDone, Flag::Sound, Flag::Strip, Flag::Quiet, Flag::Remember],
                 &[Num::SideWidth, Num::PanelWidth],
                 &[],
             ),
@@ -2061,10 +2119,10 @@ impl State {
                 ],
                 &[Paint::Background, Paint::Accent, Paint::Compress, Paint::Merge, Paint::Compare, Paint::Text, Paint::Preview],
             ),
-            2 => (&[Flag::AskTarget, Flag::AutoStart, Flag::Lossless], &[Num::Office], &[]),
+            2 => (&[Flag::AskTarget, Flag::AutoStart, Flag::Lossless], &[], &[]),
             3 => (&[Flag::CompressStart, Flag::Suffix], &[Num::Quality, Num::CompressBy, Num::JpgMethod, Num::PngMethod, Num::WebpMethod, Num::VideoCodec], &[]),
             4 => (&MERGE_FLAGS, &MERGE_NUMS, &MERGE_PAINTS),
-            5 => (&[Flag::ProgramsNote], &[], &[]),
+            5 => (&[Flag::ProgramsNote], &[Num::Office], &[]),
             _ => (&[], &[], &[]),
         };
         flags.iter().for_each(|f| self.settings.set_flag(*f, first.on(*f)));
@@ -2425,11 +2483,43 @@ mod tests {
         s.settings.set_num(Num::CompressBy, 1);
         s.sizes = vec![900_000, 4_100_000];
         assert_eq!((s.active_options().quality, s.active_options().goal), (0, 2000));
+        // The slider fits the files.
+        s.sizes = vec![40_000, 102_400];
+        assert_eq!((s.stops(Control::Goal).first(), s.stops(Control::Goal).last(), s.goal()), (Some(&5), Some(&100), 50));
         s.options.goal = 300;
         assert_eq!(s.verdict(), Some((Quality::Lossy, "under 300 KB".into())));
         s.set_tool(Tool::Convert);
         assert_eq!((s.files.len(), s.left_out.len()), (3, 0));
         assert!(!s.can_start());
+    }
+
+    #[test]
+    fn every_tool_can_be_hidden() {
+        let mut settings = Settings::default();
+        settings.set_flag(Flag::Convert, false);
+        let mut s = State::new(settings);
+        assert_eq!((s.tool, s.next_tool()), (Tool::Compress, None));
+        s.settings.set_flag(Flag::Compress, false);
+        assert_eq!(s.next_tool(), Some(Tool::Merge));
+        // The files on screen stay with their tool.
+        s.set_files(vec!["a.jpg".into()]);
+        assert_eq!(s.next_tool(), None);
+        s.set_files(vec![]);
+        s.settings.set_flag(Flag::Merge, false);
+        s.settings.set_flag(Flag::Compare, false);
+        assert_eq!(s.next_tool(), None);
+        assert_eq!(State::new(s.settings).tool, Tool::Convert);
+    }
+
+    #[test]
+    fn the_last_tool_opens_again() {
+        let mut s = State::new(Settings::default());
+        for tool in crate::ui::art::TOOLS {
+            s.set_tool(tool);
+            assert_eq!(State::new(s.settings.clone()).tool, tool);
+        }
+        s.settings.set_flag(Flag::Compare, false);
+        assert_eq!(State::new(s.settings).tool, Tool::Convert);
     }
 
     #[test]

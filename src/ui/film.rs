@@ -68,6 +68,10 @@ pub enum Grab {
     /// A drawing with its start and its end.
     Ink(usize, (f64, f64)),
     InkEdge(usize, bool, (f64, f64)),
+    /// The effect of a clip, the one of its picture (true) or of its sound, with its start and its end in the clip.
+    Effect(usize, bool, (f64, f64)),
+    /// The start (false) or the end of that effect.
+    EffectEdge(usize, bool, bool, (f64, f64)),
     /// The line that shows the volume of a clip.
     Loud(usize),
     /// The transition between a clip and the next one, or the plus that adds one there.
@@ -76,10 +80,12 @@ pub enum Grab {
     JointEdge(usize, bool),
 }
 
-/// A transition that the mouse drags from the options to the timeline.
+/// A transition or an effect that the mouse drags from the options to the timeline.
 #[derive(Clone, Copy)]
 struct Card {
     kind: usize,
+    /// For an effect: the one of a picture (true) or of a sound.
+    effect: Option<bool>,
     down: (f32, f32),
     at: (f32, f32),
     moved: bool,
@@ -109,6 +115,8 @@ pub struct Film {
     pub clip: Option<usize>,
     /// The chosen transition: the clip before it.
     pub joint: Option<usize>,
+    /// The chosen effect: its clip, and true for the one of the picture. It counts while its clip is chosen.
+    effect: Option<(usize, bool)>,
     /// The last transition that the user made. The plus adds the same.
     last_join: Join,
     /// The option for the transitions of all sounds when the clips took it over. After a change of it, they take the new one.
@@ -135,9 +143,16 @@ pub struct Film {
     haul: Option<Haul>,
 }
 
+impl Film {
+    /// The clip counts as chosen, and not its effect.
+    pub fn drop_choice(&mut self) {
+        self.effect = None;
+    }
+}
+
 impl Default for Film {
     fn default() -> Self {
-        Film { cuts: vec![], clip: None, joint: None, last_join: Join::default(), usual: (0, 0), note: String::new(), card: None, grip: 0, long: 5.0, fade: 0.0, always: false, tab: 0, ink_tab: 0, whole_tab: 0, area: Rect::default(), zoom: 1.0, left: 0.0, haul: None }
+        Film { cuts: vec![], clip: None, joint: None, effect: None, last_join: Join::default(), usual: (0, 0), note: String::new(), card: None, grip: 0, long: 5.0, fade: 0.0, always: false, tab: 0, ink_tab: 0, whole_tab: 0, area: Rect::default(), zoom: 1.0, left: 0.0, haul: None }
     }
 }
 
@@ -147,6 +162,10 @@ const HEAD: f32 = 42.0;
 const RULER: f32 = 26.0;
 const LANE: f32 = 25.0;
 const CLIP: f32 = 96.0;
+/// The line with the effects of the pictures above the clips, and the one with those of the sounds below them.
+const EFFECT: f32 = 23.0;
+/// How long an effect lasts that the mouse drops on a clip.
+const DROPPED: f64 = 3.0;
 /// The parts of a clip above and below its pictures: the name and the sound.
 const NAME: f32 = 18.0;
 const SOUND: f32 = 32.0;
@@ -163,12 +182,21 @@ struct Bar {
 }
 
 /// The places of everything in the timeline.
+struct Strip {
+    clip: usize,
+    look: bool,
+    /// Its start and its end in seconds of the clip.
+    span: (f64, f64),
+    r: Rect,
+}
+
 struct Plan {
     /// Pixels in a second, and the second at the left end.
     k: f64,
     left: f64,
     end: f64,
     bars: Vec<Bar>,
+    effects: Vec<Strip>,
     clips: Vec<(Track, Rect)>,
 }
 
@@ -458,6 +486,15 @@ impl State {
         (self.editor, self.parts, self.chosen_place, self.name, self.files_scroll) = (editor, parts, place, name, scroll);
     }
 
+    /// The clips follow the files after the user opened, removed or sorted some. Otherwise an undo brings old files back.
+    pub fn fit_cuts(&mut self) {
+        let film = &mut self.editor.film;
+        film.cuts.retain(|c| self.files.contains(&c.file));
+        if !film.cuts.is_empty() {
+            self.editor.film.cuts = self.own_cuts();
+        }
+    }
+
     /// The chosen clip, or else the one that shows now.
     pub fn clip_now(&self) -> Option<usize> {
         let (tracks, _) = self.tracks()?;
@@ -576,11 +613,12 @@ impl State {
         let Some(plan) = self.film_plan().filter(|_| self.editor.film.haul.is_none()) else { return false };
         let grab = self.film_grab(x, y);
         self.pick_tool(InkTool::Select);
-        self.editor.film.clip = None;
+        (self.editor.film.clip, self.editor.film.effect) = (None, None);
         match grab {
             Grab::Joint(i) if self.cuts()[i].join.is_some() => self.editor.film.joint = Some(i),
             Grab::JointEdge(i, _) => self.editor.film.joint = Some(i),
             Grab::Clip(i) | Grab::Edge(i, _) | Grab::Loud(i) | Grab::Joint(i) => self.editor.film.clip = Some(i),
+            Grab::Effect(i, look, _) | Grab::EffectEdge(i, look, ..) => self.pick_effect(i, look),
             Grab::Ink(i, _) | Grab::InkEdge(i, ..) => {
                 self.editor.picked = Some(i);
                 self.editor.show_style(i);
@@ -634,7 +672,7 @@ impl State {
     }
 
     pub fn can_drop_clip(&self) -> bool {
-        self.running.is_none() && self.cuts().len() > 1
+        self.running.is_none() && (self.cuts().len() > 1 || self.effect_chosen().is_some())
     }
 
     pub fn drop_clip(&mut self) {
@@ -643,6 +681,10 @@ impl State {
         }
         let Some(i) = self.clip_now().filter(|_| self.cut_now()) else { return };
         let place = self.place();
+        if let Some((i, look)) = self.effect_chosen() {
+            *part_of_effect(&mut self.editor.film.cuts[i], look) = Chosen::default();
+            return self.cut_done();
+        }
         self.editor.film.cuts.remove(i);
         self.editor.film.clip = None;
         self.cut_done();
@@ -759,8 +801,94 @@ impl State {
     /// The mouse takes a transition in the options.
     pub fn press_card(&mut self, kind: usize, x: f32, y: f32) {
         if self.running.is_none() {
-            self.editor.film.card = Some(Card { kind, down: (x, y), at: (x, y), moved: false });
+            self.editor.film.card = Some(Card { kind, effect: None, down: (x, y), at: (x, y), moved: false });
         }
+    }
+
+    /// The mouse takes an effect in the options.
+    pub fn press_effect(&mut self, look: bool, kind: usize, x: f32, y: f32) {
+        self.press_card(kind, x, y);
+        if let Some(card) = &mut self.editor.film.card {
+            card.effect = Some(look);
+        }
+    }
+
+    /// True while the mouse drags a card.
+    pub fn card_moves(&self) -> bool {
+        self.editor.film.card.is_some_and(|c| c.moved)
+    }
+
+    /// The clip that would get the effect in the hand of the user, with its start and its end in the clip.
+    fn effect_spot(&self) -> Option<(usize, f64, f64)> {
+        let card = self.editor.film.card.filter(|c| c.moved && c.effect.is_some() && c.kind > 0)?;
+        let area = self.editor.film.area;
+        if !area.contains(card.at.0, card.at.1) {
+            return None;
+        }
+        let plan = self.film_plan()?;
+        let tracks: Vec<Track> = plan.clips.iter().map(|c| c.0).collect();
+        let t = plan.time(area, card.at.0);
+        let i = Self::clip_at(&tracks, t);
+        let track = tracks.get(i)?;
+        // Close to the start of the clip it begins there, and at the end it keeps a second.
+        let from = (self.snap_time(&plan, t) - track.start).min(track.len - 1.0).max(0.0);
+        let from = if from * plan.k < 10.0 { 0.0 } else { from };
+        Some((i, from, (from + DROPPED).min(track.len)))
+    }
+
+    /// The mouse lets an effect go. A click without a drag gives it to the chosen clip.
+    pub fn drop_effect(&mut self) {
+        let spot = self.effect_spot();
+        let Some(card) = self.editor.film.card.take() else { return };
+        let Some(look) = card.effect else { return };
+        if !card.moved {
+            return self.act_ink(if look { Do::Look(card.kind) } else { Do::Effect(card.kind) });
+        }
+        if let Some((i, from, to)) = spot
+            && self.cut_now()
+        {
+            *part_of_effect(&mut self.editor.film.cuts[i], look) = Chosen::of(if look { LOOKS } else { EFFECTS }, card.kind);
+            self.time_effect(i, look, from, to);
+            self.cut_done();
+            self.pick_effect(i, look);
+            if let Some((tracks, _)) = self.tracks() {
+                self.seek(tracks[i].start + from + 0.01);
+            }
+        }
+    }
+
+    /// The effect that the user chose in the timeline.
+    fn effect_chosen(&self) -> Option<(usize, bool)> {
+        let film = &self.editor.film;
+        let (i, look) = film.effect.filter(|e| film.clip == Some(e.0))?;
+        let touch = self.cuts().get(i)?.touch;
+        (if look { touch.look } else { touch.effect }.kind > 0).then_some((i, look))
+    }
+
+    /// Chooses an effect, and the options show it.
+    fn pick_effect(&mut self, i: usize, look: bool) {
+        self.pick_tool(InkTool::Select);
+        let tab = if self.tape() || look { 2 } else { 1 };
+        if tab == 1 {
+            let open = self.settings.num(Num::Folded) & !(1 << Group::Voice as i32);
+            self.settings.set_num(Num::Folded, open);
+        }
+        let film = &mut self.editor.film;
+        (film.clip, film.joint, film.effect) = (Some(i), None, Some((i, look)));
+        if film.tab != tab {
+            film.tab = tab;
+            self.editor.options_at = 0.0;
+        }
+    }
+
+    /// Gives an effect its start and its end in seconds of its clip. At the end of the clip it goes along with it.
+    fn time_effect(&mut self, i: usize, look: bool, from: f64, to: f64) {
+        let Some(len) = self.tracks().and_then(|t| t.0.get(i).map(|t| t.len)) else { return };
+        let Some(cut) = self.editor.film.cuts.get_mut(i) else { return };
+        let one = part_of_effect(cut, look);
+        let millis = |t: f64| (t * 1000.0).round() as i32;
+        one.from = millis(from.max(0.0));
+        one.long = if to >= len - 0.04 { 0 } else { millis(to - from.max(0.0)) };
     }
 
     pub fn drag_card(&mut self, x: f32, y: f32) {
@@ -772,7 +900,7 @@ impl State {
 
     /// The clip before the cut that would get the card.
     fn card_cut(&self) -> Option<usize> {
-        let card = self.editor.film.card.filter(|c| c.moved)?;
+        let card = self.editor.film.card.filter(|c| c.moved && c.effect.is_none())?;
         let area = self.editor.film.area;
         if !area.contains(card.at.0, card.at.1) {
             return None;
@@ -928,7 +1056,7 @@ impl State {
 
     /// True if this number belongs to a clip.
     pub fn clip_dial(&self, dial: Dial) -> bool {
-        matches!(dial, Dial::Speed | Dial::Loud | Dial::Light | Dial::Contrast | Dial::Vivid | Dial::From | Dial::To | Dial::Zoom | Dial::X | Dial::Y | Dial::Rise | Dial::Fall | Dial::Span | Dial::Cross | Dial::Pitch | Dial::Bass | Dial::Middle | Dial::Treble | Dial::Clean | Dial::Even | Dial::Side | Dial::Tune(_) | Dial::Look(_) | Dial::Since(_) | Dial::Lasts(_))
+        matches!(dial, Dial::Speed | Dial::Loud | Dial::Light | Dial::Contrast | Dial::Vivid | Dial::From | Dial::To | Dial::Zoom | Dial::X | Dial::Y | Dial::Rise | Dial::Fall | Dial::Span | Dial::Cross | Dial::Pitch | Dial::Bass | Dial::Middle | Dial::Treble | Dial::Clean | Dial::Even | Dial::Side | Dial::Tune(_) | Dial::Look(_))
     }
 
     pub fn save_clip(&mut self) {
@@ -963,11 +1091,6 @@ impl State {
                 Dial::Side => cut.touch.pan as f32,
                 Dial::Tune(n) => cut.touch.effect.tune[n] as f32 / self.tune(dial)?.scale(),
                 Dial::Look(n) => cut.touch.look.tune[n] as f32 / self.tune(dial)?.scale(),
-                Dial::Since(look) => self.effect_now(look).span(track.len).0 as f32,
-                Dial::Lasts(look) => {
-                    let (a, b) = self.effect_now(look).span(track.len);
-                    (b - a) as f32
-                }
                 Dial::Span => track.len as f32,
                 Dial::From => track.own.0 as f32,
                 _ => track.own.1 as f32,
@@ -1042,12 +1165,6 @@ impl State {
             Dial::Side => c.touch.pan = whole(-100, 100),
             Dial::Tune(n) => c.touch.effect.tune[n] = tuned,
             Dial::Look(n) => c.touch.look.tune[n] = tuned,
-            Dial::Since(look) => part_of_effect(c, look).from = ((second.min(track.len - LEAST).max(0.0)) * 1000.0).round() as i32,
-            Dial::Lasts(look) => {
-                let one = part_of_effect(c, look);
-                let rest = track.len - one.span(track.len).0;
-                one.long = if second >= rest - 0.04 { 0 } else { (second.max(LEAST) * 1000.0).round() as i32 };
-            }
             // The speed that gives the clip this length.
             Dial::Span => c.touch.speed = ((part / (value.max(0.01) as f64 + lost) * 100.0).round() as i32).clamp(SPEEDS.0, fastest),
             Dial::From => c.from = second.clamp(0.0, (track.own.1 - least).max(0.0)),
@@ -1082,7 +1199,6 @@ impl State {
             Dial::Zoom if value < 100.0 => (value - 10.0) / 180.0,
             Dial::Zoom => 0.5 + (value - 100.0) / 600.0,
             Dial::Rise | Dial::Fall => value / 5.0,
-            Dial::Since(_) | Dial::Lasts(_) => value / self.effect_room(dial),
             Dial::Cross => (value - 0.1) / self.cross_room(),
             Dial::Long => ((value - 0.5) / 29.5).max(0.0).sqrt(),
             Dial::Fade => value / 3.0,
@@ -1092,13 +1208,6 @@ impl State {
             _ => (value + 100.0) / 200.0,
         }
         .clamp(0.0, 1.0))
-    }
-
-    /// The seconds of the slider for the start or the length of an effect.
-    fn effect_room(&self, dial: Dial) -> f32 {
-        let len = self.clip_now().and_then(|i| self.tracks()?.0.get(i).map(|t| t.len)).unwrap_or(1.0);
-        let gone = if let Dial::Lasts(look) = dial { self.effect_now(look).span(len).0 } else { 0.0 };
-        (len - gone).max(LEAST) as f32
     }
 
     /// The seconds between both ends of the slider for the length of a transition.
@@ -1124,9 +1233,6 @@ impl State {
             Dial::Zoom if (part - 0.5).abs() < 0.02 => 100.0,
             Dial::Zoom => near(if part < 0.5 { 10.0 + part * 180.0 } else { 100.0 + (part - 0.5) * 600.0 }, 5.0),
             Dial::Rise | Dial::Fall => near(part * 5.0, 0.1),
-            // The right end is the end of the clip.
-            Dial::Lasts(_) if part > 0.99 => self.effect_room(dial),
-            Dial::Since(_) | Dial::Lasts(_) => near(part * self.effect_room(dial), 0.1),
             Dial::Cross => near(0.1 + part * self.cross_room(), 0.1),
             Dial::Pitch | Dial::Bass | Dial::Middle | Dial::Treble => near(part * 24.0 - 12.0, 1.0),
             Dial::Clean | Dial::Even => near(part * 100.0, 5.0),
@@ -1161,10 +1267,16 @@ impl State {
 
     /// The height of the timeline with its buttons.
     pub fn film_height(&self) -> f32 {
+        let more = [true, false].into_iter().filter(|l| self.has_effects(*l)).count() as f32 * EFFECT;
         if self.tape() {
-            return HEAD + RULER + 8.0 + tape::HIGH + 20.0;
+            return HEAD + RULER + 8.0 + tape::HIGH + 20.0 + more;
         }
-        HEAD + RULER + self.lanes().clamp(1, 3) as f32 * LANE + 6.0 + CLIP + 20.0
+        HEAD + RULER + self.lanes().clamp(1, 3) as f32 * LANE + 6.0 + CLIP + 20.0 + more
+    }
+
+    /// True if a clip has an effect of its picture, or of its sound. A sound has no picture.
+    fn has_effects(&self, look: bool) -> bool {
+        !(look && self.tape()) && self.cuts().iter().any(|c| if look { c.touch.look } else { c.touch.effect }.kind > 0)
     }
 
     fn film_plan(&self) -> Option<Plan> {
@@ -1172,7 +1284,7 @@ impl State {
         let (tracks, end) = self.tracks()?;
         let fit = (f.area.w - PAD * 2.0).max(1.0) as f64 / end.max(0.1);
         let (k, left) = f.haul.map_or((fit * f.zoom, f.left), |h| h.view);
-        let mut plan = Plan { k, left, end, bars: vec![], clips: vec![] };
+        let mut plan = Plan { k, left, end, bars: vec![], effects: vec![], clips: vec![] };
         // While the mouse pulls a start, the clip stays where its end is.
         let shift = match f.haul {
             Some(Haul { grab: Grab::Edge(i, false), stop, .. }) => tracks.get(i).map(|t| (i, stop - t.start - t.len)),
@@ -1186,10 +1298,21 @@ impl State {
             plan.bars.push(Bar { ink, span, r: rect(a, top + line as f32 * lane, (b - a).max(4.0), (lane - 2.0).max(2.0)) });
         }
         let (y, high) = if self.tape() { (top + 6.0, tape::HIGH) } else { (top + count.clamp(1, 3) as f32 * LANE + 4.0, CLIP) };
+        let y = y + if self.has_effects(true) { EFFECT } else { 0.0 };
         for (i, t) in tracks.iter().enumerate() {
             let more = shift.filter(|s| i >= s.0).map_or(0.0, |s| s.1);
             let (a, b) = (plan.x(f.area, t.start + more), plan.x(f.area, t.start + t.len + more));
             plan.clips.push((*t, rect(a, y, (b - a - 2.0).max(2.0), high)));
+        }
+        for (i, (cut, (t, r))) in self.cuts().iter().zip(&plan.clips).enumerate() {
+            for (look, one, y) in [(true, cut.touch.look, y - EFFECT), (false, cut.touch.effect, y + high + 4.0)] {
+                if one.kind == 0 || look && self.tape() {
+                    continue;
+                }
+                let span = one.span(t.len);
+                let (a, b) = ((span.0 * plan.k) as f32, (span.1 * plan.k) as f32);
+                plan.effects.push(Strip { clip: i, look, span, r: rect(r.x + a, y, (b - a - 2.0).max(4.0), EFFECT - 4.0) });
+            }
         }
         Some(plan)
     }
@@ -1267,6 +1390,14 @@ impl State {
                 _ => Grab::Ink(b.ink, b.span),
             };
         }
+        for b in plan.effects.iter().filter(|b| b.r.inset(-3.0, 0.0).contains(x, y)) {
+            let e = near(b.r);
+            return match () {
+                _ if x > b.r.x + b.r.w - e => Grab::EffectEdge(b.clip, b.look, true, b.span),
+                _ if x < b.r.x + e => Grab::EffectEdge(b.clip, b.look, false, b.span),
+                _ => Grab::Effect(b.clip, b.look, b.span),
+            };
+        }
         for (i, (_, r)) in plan.clips.iter().enumerate().filter(|c| c.1.1.inset(-1.0, 0.0).contains(x, y)) {
             let e = near(*r);
             return match () {
@@ -1284,7 +1415,7 @@ impl State {
         let e = &self.editor;
         let grab = e.film.haul.map_or_else(|| self.film_grab(e.mouse.0, e.mouse.1), |h| h.grab);
         match grab {
-            Grab::Edge(..) | Grab::InkEdge(..) | Grab::JointEdge(..) => Some(false),
+            Grab::Edge(..) | Grab::InkEdge(..) | Grab::JointEdge(..) | Grab::EffectEdge(..) => Some(false),
             Grab::Loud(_) => Some(true),
             _ => None,
         }
@@ -1320,7 +1451,7 @@ impl State {
             }
             Grab::Clip(i) | Grab::Edge(i, _) | Grab::Loud(i) => {
                 self.pick_tool(InkTool::Select);
-                self.editor.film.clip = Some(i);
+                (self.editor.film.clip, self.editor.film.effect) = (Some(i), None);
                 let track = plan.clips[i].0;
                 // The picture shows the clip that the options change.
                 if place < track.start || place >= track.start + track.len {
@@ -1332,6 +1463,15 @@ impl State {
                 if matches!(grab, Grab::Loud(_)) && self.cut_now() {
                     old.0 = self.editor.film.cuts[i].touch.volume as f64;
                 }
+            }
+            Grab::Effect(i, look, span) | Grab::EffectEdge(i, look, _, span) => {
+                self.pick_effect(i, look);
+                let start = plan.clips[i].0.start;
+                let (a, b) = (start + span.0, start + span.1);
+                if place < a || place >= b {
+                    self.seek(t.clamp(a + 0.01, (b - 0.01).max(a + 0.01)));
+                }
+                self.cut_now();
             }
             Grab::Ink(i, span) | Grab::InkEdge(i, _, span) => {
                 self.pick_tool(InkTool::Select);
@@ -1394,7 +1534,8 @@ impl State {
             Grab::Seek => {
                 let t = plan.time(area, x);
                 // The line stops at the ends of clips, transitions and drawings.
-                let ends = self.marks(&plan).into_iter().chain(plan.bars.iter().flat_map(|b| [b.span.0, b.span.1]));
+                let effect = |b: &Strip| [b.span.0, b.span.1].map(|t| plan.clips[b.clip].0.start + t);
+                let ends = self.marks(&plan).into_iter().chain(plan.bars.iter().flat_map(|b| [b.span.0, b.span.1])).chain(plan.effects.iter().flat_map(effect));
                 let near = ends.min_by(|a, b| (a - t).abs().total_cmp(&(b - t).abs()));
                 let snap = near.filter(|n| self.settings.on(Flag::EditorSnap) && (n - t).abs() * plan.k < 5.0);
                 self.seek(snap.unwrap_or(t));
@@ -1439,6 +1580,44 @@ impl State {
                     let t = tracks[i];
                     self.seek(if left { t.start + 0.01 } else { t.start + t.len - 0.06 });
                 }
+            }
+            Grab::Effect(i, look, span) => {
+                let Some(mut now) = self.editor.film.clip.filter(|n| *n < self.editor.film.cuts.len()) else { return };
+                let tracks: Vec<Track> = plan.clips.iter().map(|c| c.0).collect();
+                let aim = Self::clip_at(&tracks, plan.time(area, x));
+                // It goes to the clip under the mouse, if that one has no effect of this kind.
+                if aim != now && part_of_effect(&mut self.editor.film.cuts[aim], look).kind == 0 {
+                    let one = std::mem::take(part_of_effect(&mut self.editor.film.cuts[now], look));
+                    *part_of_effect(&mut self.editor.film.cuts[aim], look) = one;
+                    now = aim;
+                    (self.editor.film.clip, self.editor.film.effect) = (Some(now), Some((now, look)));
+                }
+                let (home, track) = (tracks[i], tracks[now]);
+                let long = span.1 - span.0;
+                let whole = long >= home.len - 0.04;
+                let start = home.start + span.0 + by;
+                let (a, b) = (self.snap_time(&plan, start), self.snap_time(&plan, start + long));
+                let a = if a != start { a } else { b - long } - track.start;
+                let (a, b) = if whole && now == i {
+                    // An effect of the whole clip has no free place, so it starts later or ends earlier.
+                    (a.clamp(0.0, (track.len - LEAST).max(0.0)), (a + long).clamp(LEAST.min(track.len), track.len))
+                } else if whole {
+                    (0.0, track.len)
+                } else {
+                    let long = long.min(track.len);
+                    let a = a.clamp(0.0, track.len - long);
+                    (a, a + long)
+                };
+                self.time_effect(now, look, a, b);
+            }
+            Grab::EffectEdge(i, look, end, span) => {
+                let track = plan.clips[i].0;
+                let t = self.snap_time(&plan, track.start + if end { span.1 } else { span.0 } + by) - track.start;
+                let t = t.clamp(0.0, track.len);
+                let (a, b) = if end { (span.0, t.max(span.0 + LEAST)) } else { (t.min(span.1 - LEAST).max(0.0), span.1) };
+                self.time_effect(i, look, a, b);
+                // The picture shows the first or the last moment of the effect.
+                self.seek(track.start + if end { (b - 0.06).max(a) } else { a + 0.01 });
             }
             Grab::Ink(i, span) => {
                 if self.editor.inks[i].1.always {
@@ -1507,7 +1686,7 @@ impl State {
                 }
                 self.cut_done();
             }
-            Grab::Loud(_) => self.cut_done(),
+            Grab::Loud(_) | Grab::Effect(..) | Grab::EffectEdge(..) => self.cut_done(),
             Grab::JointEdge(i, _) => {
                 self.cut_done();
                 self.editor.film.joint = Some(i);
@@ -1735,22 +1914,8 @@ pub fn keep_effects(touch: &mut Touch, a: f64, b: f64) {
     touch.look = touch.look.piece(millis(a), millis(b));
 }
 
-/// The sliders for the time of an effect.
-pub fn effect_times(look: bool) -> [Row; 2] {
-    [Row::Slider("Starts at", Dial::Since(look)), Row::Slider("Length", Dial::Lasts(look))]
-}
-
-/// A line over the part of a clip that has the effect, if it is not the whole clip.
-pub fn effect_line(c: &Canvas, one: Chosen, len: f64, r: Rect, y: f32) {
-    if one.kind == 0 || one.whole() || len <= 0.0 {
-        return;
-    }
-    let (a, b) = one.span(len);
-    let x = |t: f64| (t / len) as f32 * r.w;
-    let wide = (x(b) - x(a)).max(2.0);
-    c.fill(rect(r.x + x(a), y - 0.5, wide, 4.0), 2.0, c.t.base.alpha(0.6));
-    c.fill(rect(r.x + x(a), y, wide, 3.0), 1.5, c.t.accent.alpha(1.0));
-}
+/// What the options say about the time of an effect.
+pub const PULL: &str = "Drag an effect to a clip. In the timeline, move its bar or pull its ends.";
 
 /// The options of the open tab of a clip.
 pub fn clip_tab(s: &State) -> Vec<Row> {
@@ -1774,8 +1939,8 @@ pub fn clip_tab(s: &State) -> Vec<Row> {
         2 => {
             let kind = s.effect_now(true).kind;
             let tunes = LOOKS[kind].tunes.iter().enumerate();
-            let times = effect_times(true).into_iter().filter(|_| kind > 0);
-            [Row::Effects(true)].into_iter().chain(tunes.map(|(i, t)| slider(t.name, Dial::Look(i)))).chain(times).collect()
+            let note = (kind > 0).then_some(Row::Note(PULL));
+            [Row::Effects(true)].into_iter().chain(note).chain(tunes.map(|(i, t)| slider(t.name, Dial::Look(i)))).collect()
         }
         _ => vec![slider("Speed", Dial::Speed), Row::Ends, Row::Pauses],
     };
@@ -1968,10 +2133,16 @@ fn join_picture(c: &Canvas, kind: usize, r: Rect) {
     c.unclip();
 }
 
-/// The transition that the mouse drags.
+/// The transition or the effect that the mouse drags.
 pub fn dragged_card(c: &mut Canvas, s: &State) {
     let Some(card) = s.editor.film.card.filter(|c| c.moved) else { return };
     let r = rect(card.at.0 - 34.0, card.at.1 - 20.0, 68.0, 40.0);
+    if let Some(look) = card.effect {
+        if card.kind > 0 {
+            tape::effect_tile(c, look, card.kind, r);
+        }
+        return;
+    }
     if s.tape() { tape::blend_picture(c, card.kind, r) } else { join_picture(c, card.kind, r) }
     c.stroke(r, 3.0, c.t.ink(0.9));
 }
@@ -2109,6 +2280,7 @@ pub fn timeline(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
     // The clips.
     let cuts = s.cuts();
     let slot = s.film_slot();
+    let effect = s.effect_chosen();
     for (i, (track, r)) in plan.clips.iter().enumerate() {
         if r.x > body.x + body.w || r.x + r.w < body.x {
             continue;
@@ -2124,11 +2296,37 @@ pub fn timeline(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
         if slot.is_some_and(|s| s.0 == i) {
             c.fill(*r, 6.0, c.t.base.alpha(0.6));
         }
-        if s.editor.film.clip == Some(i) {
+        if s.editor.film.clip == Some(i) && effect.is_none() {
             chosen(c, *r, 6.0, frame);
         } else if matches!(under, Some(Grab::Clip(j) | Grab::Edge(j, _) | Grab::Loud(j)) if j == i) {
             c.stroke(*r, 6.0, c.t.ink(0.5));
         }
+    }
+    // The effects, above and below their clips.
+    for b in &plan.effects {
+        let one = if b.look { cuts[b.clip].touch.look } else { cuts[b.clip].touch.effect };
+        let on = effect == Some((b.clip, b.look));
+        let hover = matches!(under, Some(Grab::Effect(i, look, _) | Grab::EffectEdge(i, look, ..)) if (i, look) == (b.clip, b.look));
+        let back = c.t.base.mix(c.t.accent, if hover || on { 0.78 } else { 0.6 }).alpha(1.0);
+        c.fill(b.r, 4.0, back);
+        let x = b.r.x.max(body.x) + 10.0;
+        let room = (b.r.x + b.r.w).min(body.x + body.w) - x - 8.0;
+        let name = if b.look { LOOKS[one.kind].name } else { EFFECTS[one.kind].name };
+        let long = format!("{name}   {}", panel::precise(b.span.1 - b.span.0 + 1e-6));
+        let text = if c.measure(&long, Medium, 10.5) <= room { &long[..] } else { name };
+        if room > 12.0 {
+            c.text(text, rect(x, b.r.y, room, b.r.h), Medium, 10.5, Left, back.contrast());
+        }
+        if on {
+            chosen(c, b.r, 4.0, frame);
+        }
+    }
+    // The place for the effect in the hand of the user.
+    if let Some((i, from, to)) = s.effect_spot() {
+        let r = plan.clips[i].1;
+        let spot = rect(r.x + (from * plan.k) as f32, r.y, (((to - from) * plan.k) as f32 - 2.0).max(4.0), r.h);
+        c.fill(spot, 5.0, c.t.accent.alpha(0.4));
+        c.stroke(spot, 5.0, c.t.accent.alpha(1.0));
     }
     // The transitions. A light strip with lines covers the end of one clip and the start of the next one.
     let target = s.card_cut();
@@ -2259,8 +2457,6 @@ fn clip(c: &mut Canvas, s: &mut State, cut: &Cut, track: &Track, r: Rect, view: 
         x += wide;
     }
     let t = cut.touch;
-    effect_line(c, t.look, track.len, r, r.y + NAME - 1.5);
-    effect_line(c, t.effect, track.len, r, r.y + r.h - SOUND - 1.5);
     // The loudness, with its fades.
     match s.tapes.get(&cut.file) {
         Some(all) if !all.is_empty() => {
@@ -2290,12 +2486,6 @@ fn clip(c: &mut Canvas, s: &mut State, cut: &Cut, track: &Track, r: Rect, view: 
     }
     if t.back {
         words.push("Backwards".into());
-    }
-    if t.look.kind > 0 {
-        words.push(LOOKS[t.look.kind].name.into());
-    }
-    if t.effect.kind > 0 {
-        words.push(EFFECTS[t.effect.kind].name.into());
     }
     let left = r.x.max(view.x) + 9.0;
     let room = (r.x + r.w).min(view.x + view.w) - left - 9.0;
@@ -2792,10 +2982,7 @@ mod tests {
         let mut s = open();
         s.editor.film.clip = Some(0);
         s.act_film(Do::Look(6));
-        let len = s.tracks().unwrap().0[0].len as f32;
-        assert_eq!((s.film_dial(Dial::Since(true)), s.film_dial(Dial::Lasts(true))), (Some(0.0), Some(len)));
-        s.set_film_dial(Dial::Since(true), 1.0);
-        s.set_film_dial(Dial::Lasts(true), 3.0);
+        s.time_effect(0, true, 1.0, 4.0);
         let look = |s: &State, i: usize| (s.cuts()[i].touch.look.kind, s.cuts()[i].touch.look.from, s.cuts()[i].touch.look.long);
         assert_eq!(look(&s, 0), (6, 1000, 3000));
         // Another effect keeps the time, and a split divides it.
@@ -2804,10 +2991,70 @@ mod tests {
         s.act_film(Do::Split);
         assert_eq!((look(&s, 0), look(&s, 1)), ((1, 1000, 0), (1, 0, 2000)));
         // To the end of the clip it goes along with it.
-        s.set_film_dial(Dial::Lasts(true), 500.0);
+        s.time_effect(1, true, 0.0, 500.0);
         assert_eq!(look(&s, 1), (1, 0, 0));
         s.act_film(Do::Look(0));
         assert_eq!(s.cuts()[1].touch, Touch::default());
+    }
+
+    #[test]
+    fn the_mouse_moves_an_effect() {
+        let mut s = open();
+        s.settings.set_flag(Flag::EditorSnap, false);
+        s.editor.film.clip = Some(0);
+        s.act_film(Do::Look(6));
+        let look = |s: &State, i: usize| (s.cuts()[i].touch.look.kind, s.cuts()[i].touch.look.from, s.cuts()[i].touch.look.long);
+        let y = RULER + LANE + 4.0 + 8.0;
+        let pull = |s: &mut State, a: f32, b: f32| {
+            s.press_film(PAD + a, y);
+            s.drag_film(PAD + b, y);
+            s.release_film();
+        };
+        // Its end goes to 3 seconds, then all of it moves by 2, and then its start by 1.
+        pull(&mut s, 77.0, 27.0);
+        assert_eq!(look(&s, 0), (6, 0, 3000));
+        pull(&mut s, 15.0, 35.0);
+        assert_eq!(look(&s, 0), (6, 2000, 3000));
+        pull(&mut s, 21.0, 31.0);
+        assert_eq!(look(&s, 0), (6, 3000, 2000));
+        // It stops at the end of its clip, and it can go to the next one, which starts at 8 seconds.
+        pull(&mut s, 40.0, 75.0);
+        assert_eq!(look(&s, 0), (6, 6000, 0));
+        pull(&mut s, 70.0, 100.0);
+        assert_eq!((look(&s, 0), look(&s, 1)), ((0, 0, 0), (6, 1000, 2000)));
+        s.undo_ink(false);
+        assert_eq!((look(&s, 0), look(&s, 1).0), ((6, 6000, 0), 0));
+        // Delete takes the effect and not the clip.
+        s.press_film(PAD + 70.0, y);
+        s.release_film();
+        s.drop_clip();
+        assert_eq!((look(&s, 0).0, s.cuts().len()), (0, 2));
+        // A card lands where the mouse lets it go.
+        s.press_effect(false, 4, 0.0, 900.0);
+        s.drag_card(PAD + 100.0, 60.0);
+        s.drop_effect();
+        let one = s.cuts()[1].touch.effect;
+        assert_eq!((one.kind, one.from, one.long, s.editor.film.tab), (4, 2000, 3000, 1));
+    }
+
+    #[test]
+    fn an_undo_brings_no_old_files_back() {
+        let mut s = open();
+        s.act_film(Do::Look(6));
+        s.set_files(vec!["c.mp4".into()]);
+        assert!(s.editor.film.cuts.is_empty());
+        s.facts.insert("c.mp4".into(), Facts { seconds: 5.0, ratio: 1.5, ..Default::default() });
+        s.editor.save();
+        draw(&mut s, 1.0);
+        s.undo_ink(false);
+        assert_eq!((s.files.clone(), s.editor.inks.len()), (vec![PathBuf::from("c.mp4")], 0));
+        // A file that came later stays too.
+        s.act_film(Do::Look(6));
+        s.add_files(vec!["d.mp4".into()]);
+        s.editor.save();
+        s.editor.inks.push(("c.mp4".into(), Ink::default()));
+        s.undo_ink(false);
+        assert_eq!((s.files.len(), s.editor.film.cuts.len(), s.editor.inks.len()), (2, 2, 0));
     }
 
     #[test]

@@ -260,10 +260,8 @@ pub fn format_tile(c: &mut Canvas, r: Rect, f: Fmt) {
 pub enum Look {
     /// Bars that rise, for a quality, a volume or a size of the file.
     Rise,
-    /// Frames inside each other, for a width.
-    Frames,
-    /// The places of a ball that flies, for the frames per second.
-    Ball,
+    /// A plain line with a round handle, for every number that needs no drawing.
+    Soft,
     /// A wave with coarse or fine steps, for a bit rate.
     Sound,
     /// A hill made of large or small pixels.
@@ -277,20 +275,14 @@ pub enum Look {
     Gap,
     /// Two pieces that share more or less of their ends.
     Cross,
-    /// A page and its margin.
-    Margin,
     /// A line that gets thicker.
     Wedge,
-    /// Corners from square to round.
-    Round,
     /// From clear to solid.
     Clear,
     /// From sharp to soft.
     Blur,
     /// Bars that grow from the middle to both sides, for a number below and above zero.
     Both,
-    /// Arrows that come closer together.
-    Speed,
     /// From dark to light, from flat to hard, and from grey to colorful.
     Light,
     Contrast,
@@ -307,34 +299,28 @@ pub enum Look {
 pub fn look_of(s: &State, knob: Knob) -> Look {
     match knob {
         Knob::Option(control) => match control {
-            Control::Side => Look::Frames,
-            Control::Fps => Look::Ball,
+            Control::Side | Control::Fps => Look::Soft,
             Control::Kbps => Look::Sound,
             Control::Dpi => Look::Pixels,
             _ => Look::Rise,
         },
         Knob::Num(num) => match num {
-            Num::MergeFrame => Look::Frames,
-            Num::MergeFps => Look::Ball,
-            Num::MergeMargin => Look::Margin,
+            Num::MergeFrame | Num::MergeFps | Num::MergeMargin | Num::MergeSheet | Num::Radius => Look::Soft,
             Num::MergeFade => Look::Fade,
             Num::MergeSoundCross if s.settings.num(Num::MergeSoundJoin) == 1 => Look::Cross,
             Num::MergeSoundCross => Look::Gap,
             Num::PreviewOpacity | Num::Tint | Num::ImageDim | Num::PanelOpacity | Num::PatternStrength => Look::Clear,
             Num::PreviewBlur => Look::Blur,
-            Num::Radius => Look::Round,
             Num::Zoom => Look::Wedge,
             _ => Look::Rise,
         },
         Knob::Dial(dial) => match dial {
             Dial::Size => Look::Wedge,
-            Dial::Round => Look::Round,
+            Dial::Round | Dial::Speed | Dial::Zoom | Dial::Tune(_) | Dial::Look(_) => Look::Soft,
             Dial::Alpha => Look::Clear,
-            Dial::Speed => Look::Speed,
             Dial::Light => Look::Light,
             Dial::Contrast => Look::Contrast,
             Dial::Vivid => Look::Vivid,
-            Dial::Zoom => Look::Frames,
             Dial::X | Dial::Y | Dial::Side | Dial::Pitch | Dial::Bass | Dial::Middle | Dial::Treble => Look::Both,
             Dial::Rise => Look::FadeIn,
             Dial::Fall => Look::FadeOut,
@@ -342,8 +328,8 @@ pub fn look_of(s: &State, knob: Knob) -> Look {
             Dial::Clean => Look::Noise,
             Dial::Even => Look::Even,
             Dial::Cross => Look::Cross,
-            Dial::Long | Dial::Span | Dial::From | Dial::To | Dial::Since(_) | Dial::Lasts(_) => Look::Block,
-            Dial::Loud | Dial::Tune(_) | Dial::Look(_) => Look::Rise,
+            Dial::Long | Dial::Span | Dial::From | Dial::To => Look::Block,
+            Dial::Loud => Look::Rise,
         },
         _ => Look::Rise,
     }
@@ -352,12 +338,25 @@ pub fn look_of(s: &State, knob: Knob) -> Look {
 /// The height of such a drawing in the options, and of a lower one where many are below each other.
 pub const DRAWN: f32 = 48.0;
 pub const LOW: f32 = 36.0;
+/// The height of a plain line.
+pub const SOFT: f32 = 22.0;
+
+/// The space between the ends of a slider and the ends of the way that its handle goes.
+pub fn end(look: Look) -> f32 {
+    if look == Look::Soft { 5.0 } else { 10.0 }
+}
+
+/// The height of the slider for a number: `high` for a drawing, and less for a plain line.
+pub fn tall(s: &State, knob: Knob, high: f32) -> f32 {
+    if look_of(s, knob) == Look::Soft { SOFT } else { high }
+}
 
 /// The name of an option, its number and its drawing. Returns the height with the space below.
 #[allow(clippy::too_many_arguments)]
 pub fn named(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, w: f32, name: &str, text: &str, part: f32, steps: i32, high: f32, knob: Knob) -> f32 {
     let used = panel::number(c, hits, s, x + w, y, text, knob, false);
     c.text(name, rect(x, y, w - used - 6.0, 24.0), Regular, 12.5, Left, c.t.ink(DIM + 0.15));
+    let high = tall(s, knob, high);
     drawn(c, hits, s, rect(x, y + 29.0, w, high), look_of(s, knob), part, steps, knob);
     29.0 + high + 13.0
 }
@@ -366,7 +365,7 @@ pub fn named(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, w: f32,
 /// option. The mouse can go anywhere on it.
 #[allow(clippy::too_many_arguments)]
 pub fn drawn(c: &Canvas, hits: &mut Hits, s: &State, r: Rect, look: Look, part: f32, steps: i32, knob: Knob) {
-    let track = r.inset(10.0, 0.0);
+    let track = r.inset(end(look), 0.0);
     // The mouse finds its place on the track, which is 8 smaller than the area on both sides.
     let hover = hits.add(rect(track.x - 8.0, r.y, track.w + 16.0, r.h), Hit::Slide(knob));
     let held = s.held.filter(|h| h.0 == knob);
@@ -378,6 +377,9 @@ pub fn drawn(c: &Canvas, hits: &mut Hits, s: &State, r: Rect, look: Look, part: 
     // The handle stays under the mouse. A typed number and a reset move it smoothly to its new place.
     let part = part.clamp(0.0, 1.0);
     let part = if held.is_some() { part } else { c.ease((knob, "part"), part) };
+    if look == Look::Soft {
+        return soft(c, r, track.x + track.w * part, warm);
+    }
     c.fill(r, small_radius(c), c.t.ink(0.045 + 0.025 * warm));
     let at = track.x + track.w * if look == Look::FadeOut { 1.0 - part } else { part };
     let accent = c.t.accent.alpha(1.0);
@@ -399,34 +401,8 @@ pub fn drawn(c: &Canvas, hits: &mut Hits, s: &State, r: Rect, look: Look, part: 
     };
     let wave = |t: f32| ((t * 31.0).sin() * 0.3).abs() + 0.62;
     match look {
+        Look::Soft => {}
         Look::Rise => bars(7.0, 4.0, true, &|t, x| (0.16 + 0.84 * (0.12 * t + 0.88 * t * t), ink(x))),
-        Look::Frames => {
-            let n = if steps > 0 { steps.clamp(1, 24) } else { 7 };
-            let shape = |t: f32| {
-                let right = track.x + track.w * t;
-                let h = high * (0.24 + 0.76 * t);
-                rect(r.x + 5.0, low - h, (right - r.x - 5.0).max(4.0), h)
-            };
-            for i in 0..=n {
-                let f = shape(i as f32 / n as f32);
-                if f.x + f.w > at + 1.0 {
-                    c.stroke(f, 2.5, c.t.ink(0.13 + 0.05 * warm));
-                }
-            }
-            let f = shape(part);
-            c.fill(f, 2.5, accent.alpha(0.24));
-            c.stroke(f, 2.5, accent);
-        }
-        Look::Ball => {
-            // More pictures in a second leave less space between two places of the ball.
-            let n = (6.0 + part * part * 34.0).round() as usize;
-            for i in 0..=n {
-                let t = i as f32 / n as f32;
-                let hop = (t * 3.0 * PI).sin().abs();
-                let x = track.x + track.w * t;
-                c.circle(x, low - 4.0 - (high - 8.0) * hop, 3.0, ink(x).alpha(if x <= at { 0.85 } else { 0.22 }));
-            }
-        }
         Look::Sound | Look::Pixels => {
             let sound = look == Look::Sound;
             let cell = 13.0 - 10.8 * part.sqrt();
@@ -471,11 +447,6 @@ pub fn drawn(c: &Canvas, hits: &mut Hits, s: &State, r: Rect, look: Look, part: 
             c.solid(0.0, 0.0, &[(track.x, t), (a, t), (b, l), (track.x, l)], accent.alpha(0.55));
             c.solid(0.0, 0.0, &[(track.x + track.w, t), (b, t), (a, l), (track.x + track.w, l)], c.t.ink(0.32 + 0.06 * warm));
         }
-        Look::Margin => {
-            let page = rect(track.x, top, track.w, high);
-            c.fill(page, 3.0, c.t.ink(0.16));
-            c.fill(page.inset(part * track.w * 0.22, part * high * 0.36), 2.0, accent.alpha(0.6));
-        }
         Look::Wedge => {
             let line = |to: f32, color: Color| {
                 let k = |x: f32| 1.0 + (high / 2.0 - 1.0) * ((x - track.x) / track.w).clamp(0.0, 1.0);
@@ -483,16 +454,6 @@ pub fn drawn(c: &Canvas, hits: &mut Hits, s: &State, r: Rect, look: Look, part: 
             };
             line(track.x + track.w, rest);
             line(at.max(track.x + 0.5), accent.alpha(0.9));
-        }
-        Look::Round => {
-            let n = (track.w / 34.0).floor().max(3.0) as usize;
-            let step = track.w / n as f32;
-            let size = (step - 8.0).min(high);
-            for i in 0..n {
-                let x = track.x + step * (i as f32 + 0.5);
-                let t = i as f32 / (n - 1) as f32;
-                c.fill(rect(x - size / 2.0, mid - size / 2.0, size, size), size / 2.0 * t, ink(x));
-            }
         }
         Look::Clear => {
             let cell = high / 2.0;
@@ -521,15 +482,6 @@ pub fn drawn(c: &Canvas, hits: &mut Hits, s: &State, r: Rect, look: Look, part: 
                 let far = (t - 0.5).abs() * 2.0;
                 (0.14 + 0.86 * far, if x >= from - 0.5 && x <= to + 0.5 { accent.alpha(0.6 + 0.4 * far) } else { rest })
             });
-        }
-        Look::Speed => {
-            let mut x = track.x + 2.0;
-            while x < track.x + track.w - 4.0 {
-                let t = (x - track.x) / track.w;
-                let h = high * (0.24 + 0.22 * t);
-                c.lines(&[(x, mid - h), (x + h * 0.6, mid), (x, mid + h)], 2.2, ink(x));
-                x += 17.0 - 9.5 * t;
-            }
         }
         Look::Light | Look::Contrast | Look::Vivid => {
             let n = (track.w / 7.0).floor() as usize;
@@ -576,6 +528,23 @@ pub fn drawn(c: &Canvas, hits: &mut Hits, s: &State, r: Rect, look: Look, part: 
         c.fill(rect(at - grip - 1.0, r.y + 2.0, grip * 2.0 + 2.0, r.h - 4.0), grip + 1.0, BLACK.alpha(0.6));
     }
     c.fill(rect(at - grip, r.y + 3.0, grip * 2.0, r.h - 6.0), grip, if look == Look::Light { WHITE } else { c.t.ink.alpha(1.0) });
+}
+
+/// A line with a handle at `at` and a small space on both sides of it.
+fn soft(c: &Canvas, r: Rect, at: f32, warm: f32) {
+    let mid = r.y + r.h / 2.0;
+    let line = rect(r.x, mid - 4.0, r.w, 8.0);
+    let half = 5.0 + 0.5 * warm;
+    let gap = half + 3.0;
+    for (from, to, color) in [(r.x, at - gap, c.t.accent.alpha(1.0)), (at + gap, r.x + r.w, c.t.ink(0.13 + 0.05 * warm))] {
+        if to - from > 0.5 {
+            // The line is round at its own ends and straight next to the handle.
+            c.clip(rect(from, line.y, to - from, line.h));
+            c.fill(line, 4.0, color);
+            c.unclip();
+        }
+    }
+    c.fill(rect(at - half, mid - 9.0 - 0.5 * warm, half * 2.0, 18.0 + warm), half, c.t.ink.alpha(1.0));
 }
 
 /// The part of a file between two handles: the pages, or the time with its sound. `parts` are from 0 to 1.
@@ -685,17 +654,6 @@ fn choice(c: &mut Canvas, num: Num, i: usize, r: Rect, ink: Color, accent: Color
                 c.fill(rect(x - wide / 2.0 + k as f32 * step, y - h / 2.0, (step - 0.8).max(1.0), h), 0.8, accent);
             }
         }
-        // Several pages on a sheet.
-        (Num::MergeSheet, n) => {
-            let (cols, rows) = grid(n);
-            let (w, h) = (22.0, 30.0);
-            c.stroke(rect(x - w / 2.0 - 1.5, y - h / 2.0 - 1.5, w + 3.0, h + 3.0), 2.5, soft);
-            let (cw, ch) = (w / cols as f32, h / rows as f32);
-            for k in 0..n {
-                let (cx, cy) = ((k % cols) as f32, (k / cols) as f32);
-                c.fill(rect(x - w / 2.0 + cx * cw + 0.8, y - h / 2.0 + cy * ch + 0.8, cw - 1.6, ch - 1.6), 1.0, accent);
-            }
-        }
         // How a picture gets smaller: every pixel stays, or it has fewer colors.
         (Num::JpgMethod | Num::PngMethod | Num::WebpMethod, 1) => {
             for k in 0..15 {
@@ -724,15 +682,6 @@ fn choice(c: &mut Canvas, num: Num, i: usize, r: Rect, ink: Color, accent: Color
         }
         _ => {}
     }
-}
-
-/// How many pages are next to each other and below each other.
-fn grid(n: usize) -> (usize, usize) {
-    let mut cols = (n as f32).sqrt().floor().max(1.0) as usize;
-    while cols > 1 && !n.is_multiple_of(cols) {
-        cols -= 1;
-    }
-    (cols, n.div_ceil(cols))
 }
 
 /// Cards next to each other, each with a drawing of what it does. Returns the height. `items` have the number of the

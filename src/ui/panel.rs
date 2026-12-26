@@ -659,7 +659,7 @@ pub fn details_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect, 
 
     let meta = facts.as_ref().and_then(|f| f.meta.clone());
     if file.is_some() && head(c, s, hits, x, &mut y, w, Group::File, "Hidden info", &metadata_note(s, meta.as_ref())) {
-        y = metadata(c, s, hits, x, y, w, meta.as_ref());
+        y = metadata(c, s, hits, x, y, w, meta.as_ref(), "This file has none");
     }
 
     // The selected file as it is, or as it becomes.
@@ -726,7 +726,7 @@ pub fn head(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: &mut f32, w: 
 }
 
 /// The switch that removes the metadata, and the metadata of the selected file. What goes away is crossed out.
-pub fn metadata(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, mut y: f32, w: f32, meta: Option<&Vec<String>>) -> f32 {
+pub fn metadata(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, mut y: f32, w: f32, meta: Option<&Vec<String>>, none: &str) -> f32 {
     let strip = s.settings.on(Flag::Strip);
     y += art::switch(c, hits, x, y, w, super::merge::sign(Flag::Strip), "Remove hidden info", "Place, camera, author and tags", strip, Hit::Toggle(Flag::Strip)) + 10.0;
     let gone = c.ease_on("gone", strip);
@@ -743,11 +743,37 @@ pub fn metadata(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, mut y: f32, 
         at += wide + 6.0;
     }
     match meta {
-        Some(list) if list.is_empty() => c.text("This file has none", rect(x, y - 2.0, w, 20.0), Regular, 12.0, Left, c.t.ink(FAINT + 0.05)),
+        Some(list) if list.is_empty() => c.text(none, rect(x, y - 2.0, w, 20.0), Regular, 12.0, Left, c.t.ink(FAINT + 0.05)),
         None => return y + 2.0,
         _ => {}
     }
     y + 34.0
+}
+
+/// The files that have hidden info, each with the number of its entries, such as "photo.jpg (3)". Long names lose their middle.
+pub fn all_metadata(c: &mut Canvas, s: &State, w: f32) -> Option<Vec<String>> {
+    let known: Vec<_> = s.files.iter().filter_map(|f| Some((f, s.facts.get(f)?.meta.as_ref()?.len()))).collect();
+    if known.is_empty() && !s.files.iter().all(|f| s.facts.contains_key(f)) {
+        return None;
+    }
+    let mut one = |(file, count): (&std::path::PathBuf, usize)| {
+        let name: Vec<char> = file.file_name().unwrap_or_default().to_string_lossy().chars().collect();
+        let mut keep = name.len();
+        loop {
+            let short: String = if keep == name.len() {
+                name.iter().collect()
+            } else {
+                let tail = (keep / 3).max(4).min(keep);
+                name[..keep - tail].iter().chain(&['\u{2026}']).chain(&name[name.len() - tail..]).collect()
+            };
+            let text = format!("{short} ({count})");
+            if keep <= 8 || c.measure(&text, Regular, 11.5) + 20.0 <= w {
+                return text;
+            }
+            keep -= 1;
+        }
+    };
+    Some(known.into_iter().filter(|k| k.1 > 0).map(&mut one).collect())
 }
 
 /// What happens to the metadata, in a few words.
@@ -954,7 +980,11 @@ fn expected_rows(s: &State, from: Fmt, to: Fmt, facts: &Facts) -> Vec<(&'static 
 
 /// A size in KB as the user types it: 500 for 500 KB, 2.5 for 2.5 MB.
 pub fn goal_number(goal: u32) -> String {
-    if goal < 1000 { goal.to_string() } else { (goal as f64 / 1000.0).to_string() }
+    match goal {
+        0..1000 => goal.to_string(),
+        1000..1_000_000 => (goal as f64 / 1000.0).to_string(),
+        _ => (goal as f64 / 1_000_000.0).to_string(),
+    }
 }
 
 /// Time with tenths, for short parts.
