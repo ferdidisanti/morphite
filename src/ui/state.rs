@@ -536,7 +536,6 @@ pub enum Mark {
 pub struct Last {
     pub before: u64,
     pub after: u64,
-    pub seconds: f32,
 }
 
 /// The search field of the settings.
@@ -729,8 +728,6 @@ pub struct State {
     pub guess_first: Option<(PathBuf, u64)>,
     /// The quality that a size limit leads to for that file, from the last estimate.
     pub guess_reached: Option<(PathBuf, String)>,
-    /// The quality or bit rate that a size limit led to for each file, after the work.
-    pub reached: Vec<Option<String>>,
     pub setup: Option<Setup>,
 }
 
@@ -998,53 +995,8 @@ impl State {
             show_result: true,
             guess_first: None,
             guess_reached: None,
-            reached: vec![],
             setup: None,
         }
-    }
-
-    /// The quality of the selected file after the work, and true if nothing is lost.
-    pub fn after_quality(&self) -> Option<(String, bool)> {
-        if self.marks.get(self.selected) == Some(&Mark::Kept) {
-            let before = self.current_facts().and_then(|f| f.quality.clone());
-            return Some((before.unwrap_or_else(|| "Unchanged".into()), true));
-        }
-        let (level, _) = self.verdict()?;
-        let o = self.active_options();
-        Some(match level {
-            Quality::Lossless => ("Every pixel stays".into(), true),
-            Quality::Copied => ("Copied, no loss".into(), true),
-            Quality::Layout => ("Rebuilt".into(), false),
-            Quality::Lossy if o.goal > 0 || o.limit > 0 => match self.reached_now() {
-                Some(r) => (r, false),
-                None => ("Fits the size".into(), false),
-            },
-            Quality::Lossy if o.quality > 0 => (o.quality.to_string(), false),
-            Quality::Lossy if self.to().is_some_and(|t| t.id == "jpg") && o.goal == 0 && o.limit == 0 => ("100, nearly the same".into(), false),
-            Quality::Lossy => ("Close to the original".into(), false),
-        })
-    }
-
-    /// The quality or bit rate that a size limit led to for the selected file, after the work or from the estimate.
-    fn reached_now(&self) -> Option<String> {
-        if let Some(r) = self.reached.get(self.selected).cloned().flatten() {
-            return Some(r);
-        }
-        let (path, r) = self.guess_reached.as_ref()?;
-        (self.files.get(self.selected) == Some(path) && self.last.is_none()).then(|| r.clone())
-    }
-
-    /// The facts of the new file of the selected file, once they are loaded.
-    pub fn made_facts(&self) -> Option<&Facts> {
-        self.facts.get(self.made.get(self.selected)?.as_ref()?)
-    }
-
-    /// The video format that the selected video gets in the container `to`.
-    pub fn video_out(&self, to: Fmt) -> Option<&'static str> {
-        let path = self.files.get(self.selected)?;
-        let hevc = self.facts.get(path).is_some_and(|f| f.rows.iter().any(|r| r.0 == "Video" && r.1 == "HEVC"));
-        let chosen = if self.compress() { self.settings.num(Num::VideoCodec) } else { 0 };
-        video_picks(to.id, hevc, chosen).into_iter().find(|p| p.on).map(|p| p.name)
     }
 
     /// The methods for the formats of the files, with their choices. A format with one method shows it too.
@@ -1187,7 +1139,6 @@ impl State {
         self.marks.fill(Mark::Waiting);
         self.made.fill(None);
         self.new_sizes.fill(0);
-        self.reached.fill(None);
         self.after = None;
         self.full[1] = None;
     }
@@ -1527,7 +1478,6 @@ impl State {
             self.made[0] = Some(self.files[1].clone());
         }
         self.new_sizes = vec![0; self.files.len()];
-        self.reached = vec![None; self.files.len()];
         self.show_result = true;
         self.guess_first = None;
         self.guess_reached = None;
@@ -1960,72 +1910,6 @@ impl State {
     pub fn value(&self, control: Control) -> u32 {
         let (v, full) = (self.options.get(control), self.full(control));
         if full > 0 && v >= full { 0 } else { v }
-    }
-
-    /// The effect on quality, and the settings that cause it. The text is empty if nothing is worth a mention.
-    pub fn verdict(&self) -> Option<(Quality, String)> {
-        let to = self.to()?;
-        let o = self.active_options();
-        let mut level = quality(self.source(), to).0;
-        let mut parts = vec![];
-        if self.compress() {
-            // PNG and WebP at quality 100 keep every pixel, whatever the method.
-            let full = o.quality >= 100 && matches!(to.id, "png" | "webp");
-            let lossless = o.goal == 0 && (full || crate::engine::lossless_method(&self.settings, to));
-            level = if lossless { Quality::Lossless } else { Quality::Lossy };
-            if lossless {
-                parts.push("Same pixels".into());
-            }
-        }
-        match &self.how {
-            _ if self.compress() && level == Quality::Lossless => {}
-            _ if o.quality > 0 => parts.push(format!("Quality {}", o.quality)),
-            _ if self.compress() => {}
-            Some(how) if how == "Copied" => {
-                level = Quality::Copied;
-                parts.push(how.clone());
-            }
-            Some(how) => {
-                level = Quality::Lossy;
-                parts.push(how.clone());
-            }
-            None if to.id == "jpg" => parts.push("Quality 100".into()),
-            None => {}
-        }
-        if o.quality > 0 && !(self.compress() && level == Quality::Lossless) {
-            level = Quality::Lossy;
-        }
-        let goal = o.goal;
-        let o = options::only(&Options { side: self.value(Control::Side), fps: self.value(Control::Fps), ..o }, &self.controls());
-        let o = Options { goal, ..o };
-        // A JPG that changes its size is encoded again.
-        if level == Quality::Lossless && o.side > 0 && to.id == "jpg" {
-            level = Quality::Lossy;
-            parts.clear();
-        }
-        let before = parts.len();
-        if o.side > 0 {
-            parts.push(format!("{} px {}", o.side, if o.axis == Axis::Height { "high" } else { "wide" }));
-        }
-        if o.fps > 0 {
-            parts.push(format!("{} fps", o.fps));
-        }
-        if o.kbps > 0 {
-            parts.push(format!("{} kbps", o.kbps));
-        }
-        if o.limit_bytes() > 0 {
-            parts.push(format!("under {}", o.limit_text()));
-        }
-        if to.family == Family::Video && o.range.is_some_and(|r| r.0 > 0.0) {
-            parts.push("exact cut".into());
-        }
-        if parts.len() > before {
-            level = Quality::Lossy;
-        }
-        if self.controls().contains(&Control::Dpi) {
-            parts.push(format!("{} DPI", o.dpi));
-        }
-        Some((level, parts.join(", ")))
     }
 
     /// The folder that receives the files, if it is known.
@@ -2487,7 +2371,6 @@ mod tests {
         s.sizes = vec![40_000, 102_400];
         assert_eq!((s.stops(Control::Goal).first(), s.stops(Control::Goal).last(), s.goal()), (Some(&5), Some(&100), 50));
         s.options.goal = 300;
-        assert_eq!(s.verdict(), Some((Quality::Lossy, "under 300 KB".into())));
         s.set_tool(Tool::Convert);
         assert_eq!((s.files.len(), s.left_out.len()), (3, 0));
         assert!(!s.can_start());
@@ -2680,17 +2563,6 @@ mod tests {
         s.forget(7);
         assert_eq!(s.recent.len(), 1);
         assert!(s.recent[0].path.ends_with("a.jpg"));
-    }
-
-    #[test]
-    fn options_change_the_verdict() {
-        let mut s = with(&["a.png"]);
-        s.target = by_name("jpg");
-        s.options.quality = 70;
-        s.options.fps = 15;
-        assert_eq!(s.verdict(), Some((Quality::Lossy, "Quality 70".into())));
-        s.target = by_name("bmp");
-        assert_eq!(s.verdict().unwrap().0, Quality::Lossless);
     }
 
     #[test]

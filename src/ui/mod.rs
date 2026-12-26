@@ -1181,7 +1181,6 @@ impl Ui {
         if s.last.take().is_some() {
             s.marks.fill(Mark::Waiting);
             s.made.fill(None);
-            s.reached.fill(None);
             s.results.clear();
             s.status = Status::Idle;
         }
@@ -3163,7 +3162,6 @@ impl Ui {
         state.last = None;
         state.made.fill(None);
         state.new_sizes.fill(0);
-        state.reached.fill(None);
         state.after = None;
         state.full[1] = None;
         let before = state.batch.iter().filter_map(|i| state.sizes.get(*i)).sum();
@@ -3251,9 +3249,6 @@ impl Ui {
         if self.state.merge() {
             self.state.marks.fill(mark);
         }
-        if let (Some(slot), Ok(o)) = (self.state.reached.get_mut(i), &result) {
-            *slot = o.note.as_deref().and_then(engine::reached);
-        }
         if let (Some(size), Ok(o)) = (self.state.new_sizes.get_mut(i), &result) {
             *size = o.files.iter().filter_map(|f| f.metadata().ok()).map(|m| m.len()).sum();
         }
@@ -3285,8 +3280,7 @@ impl Ui {
             let s = &self.state;
             let kept: u64 = s.marks.iter().zip(&s.sizes).filter(|m| *m.0 == Mark::Kept).map(|m| m.1).sum();
             let after = kept + s.new_sizes.iter().sum::<u64>();
-            let seconds = self.started.elapsed().as_secs_f32();
-            self.state.last = Some(Last { before: self.before, after, seconds });
+            self.state.last = Some(Last { before: self.before, after });
             self.state.show_result = true;
         } else {
             // The start stopped the estimate.

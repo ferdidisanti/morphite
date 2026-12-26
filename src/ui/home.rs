@@ -108,7 +108,7 @@ pub fn center(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
     let done = matches!(s.status, Status::Done(_));
     let small = w < 560.0;
     // The button keeps its width while its text changes.
-    let mut go_w = (c.measure(&go_text, Medium, 13.0) + 36.0).clamp(if done || small { 132.0 } else { 186.0 }, 300.0);
+    let mut go_w = (c.measure(&go_text, Medium, 13.0) + 60.0).clamp(if done || small { 132.0 } else { 186.0 }, 300.0);
     let again = if done { 96.0 } else { 0.0 };
     let mut words = words(s, hits);
     let said = words.0.as_ref().map_or(0.0, |t| c.measure(&t.0, Medium, 12.5) + if done { 28.0 } else { 0.0 });
@@ -141,31 +141,7 @@ pub fn center(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
     c.stroke(stage, c.t.radius, c.t.ink(0.07));
     gallery::gallery(c, s, hits, rect(x + 8.0, top + 10.0, w - 12.0, stage.h - 10.0 - 46.0));
     let line = top + stage.h - 40.0;
-    let count = s.files.len();
-    let mut end = x + w - 10.0;
-    if s.running.is_none() {
-        end -= button(c, hits, end, line, "Clear", Hit::ClearFiles) + 8.0;
-        end -= button(c, hits, end, line, "Add files", Hit::AddFiles) + 8.0;
-        // The options are at the side of the large preview.
-        let name = match editor_name(s) {
-            Some(name) => Some(format!("Open the {name}")),
-            None if s.merge() => None,
-            None => Some("Preview and options".into()),
-        };
-        if let Some(name) = name {
-            let wide = c.measure(&name, Medium, 12.5) + 28.0;
-            let r = rect(end - wide, line, wide, 30.0);
-            let hover = hits.add(r, Hit::Options);
-            let warm = c.ease_on("open editor", hover);
-            c.fill(r, small_radius(c), c.t.accent.alpha(0.24 + 0.16 * warm));
-            c.text(&name, r, Medium, 12.5, Center, c.t.ink(TEXT));
-            end -= wide + 8.0;
-        }
-    }
-    let text = format!("{count} file{}, {}", if count == 1 { "" } else { "s" }, file_size(s.sizes.iter().sum()));
-    if c.measure(&text, Regular, 12.5) < end - x - 16.0 {
-        c.text(&text, rect(x + 16.0, line, end - x - 16.0, 30.0), Regular, 12.5, Left, c.t.ink(DIM));
-    }
+    list_row(c, s, hits, rect(x + 10.0, line, w - 20.0, 30.0));
 
     super::view::panel(c, foot, 0.05);
     let (at, mut y) = (x + GAP, foot.y + GAP);
@@ -188,10 +164,10 @@ pub fn center(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
         // A second button, for the next files.
         let r = rect(go.x - again - 6.0, line, again, CHIP);
         let hover = hits.add(r, Hit::New);
-        c.fill(r, small_radius(c), c.t.ink(if hover { 0.16 } else { 0.08 }));
+        c.fill(r, r.h / 2.0, c.t.ink(if hover { 0.16 } else { 0.08 }));
         c.text("Start over", r, Medium, 12.5, Center, c.t.ink(TEXT));
     }
-    go_button(c, hits, go, &go_text, hit, part);
+    go_button(c, s, hits, go, &go_text, hit, part);
 }
 
 /// The formats of the sentence: "[PNG] to [WEBP]". Returns where it ends.
@@ -322,25 +298,70 @@ fn folder_chips(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, name
     }
 }
 
+/// The row below the files: what is in the list and how to change it, and at the right the large preview.
+/// A narrow row leaves out the size of the files, and then the words of the small buttons.
+fn list_row(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect) {
+    let count = s.files.len();
+    let text = format!("{count} file{}, {}", if count == 1 { "" } else { "s" }, file_size(s.sizes.iter().sum()));
+    let mut wide = c.measure(&text, Regular, 12.5) + 22.0;
+    let mut x = r.x;
+    if s.running.is_none() {
+        // The options are at the side of the large preview.
+        let open = match editor_name(s) {
+            Some(name) => Some((glyph::EDIT, format!("Open the {name}"))),
+            None if s.merge() => None,
+            None => Some((glyph::EXPAND, "Preview and options".into())),
+        };
+        let used = open.as_ref().map_or(0.0, |o| list_width(c, &o.1) + 12.0);
+        let mut names = ["Add files", "Clear list"];
+        let both = |c: &mut Canvas, names: [&str; 2]| list_width(c, names[0]) + list_width(c, names[1]) + 6.0;
+        if wide + both(c, names) + used > r.w {
+            wide = 0.0;
+        }
+        if both(c, names) + used > r.w {
+            names = ["", ""];
+        }
+        x += wide;
+        x += list_button(c, hits, x, r.y, glyph::ADD, names[0], Hit::AddFiles) + 6.0;
+        list_button(c, hits, x, r.y, glyph::DELETE, names[1], Hit::ClearFiles);
+        if let Some((icon, name)) = open {
+            let own = list_width(c, &name);
+            list_button(c, hits, r.x + r.w - own, r.y, icon, &name, Hit::Options);
+        }
+    }
+    if wide > 0.0 {
+        c.text(&text, rect(r.x + 6.0, r.y, wide, r.h), Regular, 12.5, Left, c.t.ink(DIM));
+    }
+}
+
+/// The sign on the wide button.
+fn go_sign(s: &State, hit: Hit) -> Option<char> {
+    match hit {
+        Hit::Start if s.large => Some(glyph::EXPORT),
+        Hit::Start => Some(glyph::FORWARD),
+        Hit::Reveal => Some(glyph::FOLDER),
+        Hit::AddFiles => Some(glyph::ADD),
+        _ => None,
+    }
+}
+
 /// The wide button. `part` is how much of the work is done.
-fn go_button(c: &mut Canvas, hits: &mut Hits, r: Rect, text: &str, hit: Hit, part: Option<f32>) {
+fn go_button(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect, text: &str, hit: Hit, part: Option<f32>) {
     let hover = hits.add(r, hit);
     let warm = c.ease_on("go", hover);
-    let radius = small_radius(c);
     let size = if r.h < 36.0 { 13.0 } else { 14.0 };
     let accent = c.t.accent.alpha(1.0);
     if let Some(part) = part {
         let part = c.ease("done part", part);
-        c.fill(r, radius, accent.alpha(0.24));
+        c.fill(r, r.h / 2.0, accent.alpha(0.24));
         c.clip(rect(r.x, r.y, r.w * part, r.h));
-        c.shade(r, radius, accent.mix(WHITE, 0.10), accent.mix(BLACK, 0.10));
+        c.fill(r, r.h / 2.0, accent);
         c.unclip();
         // The name of the color under the text changes along the way, so the text has a plain ink.
         let ink = if part > 0.5 { accent.contrast() } else { c.t.ink(TEXT) };
         return c.text(if hover { "Cancel" } else { text }, r, Medium, size, Center, ink);
     }
-    c.shade(r, radius, accent.mix(WHITE, 0.10 + 0.10 * warm), accent.mix(BLACK, 0.12 - 0.10 * warm));
-    c.text(text, r, Medium, size, Center, accent.contrast());
+    pill(c, r, go_sign(s, hit), text, size, accent.mix(WHITE, 0.16 * warm), accent.contrast());
 }
 
 /// What the button says, and what it does.
@@ -395,19 +416,19 @@ pub fn export(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect) {
         // The next files. An editor may still hold work, so it has no such button.
         let r = rect(go.x, go.y, 92.0, go.h);
         let hover = hits.add(r, Hit::New);
-        c.fill(r, small_radius(c), c.t.ink(if hover { 0.16 } else { 0.08 }));
+        c.fill(r, r.h / 2.0, c.t.ink(if hover { 0.16 } else { 0.08 }));
         c.text("Start over", r, Medium, 13.0, Center, c.t.ink(TEXT));
         (go.x, go.w) = (go.x + 98.0, go.w - 98.0);
     }
     if hit == Hit::AddFiles && !s.files.is_empty() {
         // One file as it is would only become a copy.
-        c.fill(go, small_radius(c) + 2.0, c.t.ink(0.06));
+        c.fill(go, go.h / 2.0, c.t.ink(0.06));
         return c.text("Nothing has changed yet", go, Medium, 13.0, Center, c.t.ink(DIM));
     }
     if let Some(to) = s.target.filter(|_| hit == Hit::Start) {
         text = format!("Export as {}", to.name);
     }
-    go_button(c, hits, go, &text, hit, part);
+    go_button(c, s, hits, go, &text, hit, part);
 }
 
 /// The same button at the top, for an editor without its options.
@@ -419,7 +440,7 @@ pub fn small_export(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect) {
         Hit::AddFiles => "Add files",
         _ => &text,
     };
-    go_button(c, hits, r, text, hit, part);
+    go_button(c, s, hits, r, text, hit, part);
 }
 
 /// Writes what happens or happened. The second text needs room for all of it.
@@ -494,13 +515,8 @@ fn start(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
     let y = (TITLE_HEIGHT + 6.0 + (c.h - TITLE_HEIGHT - 28.0 - h) / 2.0).round();
     let r = rect(x, y, w, h);
     let compare = s.compare();
-    let mut over = hits.add(r, if compare { Hit::Side(0) } else { Hit::AddFiles });
-    let mut right = false;
-    if compare {
-        // Each half waits for its own file.
-        right = hits.add(rect(x + w / 2.0, y, w / 2.0, h), Hit::Side(1));
-        over |= right;
-    }
+    // In Compare, a click takes two files. The buttons for one side come on top.
+    let over = hits.add(r, Hit::AddFiles) || compare && matches!(hits.hover, Hit::Side(_));
     let open = c.ease_on(("start", s.tool), over);
     let accent = c.t.accent.alpha(1.0);
     c.shade(r, c.t.radius + 4.0, accent.alpha(0.07 + 0.05 * open), accent.alpha(0.02 + 0.03 * open));
@@ -543,14 +559,14 @@ fn start(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
     c.text(about, rect(x + 12.0, at + 38.0, w - 24.0, 22.0), Regular, 13.0, Center, color);
     at += text_h;
     let press = |c: &mut Canvas, r: Rect, text: &str, warm: f32| {
-        c.shade(r, small_radius(c) + 2.0, accent.mix(WHITE, 0.10 + 0.08 * warm), accent.mix(BLACK, 0.12 - 0.08 * warm));
-        c.text(text, r, Medium, 14.0, Center, accent.contrast());
+        pill(c, r, Some(glyph::ADD), text, 14.0, accent.mix(WHITE, 0.16 * warm), accent.contrast());
     };
     if compare {
         let each = ((w - 60.0) / 2.0).min(170.0);
         for i in 0..2 {
-            let warm = c.ease_on(("side", i), over && right == (i == 1));
             let r = rect(mid + if i == 0 { -each - 8.0 } else { 8.0 }, at, each, 44.0);
+            let hover = hits.add(r, Hit::Side(i));
+            let warm = c.ease_on(("side", i), hover);
             press(c, r, ["Left file", "Right file"][i], warm);
         }
         return;

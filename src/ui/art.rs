@@ -812,8 +812,8 @@ pub fn spot(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, w: f32) 
     high + 76.0
 }
 
-/// Two bars: how large the file is and how large the new one is. Returns the height.
-pub fn sizes(c: &mut Canvas, x: f32, y: f32, w: f32, before: u64, after: Option<u64>) -> f32 {
+/// Two bars: how large the file is and how large the new one is. `all` is for the whole list. Returns the height.
+pub fn sizes(c: &mut Canvas, x: f32, y: f32, w: f32, before: u64, after: Option<u64>, all: bool) -> f32 {
     let accent = c.t.accent.alpha(1.0);
     let most = before.max(after.unwrap_or(0)).max(1) as f32;
     let rows = [("Now", Some(before), c.t.ink(0.30)), ("New", after, accent)];
@@ -822,7 +822,7 @@ pub fn sizes(c: &mut Canvas, x: f32, y: f32, w: f32, before: u64, after: Option<
         c.text(name, rect(x, y, 40.0, 20.0), Regular, 12.0, Left, c.t.ink(DIM));
         let track = rect(x + 38.0, y + 6.0, w - 38.0 - 66.0, 8.0);
         c.fill(track, 4.0, c.t.ink(0.07));
-        let part = c.ease(("size", i), bytes.map_or(0.0, |b| b as f32 / most));
+        let part = c.ease(("size", i, all), bytes.map_or(0.0, |b| b as f32 / most));
         c.fill(rect(track.x, track.y, (track.w * part).max(if bytes.is_some() { 8.0 } else { 0.0 }), 8.0), 4.0, color);
         let text = bytes.map_or("...".into(), file_size);
         c.text(&text, rect(x + w - 64.0, y, 64.0, 20.0), if i == 1 { Medium } else { Regular }, 12.0, Right, c.t.ink(if bytes.is_some() { TEXT } else { FAINT }));
