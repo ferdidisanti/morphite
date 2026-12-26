@@ -113,7 +113,7 @@ pub fn center(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
     let mut words = words(s, hits);
     let said = words.0.as_ref().map_or(0.0, |t| c.measure(&t.0, Medium, 12.5) + if done { 28.0 } else { 0.0 });
     // The folders leave the text some room, and the others go to the next row.
-    let row_w = w - 2.0 * GAP;
+    let row_w = w;
     let alone = place_chips(c, &names, f32::MAX).0.last().map_or(0.0, |p| p.x + p.w);
     let narrow = small && alone + go_w + again + 12.0 > row_w;
     let folders = if narrow { row_w } else { row_w - go_w - again - if small { 12.0 } else { said.min(150.0) + 24.0 } };
@@ -132,7 +132,7 @@ pub fn center(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
         (words, long) = ((None, None), false);
     }
     let extra = if long { 22.0 } else { 0.0 };
-    let foot_h = 2.0 * GAP + extra + chips_h + if narrow { CHIP + GAP } else { 0.0 };
+    let foot_h = extra + chips_h + if narrow { CHIP + GAP } else { 0.0 };
     let foot = rect(x, c.h - foot_h - 12.0, w, foot_h);
 
     let top = y + bar.h + 10.0;
@@ -143,8 +143,7 @@ pub fn center(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
     let line = top + stage.h - 40.0;
     list_row(c, s, hits, rect(x + 10.0, line, w - 20.0, 30.0));
 
-    super::view::panel(c, foot, 0.05);
-    let (at, mut y) = (x + GAP, foot.y + GAP);
+    let (at, mut y) = (x, foot.y);
     if long {
         say(c, words, rect(at + 4.0, y - 2.0, row_w - 8.0, 20.0), done);
         y += extra;
@@ -155,16 +154,16 @@ pub fn center(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
         c.text("Save to", rect(at + 6.0, y, tag, CHIP), Regular, 12.5, Left, c.t.ink(DIM));
     }
     folder_chips(c, s, hits, at + tag, y, &names, &places);
-    let line = foot.y + foot.h - GAP - CHIP;
+    let line = foot.y + foot.h - CHIP;
     if narrow {
         go_w = row_w - if done { again + 6.0 } else { 0.0 };
     }
-    let go = rect(x + w - GAP - go_w, line, go_w, CHIP);
+    let go = rect(x + w - go_w, line, go_w, CHIP);
     if done {
         // A second button, for the next files.
         let r = rect(go.x - again - 6.0, line, again, CHIP);
         let hover = hits.add(r, Hit::New);
-        c.fill(r, r.h / 2.0, c.t.ink(if hover { 0.16 } else { 0.08 }));
+        c.fill(r, small_radius(c), c.t.ink(if hover { 0.16 } else { 0.08 }));
         c.text("Start over", r, Medium, 12.5, Center, c.t.ink(TEXT));
     }
     go_button(c, s, hits, go, &go_text, hit, part);
@@ -252,7 +251,7 @@ fn aim(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect) {
     art::drawn(c, hits, s, room, art::Look::Rise, part, steps, knob);
 }
 
-/// The height of the folders and of the button, and the space around them.
+/// The height of the folders and of the button, and the space between their rows.
 const CHIP: f32 = 37.0;
 const GAP: f32 = 9.0;
 
@@ -307,12 +306,8 @@ fn list_row(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect) {
     let mut x = r.x;
     if s.running.is_none() {
         // The options are at the side of the large preview.
-        let open = match editor_name(s) {
-            Some(name) => Some((glyph::EDIT, format!("Open the {name}"))),
-            None if s.merge() => None,
-            None => Some((glyph::EXPAND, "Preview and options".into())),
-        };
-        let used = open.as_ref().map_or(0.0, |o| list_width(c, &o.1) + 12.0);
+        let open = (!s.merge() || s.merge_kind().is_some()).then_some("Preview and options");
+        let used = open.map_or(0.0, |name| list_width(c, name) + 12.0);
         let mut names = ["Add files", "Clear list"];
         let both = |c: &mut Canvas, names: [&str; 2]| list_width(c, names[0]) + list_width(c, names[1]) + 6.0;
         if wide + both(c, names) + used > r.w {
@@ -324,9 +319,9 @@ fn list_row(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect) {
         x += wide;
         x += list_button(c, hits, x, r.y, glyph::ADD, names[0], Hit::AddFiles) + 6.0;
         list_button(c, hits, x, r.y, glyph::DELETE, names[1], Hit::ClearFiles);
-        if let Some((icon, name)) = open {
-            let own = list_width(c, &name);
-            list_button(c, hits, r.x + r.w - own, r.y, icon, &name, Hit::Options);
+        if let Some(name) = open {
+            let own = list_width(c, name);
+            list_button(c, hits, r.x + r.w - own, r.y, glyph::EXPAND, name, Hit::Options);
         }
     }
     if wide > 0.0 {
@@ -353,15 +348,15 @@ fn go_button(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect, text: &str, hi
     let accent = c.t.accent.alpha(1.0);
     if let Some(part) = part {
         let part = c.ease("done part", part);
-        c.fill(r, r.h / 2.0, accent.alpha(0.24));
+        c.fill(r, small_radius(c), accent.alpha(0.24));
         c.clip(rect(r.x, r.y, r.w * part, r.h));
-        c.fill(r, r.h / 2.0, accent);
+        c.fill(r, small_radius(c), accent);
         c.unclip();
         // The name of the color under the text changes along the way, so the text has a plain ink.
         let ink = if part > 0.5 { accent.contrast() } else { c.t.ink(TEXT) };
         return c.text(if hover { "Cancel" } else { text }, r, Medium, size, Center, ink);
     }
-    pill(c, r, go_sign(s, hit), text, size, accent.mix(WHITE, 0.16 * warm), accent.contrast());
+    color_button(c, r, go_sign(s, hit), text, size, accent.mix(WHITE, 0.16 * warm), accent.contrast());
 }
 
 /// What the button says, and what it does.
@@ -416,13 +411,13 @@ pub fn export(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect) {
         // The next files. An editor may still hold work, so it has no such button.
         let r = rect(go.x, go.y, 92.0, go.h);
         let hover = hits.add(r, Hit::New);
-        c.fill(r, r.h / 2.0, c.t.ink(if hover { 0.16 } else { 0.08 }));
+        c.fill(r, small_radius(c), c.t.ink(if hover { 0.16 } else { 0.08 }));
         c.text("Start over", r, Medium, 13.0, Center, c.t.ink(TEXT));
         (go.x, go.w) = (go.x + 98.0, go.w - 98.0);
     }
     if hit == Hit::AddFiles && !s.files.is_empty() {
         // One file as it is would only become a copy.
-        c.fill(go, go.h / 2.0, c.t.ink(0.06));
+        c.fill(go, small_radius(c), c.t.ink(0.06));
         return c.text("Nothing has changed yet", go, Medium, 13.0, Center, c.t.ink(DIM));
     }
     if let Some(to) = s.target.filter(|_| hit == Hit::Start) {
@@ -559,7 +554,7 @@ fn start(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
     c.text(about, rect(x + 12.0, at + 38.0, w - 24.0, 22.0), Regular, 13.0, Center, color);
     at += text_h;
     let press = |c: &mut Canvas, r: Rect, text: &str, warm: f32| {
-        pill(c, r, Some(glyph::ADD), text, 14.0, accent.mix(WHITE, 0.16 * warm), accent.contrast());
+        color_button(c, r, Some(glyph::ADD), text, 14.0, accent.mix(WHITE, 0.16 * warm), accent.contrast());
     };
     if compare {
         let each = ((w - 60.0) / 2.0).min(170.0);
@@ -629,16 +624,4 @@ fn examples(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect) {
             s.anchors.1 = r;
         }
     }
-}
-
-/// The editor that Merge has for these files.
-pub fn editor_name(s: &State) -> Option<&'static str> {
-    if !s.merge() {
-        return None;
-    }
-    s.merge_kind().map(|k| match k {
-        Kind::Pages => "PDF editor",
-        Kind::Video => "video editor",
-        Kind::Audio => "audio editor",
-    })
 }
