@@ -1105,6 +1105,14 @@ fn slide(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, w: f32, nam
     art::named(c, s, hits, x, y, w, name, &shown(num, value), part, steps, Knob::Num(num))
 }
 
+/// The place of a slider that rests at its zero while the mouse is less than `near` away from it. Beyond that, the handle
+/// follows a little behind, so that no number is skipped, and it reaches both ends.
+pub fn hold_zero(part: f32, zero: f32, near: f32) -> f32 {
+    let far = part - zero;
+    let room = if far < 0.0 { zero } else { 1.0 - zero };
+    if far.abs() <= near || room <= near { zero } else { zero + far.signum() * (far.abs() - near) / (room - near) * room }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1114,6 +1122,14 @@ mod tests {
         s.set_tool(tool);
         s.set_files(vec!["a.png".into()]);
         s
+    }
+
+    #[test]
+    fn a_slider_rests_at_zero() {
+        let at = |part: f32| (hold_zero(part, 0.5, 0.0125) * 900.0).round() as i32 - 450;
+        assert_eq!([0.0, 0.488, 0.5, 0.512, 1.0].map(at), [-450, 0, 0, 0, 450]);
+        // Small angles are still in reach right next to it.
+        assert!((1..=5).contains(&at(0.516)) && (-5..=-1).contains(&at(0.484)));
     }
 
     #[test]

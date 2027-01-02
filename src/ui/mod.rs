@@ -2372,6 +2372,13 @@ impl Ui {
         let part = if knob == Knob::Place && s.studio() && film.w > 0.0 { ((x - film.x) / film.w).clamp(0.0, 1.0) } else { part };
         // The end of a sound fades from the right side.
         let part = if knob == Knob::Dial(Dial::Fall) { 1.0 - part } else { part };
+        let part = match knob {
+            Knob::Num(num) if num.range().min < 0 && s.num_stops(num).is_none() => {
+                let range = num.range();
+                studio::hold_zero(part, -range.min as f32 / (range.max - range.min) as f32, 4.0 / (r.w - 16.0).max(80.0))
+            }
+            _ => part,
+        };
         s.held = Some((knob, part));
         let (first, last) = s.range_ends();
         let pages = s.in_pages();
