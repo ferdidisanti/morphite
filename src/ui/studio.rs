@@ -371,7 +371,7 @@ pub fn editor(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
     view(c, s, hits, rect(area.x + EDGE, area.y + EDGE, area.w - 2.0 * EDGE, (area.h - low - 2.0 * EDGE).max(40.0)));
     let bar = rect(area.x, area.y + area.h - low, area.w, low);
     super::editor::low_bar(c, hits, bar);
-    player(c, s, hits, rect(bar.x + 10.0, bar.y + 5.0, bar.w - 20.0, 34.0));
+    player(c, s, hits, rect(bar.x + 10.0, bar.y + 1.0, bar.w - 20.0, 34.0));
 }
 
 /// The small picture in the details. A click opens the editor.
@@ -493,7 +493,7 @@ fn player(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect) {
             c.text(&now, rect(x, r.y, w, r.h), Regular, 12.5, Left, c.t.ink(DIM + 0.1));
             x += w;
         }
-        return band(c, s, hits, rect(x, r.y - 1.0, end - x, r.h + 2.0));
+        return band(c, s, hits, rect(x, r.y + 2.0, end - x, r.h - 4.0));
     }
     let text = format!("{} / {}", clock(part * seconds), clock(seconds));
     let w = c.measure(&text, Regular, 12.5) + 8.0;

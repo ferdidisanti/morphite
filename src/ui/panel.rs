@@ -591,7 +591,7 @@ pub fn details_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect, 
     if c.t.borders {
         c.fill(rect(all.x, all.y, 1.0, all.h), 0.0, c.t.ink(0.11));
     }
-    c.text("Details", rect(all.x + 16.0, 8.0, 90.0, 28.0), Medium, 14.0, Left, c.t.ink(TEXT));
+    c.text("Details", rect(all.x + 16.0, TITLE_TOP, 90.0, 28.0), Medium, 14.0, Left, c.t.ink(TEXT));
     let mut area = rect(all.x, TITLE_HEIGHT, all.w, (all.h - TITLE_HEIGHT - covered).max(1.0));
     if presets::has_footer(s) {
         // It keeps its place below everything that scrolls, away from the options.
@@ -1068,7 +1068,7 @@ pub fn large_preview(c: &mut Canvas, s: &mut State, hits: &mut Hits) {
         _ if s.compare() => c.w - 182.0,
         _ => c.w - 188.0 - editor::EXPORT,
     };
-    let button = rect(end - 44.0, 8.0, 36.0, 28.0);
+    let button = rect(end - 44.0, TITLE_TOP, 36.0, 28.0);
     let ink = if s.editor.top.is_some() { c.t.ink } else { preview_ink(c, s) };
     let old = std::mem::replace(&mut c.t.ink, ink);
     if s.look_menu {
@@ -1097,10 +1097,10 @@ fn large_parts(c: &mut Canvas, s: &mut State, hits: &mut Hits) -> f32 {
         let old = std::mem::replace(&mut c.t.ink, ink);
         editor::back(c, hits);
         let left = editor::title_at(0.0, false);
-        super::merge::title(c, s, hits, rect(left, 8.0, (editor::title_end(c, side) - left).max(0.0), 28.0), 14.0, false);
+        super::merge::title(c, s, hits, rect(left, TITLE_TOP, (editor::title_end(c, side) - left).max(0.0), 28.0), 14.0, false);
         c.t.ink = old;
         if side == 0.0 {
-            super::home::small_export(c, s, hits, rect(c.w - 188.0 - editor::EXPORT, 8.0, editor::EXPORT, 28.0));
+            super::home::small_export(c, s, hits, rect(c.w - 188.0 - editor::EXPORT, TITLE_TOP, editor::EXPORT, 28.0));
         }
         super::studio::editor(c, s, hits, rect(0.0, TITLE_HEIGHT, room, c.h - TITLE_HEIGHT));
         if side > 0.0 {
@@ -1127,11 +1127,11 @@ fn large_parts(c: &mut Canvas, s: &mut State, hits: &mut Hits) -> f32 {
             if side == 0.0 {
                 c.t.ink = ink;
             }
-            layout_button(c, hits, rect(editor::BACK + 14.0, 8.0, 36.0, 28.0), false, side > 0.0, Hit::Do(Do::Pages));
+            layout_button(c, hits, rect(editor::BACK + 14.0, TITLE_TOP, 36.0, 28.0), false, side > 0.0, Hit::Do(Do::Pages));
         }
         if film {
             c.t.ink = ink;
-            timeline_button(c, hits, rect(editor::BACK + 14.0, 8.0, 36.0, 28.0), s.settings.on(Flag::EditorPages));
+            timeline_button(c, hits, rect(editor::BACK + 14.0, TITLE_TOP, 36.0, 28.0), s.settings.on(Flag::EditorPages));
         }
         c.t.ink = old;
         // At the right are the tools or the buttons.
@@ -1141,10 +1141,10 @@ fn large_parts(c: &mut Canvas, s: &mut State, hits: &mut Hits) -> f32 {
             editor::title_end(c, s.editor.options.w)
         };
         if s.editor.options.w == 0.0 {
-            super::home::small_export(c, s, hits, rect(c.w - 188.0 - editor::EXPORT, 8.0, editor::EXPORT, 28.0));
+            super::home::small_export(c, s, hits, rect(c.w - 188.0 - editor::EXPORT, TITLE_TOP, editor::EXPORT, 28.0));
         }
         c.t.ink = ink;
-        super::merge::title(c, s, hits, rect(left, 8.0, (end - left).max(0.0), 28.0), 14.0, false);
+        super::merge::title(c, s, hits, rect(left, TITLE_TOP, (end - left).max(0.0), 28.0), 14.0, false);
         c.t.ink = old;
         return s.editor.options.w;
     }
@@ -1152,7 +1152,7 @@ fn large_parts(c: &mut Canvas, s: &mut State, hits: &mut Hits) -> f32 {
     let side = if s.compare() || !s.settings.on(Flag::EditorOptions) { 0.0 } else { (s.settings.num(Num::OptionsWidth) as f32).min(c.w - 330.0) };
     let room = c.w - side;
     if s.compare() {
-        c.text(&preview_name(s), rect(20.0, 8.0, c.w - 284.0, 28.0), Medium, 14.0, Left, ink.alpha(TEXT));
+        c.text(&preview_name(s), rect(20.0, TITLE_TOP, c.w - 284.0, 28.0), Medium, 14.0, Left, ink.alpha(TEXT));
     } else {
         let light = c.t.accent.alpha(0.13);
         c.shade(rect(0.0, 0.0, room, TITLE_HEIGHT), 0.0, light, light.alpha(0.03));
@@ -1160,10 +1160,10 @@ fn large_parts(c: &mut Canvas, s: &mut State, hits: &mut Hits) -> f32 {
         editor::back(c, hits);
         let left = editor::title_at(0.0, false);
         let wide = (editor::title_end(c, side) - left).max(0.0);
-        super::merge::title(c, s, hits, rect(left, 8.0, wide, 28.0), 14.0, false);
+        super::merge::title(c, s, hits, rect(left, TITLE_TOP, wide, 28.0), 14.0, false);
         c.t.ink = old;
         if side == 0.0 {
-            super::home::small_export(c, s, hits, rect(c.w - 188.0 - editor::EXPORT, 8.0, editor::EXPORT, 28.0));
+            super::home::small_export(c, s, hits, rect(c.w - 188.0 - editor::EXPORT, TITLE_TOP, editor::EXPORT, 28.0));
         }
     }
     let (seconds, pages) = lengths(s);

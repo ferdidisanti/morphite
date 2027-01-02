@@ -209,6 +209,7 @@ enum Roll {
     Film,
     FilmZoom(f32),
     Zoom(f32, f32),
+    Crop,
 }
 
 /// A turn of the wheel on its way: what it moves, how much is left, and the time of the last step.
@@ -1386,6 +1387,8 @@ impl Ui {
         let s = &self.state;
         if s.studio() && s.large && s.menu.is_none() && s.page.is_none() {
             return match () {
+                // Inside the frame of a crop the wheel changes the frame. With Ctrl or next to it, the picture.
+                _ if !ctrl && s.on_crop((x, y)) => self.drag.is_none().then_some((Roll::Crop, delta * 1.1f32.ln())),
                 _ if s.lens.view.inset(-16.0, -16.0).contains(x, y) => self.drag.is_none().then_some((Roll::Zoom(x, y), delta * 1.2f32.ln())),
                 _ if s.editor.options.contains(x, y) => Some((Roll::Options, -delta * 70.0)),
                 _ => None,
@@ -1448,6 +1451,9 @@ impl Ui {
             self.rolling = start.map(|t| (what, left + by, t));
         } else {
             self.roll_by(what, left + by);
+            if what == Roll::Crop {
+                self.options_changed();
+            }
         }
     }
 
@@ -1456,10 +1462,13 @@ impl Ui {
         let Some((what, left, at)) = self.rolling.filter(|r| (r.0 == Roll::Menu) == popup) else { return false };
         let now = std::time::Instant::now();
         let step = left * roll_part(now - at);
-        let near = if matches!(what, Roll::Zoom(..) | Roll::FilmZoom(_)) { 0.002 } else { 0.5 };
+        let near = if matches!(what, Roll::Zoom(..) | Roll::FilmZoom(_) | Roll::Crop) { 0.002 } else { 0.5 };
         let done = (left - step).abs() < near;
         self.rolling = (!done).then_some((what, left - step, now));
         self.roll_by(what, if done { left } else { step });
+        if done && what == Roll::Crop {
+            self.options_changed();
+        }
         !done
     }
 
@@ -1480,6 +1489,7 @@ impl Ui {
             Roll::Files => to(&mut s.files_scroll, s.files_room),
             Roll::Film => s.scroll_film(by),
             Roll::FilmZoom(x) => s.zoom_film(by.exp() as f64, Some(x)),
+            Roll::Crop => s.size_crop(by.exp()),
             Roll::Zoom(x, y) => s.zoom_look(s.lens.zoom * by.exp(), Some((x, y))),
         }
     }
@@ -4176,7 +4186,8 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                     let (x, y) = on_screen(hwnd, lparam);
                     if let Some((what, by)) = ui.wheel(x, y, delta, wparam.0 & 8 != 0, wparam.0 & 4 != 0) {
                         // Two fingers on a touchpad send small steps, which are smooth on their own.
-                        ui.roll(what, by, delta.fract() == 0.0);
+                        // The frame waits for the end of them all, so that they are one step for Undo.
+                        ui.roll(what, by, delta.fract() == 0.0 || what == Roll::Crop);
                     }
                     ui.redraw();
                 });

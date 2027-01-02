@@ -205,7 +205,7 @@ The bar above the files chooses the format, and "Preview and options" opens the 
 | Crop | A frame with eight handles, free or in the shape of the original, 1:1, 4:5, 3:2, 16:9 or 9:16. Straighten turns by up to 45 degrees and leaves no empty corners. Left and Right turn by 90 degrees, Mirror swaps left and right, and Flip swaps top and bottom. |
 | File | The format of the file, PNG, JPG, WebP or AVIF, the quality from 10 to 100, and the longest side in pixels. AVIF needs FFmpeg. |
 
-The tab Crop shows the frame. Drag a side, a corner or the frame itself, then press Enter or open another tab. The mouse wheel zooms here too. A drag inside the frame moves the frame. Drag outside it, or with the middle mouse button, to move the larger picture. You can change the frame again at any time, because the rest of the picture is only hidden until you save.
+The tab Crop shows the frame. Drag a side, a corner or the frame itself, then press Enter or open another tab. The mouse wheel inside the frame makes the frame larger or smaller around its middle. Next to the frame, or with Ctrl, it zooms the picture. A drag inside the frame moves the frame. Drag outside it, or with the middle mouse button, to move the larger picture. You can change the frame again at any time, because the rest of the picture is only hidden until you save.
 
 With several files, each picture has its own changes. "Use this light and color on all files" in the tab File gives the filter and the sliders of the open picture to the others. The frame and the turns stay with their picture. Ctrl+Z goes back up to 200 steps for each file. Morphite forgets the changes when you close it.
 
