@@ -1,8 +1,10 @@
 //! Draws the window and the menus. Each function also records which areas can be clicked.
 
 use super::gfx::{Align::*, Canvas, Color, Font::*, Rect, rect};
-use super::state::{Choice, FOLDER_ACTIONS, Hit, Mark, Menu, MenuKind, Phase, Setup, State, Status, Task, ago, file_size};
+use super::state::{Choice, FOLDER_ACTIONS, Hit, Knob, Menu, MenuKind, Phase, Setup, State, Status, Task, ago, file_size};
+use super::{gallery, panel};
 use crate::engine::engines;
+use crate::engine::options::{Cut, Tool};
 use crate::engine::parts::Part;
 use crate::engine::setup::app_dir;
 use crate::formats::{Cat, Fmt, Quality, detect, quality};
@@ -30,9 +32,12 @@ pub mod glyph {
     pub const UNDO: char = '\u{E7A7}';
     pub const DOWNLOAD: char = '\u{E896}';
     pub const WARNING: char = '\u{E7BA}';
+    pub const EXPAND: char = '\u{E740}';
+    pub const LEFT: char = '\u{E76B}';
+    pub const RIGHT: char = '\u{E76C}';
 }
 
-fn category_icon(cat: Cat) -> char {
+pub fn category_icon(cat: Cat) -> char {
     match cat {
         Cat::Image => '\u{E8B9}',
         Cat::Video => '\u{E714}',
@@ -43,15 +48,26 @@ fn category_icon(cat: Cat) -> char {
     }
 }
 
-/// How strong text is.
-const TEXT: f32 = 0.93;
-const DIM: f32 = 0.62;
-const FAINT: f32 = 0.42;
+fn tool_icon(tool: Tool) -> char {
+    match tool {
+        Tool::Merge => '\u{E8C8}',
+        Tool::Split => '\u{E8C6}',
+        Tool::Join => '\u{E8B2}',
+        Tool::Audio => '\u{E8D6}',
+        Tool::Gif => '\u{E786}',
+    }
+}
 
-const WARM: Color = Color(0.95, 0.52, 0.40, 1.0);
+/// How strong text is.
+pub const TEXT: f32 = 0.93;
+pub const DIM: f32 = 0.62;
+pub const FAINT: f32 = 0.42;
+
+pub const WARM: Color = Color(0.95, 0.52, 0.40, 1.0);
 const GOLD: Color = Color(0.98, 0.65, 0.15, 1.0);
-const GREEN: Color = Color(0.45, 0.83, 0.62, 1.0);
-const BLACK: Color = Color(0.0, 0.0, 0.0, 1.0);
+pub const GREEN: Color = Color(0.45, 0.83, 0.62, 1.0);
+pub const BLACK: Color = Color(0.0, 0.0, 0.0, 1.0);
+pub const WHITE: Color = Color(1.0, 1.0, 1.0, 1.0);
 
 pub const TITLE_HEIGHT: f32 = 44.0;
 pub const MENU_SIZE: (f32, f32) = (600.0, 424.0);
@@ -65,9 +81,6 @@ const RAIL: f32 = 50.0;
 const LIST: f32 = 340.0;
 const FOOTER: f32 = 50.0;
 const HEADER: f32 = 50.0;
-/// Files that fit in the details panel without scrolling.
-pub const FILE_ROWS: usize = 6;
-pub const FILE_ROW: f32 = 28.0;
 
 /// The part of a menu that shows the rows.
 pub fn list_area(kind: MenuKind) -> Rect {
@@ -85,7 +98,7 @@ pub struct Hits {
     pub areas: Vec<(Rect, Hit)>,
     hover: Hit,
     /// Areas outside this range of y cannot be clicked.
-    range: Option<(f32, f32)>,
+    pub range: Option<(f32, f32)>,
 }
 
 impl Hits {
@@ -94,7 +107,7 @@ impl Hits {
     }
 
     /// Registers an area and returns whether the mouse is over it.
-    fn add(&mut self, mut r: Rect, hit: Hit) -> bool {
+    pub fn add(&mut self, mut r: Rect, hit: Hit) -> bool {
         if let Some((top, bottom)) = self.range {
             let end = (r.y + r.h).min(bottom);
             r.y = r.y.max(top);
@@ -134,18 +147,18 @@ fn background(c: &Canvas, s: &State, area: Rect) {
     c.unclip();
 }
 
-fn panel(c: &Canvas, r: Rect, lift: f32) {
+pub fn panel(c: &Canvas, r: Rect, lift: f32) {
     c.fill(r, c.t.radius, c.t.base.mix(c.t.ink, lift).alpha(c.t.panel));
     if c.t.borders {
         c.stroke(r, c.t.radius, c.t.ink(0.11));
     }
 }
 
-fn small_radius(c: &Canvas) -> f32 {
+pub fn small_radius(c: &Canvas) -> f32 {
     (c.t.radius * 0.6).min(8.0)
 }
 
-fn icon_button(c: &mut Canvas, hits: &mut Hits, r: Rect, icon: char, size: f32, hit: Hit) {
+pub fn icon_button(c: &mut Canvas, hits: &mut Hits, r: Rect, icon: char, size: f32, hit: Hit) {
     let hover = hits.add(r, hit);
     if hover {
         c.fill(r, small_radius(c), c.t.ink(0.10));
@@ -193,7 +206,7 @@ fn button(c: &mut Canvas, hits: &mut Hits, right: f32, y: f32, text: &str, hit: 
     w
 }
 
-fn toggle(c: &mut Canvas, hits: &mut Hits, right: f32, y: f32, on: bool, hit: Hit) {
+pub fn toggle(c: &mut Canvas, hits: &mut Hits, right: f32, y: f32, on: bool, hit: Hit) {
     let r = rect(right - 36.0, y, 36.0, 20.0);
     let hover = hits.add(r.inset(-6.0, -6.0), hit);
     let color = if on { c.t.accent } else { c.t.ink(if hover { 0.26 } else { 0.18 }) };
@@ -217,14 +230,21 @@ pub fn main_window(c: &mut Canvas, s: &mut State, maximized: bool, hits: &mut Hi
     }
     let note_h = if noted.is_empty() { 0.0 } else { noted.len() as f32 * NOTE_ITEM + NOTE_END };
     center(c, s, hits, rect(side, 0.0, right - side, c.h));
+    s.panel_area = Rect::default();
     if details {
         let free = c.h - TITLE_HEIGHT - 18.0 - if note_h > 0.0 { note_h + 10.0 } else { 0.0 };
-        details_panel(c, s, hits, rect(c.w - PANEL - 14.0, TITLE_HEIGHT + 4.0, PANEL, free));
+        panel::details_panel(c, s, hits, rect(c.w - PANEL - 14.0, TITLE_HEIGHT + 4.0, PANEL, free));
     }
     if note_h > 0.0 {
         note(c, s, hits, &noted, rect(c.w - PANEL - 14.0, c.h - note_h - 14.0, PANEL, note_h));
     }
     sidebar(c, s, hits, side);
+    if details || s.large {
+        panel::want_pictures(s);
+    }
+    if s.large && s.page.is_none() {
+        panel::large_preview(c, s, hits);
+    }
 
     if s.page.is_some() {
         c.fill(all, 0.0, BLACK.alpha(0.5));
@@ -233,7 +253,9 @@ pub fn main_window(c: &mut Canvas, s: &mut State, maximized: bool, hits: &mut Hi
 
     let size = if maximized { glyph::RESTORE } else { glyph::MAXIMIZE };
     let x = window_buttons(c, hits, &[(glyph::CLOSE, Hit::Close), (size, Hit::Maximize), (glyph::MINIMIZE, Hit::Minimize)]);
-    if s.page.is_none() {
+    if s.large && s.page.is_none() {
+        icon_button(c, hits, rect(x - 44.0, 8.0, 36.0, 28.0), glyph::REMOVE, 12.0, Hit::Large(false));
+    } else if s.page.is_none() {
         layout_button(c, hits, rect(x - 44.0, 8.0, 36.0, 28.0), true, details, Hit::Toggle(Flag::Panel));
     }
 }
@@ -492,11 +514,24 @@ fn sidebar(c: &mut Canvas, s: &State, hits: &mut Hits, width: f32) {
         side_row(c, hits, &mut y, width, glyph::ADD, "New conversion", "", TEXT, Hit::New);
 
         y += 12.0;
+        heading(c, "Tools", &mut y, width);
+        for tool in Tool::ALL {
+            let selected = s.tool == Some(tool);
+            if selected {
+                c.fill(rect(8.0, y, width - 16.0, 30.0), small_radius(c), c.t.accent.alpha(0.24));
+            }
+            let strength = if selected { TEXT } else { DIM + 0.1 };
+            side_row(c, hits, &mut y, width, tool_icon(tool), tool.name(), "", strength, Hit::Tool(tool));
+        }
+
+        y += 12.0;
         let favorites = s.favorites();
         if !favorites.is_empty() {
             heading(c, "Quick formats", &mut y, width);
         }
-        for (i, f) in favorites.iter().enumerate().take(6) {
+        // A low window shows fewer of them, so that they stay above the buttons.
+        let room = ((c.h - 56.0 - y) / 30.0).max(0.0) as usize;
+        for (i, f) in favorites.iter().enumerate().take(room.min(6)) {
             let strength = if s.fits(f) { DIM + 0.1 } else { 0.28 };
             let selected = s.target == Some(*f);
             if selected {
@@ -507,7 +542,11 @@ fn sidebar(c: &mut Canvas, s: &State, hits: &mut Hits, width: f32) {
         }
 
         y += 12.0;
-        heading(c, "Recent", &mut y, width);
+        if y + 60.0 < c.h - 56.0 {
+            heading(c, "Recent", &mut y, width);
+        } else {
+            y = c.h;
+        }
         let room = ((c.h - 56.0 - y) / 30.0).max(0.0) as usize;
         if s.recent.is_empty() && room > 0 {
             let hint = rect(16.0, y, width - 28.0, 24.0);
@@ -559,18 +598,37 @@ fn side_row(
 
 /// The title, the sentence and the drop area.
 fn center(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
-    let w = (area.w - 48.0).min(580.0);
+    let some = !s.files.is_empty();
+    // Pictures use the space of a large window.
+    let w = (area.w - 48.0).min(if some { 900.0 } else { 580.0 });
     let x = (area.x + (area.w - w) / 2.0).round();
     let mut names = vec!["Original folder".to_string()];
     names.extend(s.folder_names());
     let (places, chips_h) = place_chips(c, &names, w);
     // A low window gets a lower drop area.
-    let rest = 46.0 + 20.0 + 62.0 + 12.0 + 12.0 + chips_h + 32.0;
-    let drop_h = (c.h - TITLE_HEIGHT - rest - 8.0).clamp(116.0, 168.0);
+    let mut rest = 46.0 + 20.0 + 62.0 + 12.0 + 12.0 + chips_h + 32.0;
+    let mut room = c.h - TITLE_HEIGHT - rest - 8.0;
+    // In a low window the files need the place of the title.
+    let title = !some || room >= 250.0;
+    if !title {
+        rest -= 60.0;
+        room += 60.0;
+    }
+    let drop_h = if some { room.clamp(116.0, 900.0) } else { room.clamp(116.0, 168.0) };
     let total = rest + drop_h;
     let mut y = ((c.h - total) / 2.0).max(TITLE_HEIGHT).round();
-    c.text("What should we convert?", rect(x, y, w, 46.0), Regular, 28.0, Center, c.t.ink(TEXT));
-    y += 66.0;
+    if title {
+        let text = s.tool.map_or("What should we convert?", Tool::title);
+        c.text(text, rect(x, y, w, 46.0), Regular, 28.0, Center, c.t.ink(TEXT));
+        if s.tool.is_some() && s.running.is_none() {
+            let end = x + (w + c.measure(text, Regular, 28.0)) / 2.0;
+            let close = rect((end + 10.0).min(x + w - 30.0), y + 9.0, 30.0, 30.0);
+            icon_button(c, hits, close, glyph::REMOVE, 11.0, Hit::New);
+        }
+        y += 66.0;
+    } else {
+        y += 6.0;
+    }
 
     // The sentence: Convert [select] to [select].
     let line = rect(x, y, w, 62.0);
@@ -582,12 +640,24 @@ fn center(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
     };
     let source = s.source_label();
     let menu_open = |s: &State, kind| s.menu.as_ref().is_some_and(|m| m.kind == kind);
-    let at = word(c, x + 18.0, "Convert");
+    let at = word(c, x + 18.0, s.tool.map_or("Convert", Tool::verb));
     let r = select_box(c, hits, at, y + 14.0, source.as_deref(), menu_open(s, MenuKind::Source), Hit::Source);
     s.anchors.0 = r;
-    let at = word(c, r.x + r.w + 10.0, "to");
-    let open = menu_open(s, MenuKind::Target);
-    s.anchors.1 = select_box(c, hits, at, y + 14.0, s.target.map(|t| t.name), open, Hit::Target);
+    if let Some(tool @ (Tool::Merge | Tool::Split)) = s.tool {
+        let text = match (tool, s.options.cut, s.options.range) {
+            (Tool::Merge, ..) => "into one PDF".into(),
+            (_, Cut::Pages, _) => "into one PDF per page".into(),
+            (_, _, Some((a, b))) if a < b => format!("into one PDF with pages {a} to {b}"),
+            (_, _, Some((a, _))) => format!("into one PDF with page {a}"),
+            _ => "into one PDF with the chosen pages".into(),
+        };
+        word(c, r.x + r.w + 10.0, &text);
+        s.anchors.1 = r;
+    } else {
+        let at = word(c, r.x + r.w + 10.0, if s.tool == Some(Tool::Join) { "into one" } else { "to" });
+        let open = menu_open(s, MenuKind::Target);
+        s.anchors.1 = select_box(c, hits, at, y + 14.0, s.target.map(|t| t.name), open, Hit::Target);
+    }
 
     let running = s.running.is_some();
     let ready = running || s.can_start();
@@ -608,24 +678,30 @@ fn center(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
 
     // The drop area.
     let drop = rect(x, y, w, drop_h);
-    let hover = hits.add(drop, Hit::AddFiles) && !running;
+    // Between the pictures a click would be a mistake, so the button adds more files.
+    let hover = !some && hits.add(drop, Hit::AddFiles) && !running;
     c.fill(drop, c.t.radius, c.t.base.mix(c.t.ink, if hover { 0.08 } else { 0.035 }).alpha(c.t.panel));
     c.dashes(drop, c.t.radius, if hover { c.t.accent } else { c.t.ink(0.24) });
     let (mid, top) = (x + w / 2.0, y + (drop_h - 100.0) / 2.0);
     if s.files.is_empty() {
         drop_icon(c, mid, top, if hover { c.t.accent.mix(c.t.ink, 0.35) } else { c.t.ink(DIM) });
-        c.text("Drop files here", rect(x, top + 52.0, w, 24.0), Medium, 15.0, Center, c.t.ink(TEXT));
+        c.text(s.tool.map_or("Drop files here", Tool::hint), rect(x, top + 52.0, w, 24.0), Medium, 15.0, Center, c.t.ink(TEXT));
         c.text("or click to choose them", rect(x, top + 76.0, w, 20.0), Regular, 12.5, Center, c.t.ink(FAINT));
     } else {
-        let icon = s.files.first().and_then(|f| detect(f)).map_or('\u{E8A5}', |f| category_icon(f.cat));
-        c.icon(icon, rect(mid - 24.0, top - 4.0, 48.0, 44.0), 30.0, c.t.ink(DIM + 0.1));
-        c.text(&s.files_label(), rect(x + 40.0, top + 48.0, w - 80.0, 24.0), Medium, 15.0, Center, c.t.ink(TEXT));
+        gallery::gallery(c, s, hits, rect(x + 8.0, y + 12.0, w - 12.0, drop_h - 12.0 - 46.0));
+        let bar = y + drop_h - 38.0;
+        let count = s.files.len();
         let size = file_size(s.sizes.iter().sum());
-        let hint = if running { size } else { format!("{size}, click or drop to add more") };
-        c.text(&hint, rect(x, top + 74.0, w, 20.0), Regular, 12.5, Center, c.t.ink(FAINT));
-        if !running {
-            icon_button(c, hits, rect(x + w - 38.0, y + 8.0, 30.0, 30.0), glyph::REMOVE, 10.0, Hit::ClearFiles);
+        let mut text = format!("{count} file{}, {size}", if count == 1 { "" } else { "s" });
+        if s.tool.is_some_and(Tool::joins) {
+            text += if count == 1 { ". Add one more" } else { ". Drag to change the order" };
         }
+        let mut end = x + w - 10.0;
+        if !running {
+            end -= button(c, hits, end, bar, "Clear", Hit::ClearFiles) + 8.0;
+            end -= button(c, hits, end, bar, "Add files", Hit::AddFiles) + 8.0;
+        }
+        c.text(&text, rect(x + 16.0, bar, end - x - 16.0, 30.0), Regular, 12.5, Left, c.t.ink(DIM));
     }
     y += drop_h + 12.0;
 
@@ -635,7 +711,10 @@ fn center(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
     let status = rect(x, y, w, 26.0);
     match &s.status {
         Status::Idle => {
-            if let Hit::Folder(i) = hits.hover {
+            if let Hit::File(i) = hits.hover {
+                let name = s.files.get(i).and_then(|f| f.file_name()).unwrap_or_default().to_string_lossy();
+                c.text(&name, status, Regular, 12.5, Center, c.t.ink(FAINT));
+            } else if let Hit::Folder(i) = hits.hover {
                 let text = match i {
                     0 => "New files go next to the original files".into(),
                     _ => s.settings.folders.get(i - 1).map(|f| f.display().to_string()).unwrap_or_default(),
@@ -674,143 +753,7 @@ fn drop_icon(c: &Canvas, x: f32, y: f32, color: Color) {
     c.lines(&tray, 1.8, color);
 }
 
-/// The panel on the right: the files, what the conversion does to them, options and free space.
-fn details_panel(c: &mut Canvas, s: &State, hits: &mut Hits, area: Rect) {
-    let rows = s.files.len().min(FILE_ROWS);
-    let files_h = 46.0 + if rows == 0 { 26.0 } else { rows as f32 * FILE_ROW + 8.0 };
-    let result_h = if s.last.is_some() { 146.0 } else { 112.0 };
-    let options_h = 36.0 * 3.0 + 12.0;
-    let disk_h = 46.0;
-    let full = files_h + result_h + options_h + disk_h;
-    // A low window shows the sections that fit.
-    let mut left = area.h;
-    let mut h = 0.0;
-    let shown = [files_h, result_h, options_h, disk_h].map(|part| {
-        let fits = left >= part;
-        left -= part;
-        h += if fits { part } else { 0.0 };
-        fits
-    });
-    panel(c, rect(area.x, area.y, area.w, h.min(full)), 0.05);
-    let (x, w) = (area.x + 16.0, area.w - 32.0);
-    let divider = |c: &Canvas, y: f32| c.fill(rect(area.x, y, area.w, 1.0), 0.0, c.t.ink(0.08));
-    let mut y = area.y;
-
-    if shown[0] {
-        let title = match s.files.len() {
-            0 => "Files".into(),
-            1 => "1 file".into(),
-            n => format!("{n} files"),
-        };
-        c.text(&title, rect(x, y + 10.0, w, 26.0), Medium, 13.5, Left, c.t.ink(TEXT));
-        if rows == 0 {
-            c.text("Nothing selected yet", rect(x, y + 38.0, w, 22.0), Regular, 12.5, Left, c.t.ink(FAINT));
-        } else {
-            let total = file_size(s.sizes.iter().sum());
-            c.text(&total, rect(x, y + 10.0, w, 26.0), Regular, 12.5, Right, c.t.ink(DIM));
-            let list = rect(area.x, y + 42.0, area.w, rows as f32 * FILE_ROW);
-            file_list(c, s, hits, list);
-        }
-        y += files_h;
-    }
-
-    if shown[1] {
-        divider(c, y);
-        let source = s.source_label();
-        let title = match (&source, s.target) {
-            (Some(a), Some(b)) => format!("{a} to {}", b.name),
-            (None, Some(b)) => format!("To {}", b.name),
-            _ => "Result".into(),
-        };
-        c.text(&title, rect(x, y + 10.0, w, 26.0), Medium, 13.5, Left, c.t.ink(TEXT));
-        let mut line = y + 40.0;
-        let mut pair = |c: &mut Canvas, label: &str, value: &str, color: Color| {
-            c.text(label, rect(x, line, 70.0, 22.0), Regular, 12.5, Left, c.t.ink(FAINT));
-            c.text(value, rect(x + 66.0, line, w - 66.0, 22.0), Regular, 12.5, Right, color);
-            line += 24.0;
-        };
-        if let Some(target) = s.target {
-            let (level, how) = quality(s.source(), target);
-            let color = c.t.status(if level == Quality::Lossy { WARM } else { GREEN });
-            pair(c, "Quality", level.label(), color);
-            let ink = c.t.ink(TEXT);
-            pair(c, "Method", how, ink);
-            if let Some(last) = &s.last {
-                pair(c, "Size", &format!("{} to {}", file_size(last.before), file_size(last.after)), ink);
-                pair(c, "Time", &format!("{:.1} s", last.seconds), ink);
-            }
-        } else {
-            let hint = rect(x, line, w, 44.0);
-            c.paragraph("Choose a target format to see how it affects quality.", hint, 12.5, c.t.ink(FAINT));
-        }
-        y += result_h;
-    }
-
-    if shown[2] {
-        divider(c, y);
-        let mut line = y + 6.0;
-        for (text, flag) in [
-            ("Remove metadata", Flag::Strip),
-            ("Lossless formats only", Flag::Lossless),
-            ("Use less CPU", Flag::Quiet),
-        ] {
-            c.text(text, rect(x, line, w - 44.0, 36.0), Regular, 12.5, Left, c.t.ink(DIM + 0.15));
-            toggle(c, hits, x + w, line + 8.0, s.settings.on(flag), Hit::Toggle(flag));
-            line += 36.0;
-        }
-        y += options_h;
-    }
-
-    if shown[3] {
-        divider(c, y);
-        let (free, total) = s.disk;
-        c.text("Free space", rect(x, y + 12.0, 80.0, 22.0), Regular, 12.5, Left, c.t.ink(DIM + 0.15));
-        let used = if total > 0 { 1.0 - free as f32 / total as f32 } else { 0.0 };
-        let track = rect(x + 80.0, y + 22.0, 60.0, 3.0);
-        c.fill(track, 1.5, c.t.ink(0.16));
-        let color = if used > 0.95 { c.t.status(WARM) } else { c.t.ink(DIM) };
-        c.fill(rect(track.x, track.y, track.w * used, 3.0), 1.5, color);
-        c.text(&file_size(free), rect(x, y + 12.0, w, 22.0), Regular, 12.5, Right, c.t.ink(TEXT));
-    }
-}
-
-fn file_list(c: &mut Canvas, s: &State, hits: &mut Hits, area: Rect) {
-    c.clip(area);
-    hits.range = Some((area.y, area.y + area.h));
-    for (i, file) in s.files.iter().enumerate() {
-        let y = area.y + i as f32 * FILE_ROW - s.files_scroll;
-        if y + FILE_ROW < area.y || y > area.y + area.h {
-            continue;
-        }
-        let r = rect(area.x + 8.0, y, area.w - 16.0, FILE_ROW);
-        let hover = hits.add(r, Hit::File(i));
-        let close = rect(r.x + r.w - 26.0, y + 2.0, 24.0, 24.0);
-        let removable = s.running.is_none();
-        let over_close = removable && hits.add(close, Hit::RemoveFile(i));
-        if hover || over_close {
-            c.fill(r, small_radius(c), c.t.ink(0.06));
-        }
-        let (icon, ink) = match s.marks.get(i) {
-            Some(Mark::Done) => (glyph::CHECK, c.t.status(GREEN)),
-            Some(Mark::Failed) => (glyph::WARNING, c.t.status(WARM)),
-            _ => (detect(file).map_or('\u{E8A5}', |f| category_icon(f.cat)), c.t.ink(DIM)),
-        };
-        c.icon(icon, rect(r.x + 6.0, y, 18.0, FILE_ROW), 12.0, ink);
-        let name = file.file_name().unwrap_or_default().to_string_lossy();
-        c.text(&name, rect(r.x + 30.0, y, r.w - 102.0, FILE_ROW), Regular, 12.5, Left, c.t.ink(TEXT));
-        if (hover || over_close) && removable {
-            c.icon(glyph::REMOVE, close, 9.0, c.t.ink(if over_close { TEXT } else { DIM }));
-        } else {
-            let size = file_size(s.sizes.get(i).copied().unwrap_or(0));
-            c.text(&size, rect(r.x + r.w - 72.0, y, 64.0, FILE_ROW), Regular, 11.5, Right, c.t.ink(FAINT));
-        }
-    }
-    hits.range = None;
-    c.unclip();
-    scroll_bar(c, area, s.files.len() as f32 * FILE_ROW, s.files_scroll);
-}
-
-fn scroll_bar(c: &Canvas, area: Rect, content: f32, scroll: f32) {
+pub fn scroll_bar(c: &Canvas, area: Rect, content: f32, scroll: f32) {
     if content > area.h + 0.5 {
         let size = (area.h * area.h / content).max(16.0);
         let at = area.y + scroll / (content - area.h) * (area.h - size);
@@ -991,12 +934,12 @@ fn details(c: &mut Canvas, menu: &Menu, fmt: Option<Fmt>, source: Option<Fmt>, r
     item(c, if target { "Saved as" } else { "Opens" }, &names.join("  "), ink);
 }
 
-fn segments_width(c: &mut Canvas, items: &[(&str, bool, Hit)]) -> f32 {
+pub fn segments_width(c: &mut Canvas, items: &[(&str, bool, Hit)]) -> f32 {
     items.iter().map(|(t, ..)| c.measure(t, Regular, 12.5) + 24.0).sum()
 }
 
 /// A row of choices where one is active.
-fn segmented(c: &mut Canvas, hits: &mut Hits, x: f32, y: f32, items: &[(&str, bool, Hit)]) {
+pub fn segmented(c: &mut Canvas, hits: &mut Hits, x: f32, y: f32, items: &[(&str, bool, Hit)]) {
     let total = segments_width(c, items);
     let radius = small_radius(c);
     c.fill(rect(x, y, total, 30.0), radius, c.t.ink(0.06));
@@ -1060,8 +1003,8 @@ fn page_rows(s: &State, page: usize) -> Vec<(&'static str, Vec<Row>)> {
     match page {
         0 => vec![
             ("Layout", vec![
-                row("Sidebar", "Quick formats and recent files", Toggle(Flag::Sidebar)),
-                row("Details panel", "Files, quality, options and free space", Toggle(Flag::Panel)),
+                row("Sidebar", "Tools, quick formats and recent files", Toggle(Flag::Sidebar)),
+                row("Details panel", "Preview, options, expected size and file details", Toggle(Flag::Panel)),
             ]),
             ("Conversions", vec![
                 row("Start at once", "Convert as soon as you choose the target", Toggle(Flag::AutoStart)),
@@ -1161,6 +1104,9 @@ fn page_rows(s: &State, page: usize) -> Vec<(&'static str, Vec<Row>)> {
                     key("Choose the target format", "Ctrl+K"),
                     key("Convert", "Enter"),
                     key("Cancel, or close a menu", "Esc"),
+                    key("Large preview", "Space"),
+                    key("Select another file", "Left and Right"),
+                    key("Take the selected file off the list", "Delete"),
                     key("New conversion", "Ctrl+N"),
                 ]),
                 ("Format menu", vec![key("Pick a row", "Ctrl+1 to Ctrl+9"), key("Next category", "Tab")]),
@@ -1174,6 +1120,7 @@ fn page_rows(s: &State, page: usize) -> Vec<(&'static str, Vec<Row>)> {
         _ => {
             vec![("Morphite", vec![
                 row("Version", "MIT license", Text(env!("CARGO_PKG_VERSION").into())),
+                row("Design", "Inspired by T3 Code. The file view is inspired by Eagle", Text("".into())),
                 row("Privacy", "It goes online only when you click Install for a program", Text("Works offline".into())),
             ])]
         }
@@ -1319,10 +1266,7 @@ fn setting(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect, item: &Row) 
             let w = (r.w * 0.36).clamp(90.0, 190.0);
             let track = rect(right - 56.0 - w, y + 13.0, w, 4.0);
             let part = (value - range.min) as f32 / (range.max - range.min) as f32;
-            let hover = hits.add(rect(track.x - 8.0, y, w + 16.0, 30.0), Hit::Slide(*num));
-            c.fill(track, 2.0, c.t.ink(0.16));
-            c.fill(rect(track.x, track.y, w * part, 4.0), 2.0, c.t.accent);
-            c.circle(track.x + w * part, y + 15.0, if hover { 8.0 } else { 7.0 }, c.t.ink.alpha(1.0));
+            panel::slider(c, hits, track, &[part], Knob::Num(*num));
             let text = format!("{value}{}", range.unit);
             c.text(&text, rect(right - 46.0, y, 46.0, 30.0), Regular, 12.5, Right, c.t.ink(DIM));
             edge = track.x - 8.0;
