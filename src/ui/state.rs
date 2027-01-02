@@ -12,7 +12,7 @@ use crate::engine::preview::{Facts, Pixels};
 use crate::engine::merge::{self, Kind};
 use crate::engine::{media, pages};
 use crate::engine::{engines, engines_for, find_engines};
-use crate::formats::{Cat, FORMATS, Family, Fmt, Quality, can_convert, can_shrink, detect, quality};
+use crate::formats::{Cat, FORMATS, Family, Fmt, Quality, can_convert, can_shrink, detect, quality, split_name};
 use crate::keys::Action;
 use crate::settings::{Flag, MAX_RECENT, Num, Paint, Preset, Recent, Settings, Tool, load_recent, save_recent};
 use std::collections::HashMap;
@@ -90,6 +90,10 @@ pub enum Hit {
     Slide(Knob),
     /// Lets the user type the number of a slider. The last value is true for the end of a part.
     Edit(Knob, bool),
+    /// Lets the user type another name for the new file of this file.
+    Rename(usize),
+    /// Opens or closes the menu of the large preview.
+    LookMenu(bool),
     /// Waits for the new keys of a shortcut.
     Record(Action),
     /// The picture in the large preview.
@@ -164,12 +168,11 @@ pub enum Group {
     Transitions,
     /// Closed at first: chapters and metadata.
     File,
-    /// The options of the drawings: their color and their look. Then the background of the large preview.
+    /// The options of the drawings: their color and their look.
     InkColor,
     InkLook,
-    Backdrop,
-    /// The page numbers of a merged PDF, in its editor.
-    Numbers,
+    /// The page numbers of a merged PDF, in its editor. Its bit stays the one from earlier versions.
+    Numbers = 11,
     /// Of a clip in the video editor: the colors of its picture. The next two are closed at first: the tone of its
     /// sound, and the effect of its sound.
     Colors,
@@ -603,6 +606,10 @@ pub struct State {
     pub gallery_area: Rect,
     /// The name that the user gave to the merged file. Empty takes the name of the first file.
     pub name: String,
+    /// The names that the user typed for new files of Convert and Compress, without their endings.
+    pub names: HashMap<PathBuf, String>,
+    /// The menu with the background of the large preview is open.
+    pub look_menu: bool,
     /// The part and the quarter turns of the files in a merge.
     pub parts: HashMap<PathBuf, (String, i32)>,
     /// The preview of the merged file. Its picture is in `before`.
@@ -908,6 +915,8 @@ impl State {
             tile_drag: None,
             gallery_area: Rect::default(),
             name: String::new(),
+            names: HashMap::new(),
+            look_menu: false,
             parts: HashMap::new(),
             draft: None,
             leaves: HashMap::new(),
@@ -1174,6 +1183,40 @@ impl State {
         match (self.files.first(), self.target) {
             (Some(first), Some(to)) => merge::stem(&self.name, first, to),
             _ => self.name.clone(),
+        }
+    }
+
+    /// The name of the new file that Convert or Compress makes from a file, without its ending.
+    pub fn new_name(&self, i: usize) -> String {
+        let Some(file) = self.files.get(i) else { return String::new() };
+        if let Some(name) = self.names.get(file) {
+            return name.clone();
+        }
+        let own = split_name(file).0;
+        if self.compress() && self.settings.on(Flag::Suffix) { own + "-small" } else { own }
+    }
+
+    /// Takes the typed name for the new file of the selected one. An empty one brings the usual name back.
+    pub fn rename(&mut self, typed: &str) {
+        let Some(file) = self.files.get(self.selected).cloned() else { return };
+        let to = self.to().or_else(|| detect(&file));
+        self.names.remove(&file);
+        let name = to.and_then(|to| merge::clean_name(typed, to));
+        if let Some(name) = name.filter(|n| *n != self.new_name(self.selected)) {
+            self.names.insert(file, name);
+        }
+    }
+
+    /// The name that a file has on screen: its own one, or the one that the user typed for the new file.
+    pub fn shown_name(&self, i: usize) -> String {
+        let Some(file) = self.files.get(i) else { return String::new() };
+        let own = file.file_name().unwrap_or_default().to_string_lossy();
+        match self.names.get(file).filter(|_| !self.merge() && !self.compare()) {
+            Some(name) => match if self.compress() { detect(file) } else { self.target } {
+                Some(to) => format!("{name}.{}", to.exts[0]),
+                None => name.clone(),
+            },
+            None => own.into_owned(),
         }
     }
 
@@ -1453,6 +1496,7 @@ impl State {
         self.show_result = true;
         self.guess_first = None;
         self.guess_reached = None;
+        self.names.retain(|p, _| self.files.contains(p));
         self.facts.retain(|p, _| self.files.contains(p));
         self.parts.retain(|p, _| self.files.contains(p));
         self.finish_text();
@@ -2557,6 +2601,24 @@ mod tests {
         assert_eq!(s.verdict(), Some((Quality::Lossy, "Quality 70".into())));
         s.target = by_name("bmp");
         assert_eq!(s.verdict().unwrap().0, Quality::Lossless);
+    }
+
+    #[test]
+    fn new_files_can_have_other_names() {
+        let mut s = with(&["a.png", "b.png"]);
+        s.target = by_name("webp");
+        assert_eq!((s.new_name(0), s.shown_name(0)), ("a".into(), "a.png".into()));
+        s.rename(" holiday.webp ");
+        assert_eq!((s.new_name(0), s.shown_name(0), s.shown_name(1)), ("holiday".into(), "holiday.webp".into(), "b.png".into()));
+        // The usual name, or an empty one, takes the change back.
+        s.rename("a");
+        assert!(s.names.is_empty());
+        s.rename("x");
+        s.rename("  ");
+        assert!(s.names.is_empty());
+        s.rename("x");
+        s.set_files(vec!["b.png".into()]);
+        assert!(s.names.is_empty());
     }
 
     #[test]

@@ -1222,7 +1222,9 @@ impl State {
         self.editor.blank = false;
         self.editor.mouse = (x, y);
         if !self.edits() || self.running.is_some() {
-            self.editor.blank = !self.editor.pages.iter().any(|p| p.1.contains(x, y));
+            // A picture has no pages. It is the file itself.
+            let pages = &self.editor.pages;
+            self.editor.blank = if pages.is_empty() { !self.lens.shown.contains(x, y) } else { !pages.iter().any(|p| p.1.contains(x, y)) };
             return Press::Pan;
         }
         if let Some(i) = self.editor.typing {
@@ -1853,7 +1855,8 @@ pub fn title_at(pages: f32, button: bool) -> f32 {
 
 /// Where the room for the name ends. Without the options, the button that makes the file is at the top.
 pub fn title_end(c: &Canvas, options: f32) -> f32 {
-    if options > 0.0 { c.w - options - 12.0 } else { c.w - 192.0 - EXPORT - 8.0 }
+    // Between them is the button of the menu.
+    if options > 0.0 { c.w - options - 56.0 } else { c.w - 192.0 - EXPORT - 52.0 }
 }
 
 /// The width of that button.
@@ -2179,8 +2182,6 @@ pub enum Row {
     /// The colors and how many boxes they need.
     Colors(usize),
     Slider(&'static str, Dial),
-    /// The color behind the pages.
-    Backdrop(usize),
     Number(&'static str, Num),
     /// Two choices next to each other.
     Pair(&'static str, [(&'static str, bool, Do); 2]),
@@ -2235,7 +2236,7 @@ impl Row {
             Row::Merge(_) | Row::Part(_) | Row::Metadata | Row::PageColor | Row::OwnColor(_) | Row::Joins | Row::Effects(_) | Row::Pad | Row::Tones | Row::Spot | Row::Pauses | Row::Ways | Row::Note(_) => 0.0,
             Row::Kinds(_) => 36.0 + 10.0,
             Row::Sample(_) => SAMPLE + 16.0,
-            Row::Colors(count) | Row::Backdrop(count) => tiles_height(*count) + 12.0,
+            Row::Colors(count) => tiles_height(*count) + 12.0,
             Row::Slider(_, dial) if !super::film::stops(*dial).is_empty() => 29.0 + art::LOW + 28.0,
             Row::Slider(..) | Row::Number(..) => 29.0 + art::LOW + 13.0,
             Row::Pair(..) | Row::Takes | Row::Clear | Row::Font => 25.0 + 30.0 + 12.0,
@@ -2294,26 +2295,6 @@ pub fn dial_text(s: &State, dial: Dial) -> String {
 }
 
 /// The options of the chosen drawing or of the tool: what is always there, and the sections.
-/// The color behind the large preview, and how much of the window shows through it.
-fn backdrop(s: &State) -> Section {
-    let mut rows = vec![Row::Backdrop(PREVIEWS.len() + s.settings.backdrops.len() + 1), Row::Number("Opacity", Num::PreviewOpacity)];
-    // Behind a solid color there is nothing to blur.
-    if s.settings.num(Num::PreviewOpacity) < 100 {
-        rows.push(Row::Number("Blur", Num::PreviewBlur));
-    }
-    let inside = format!("{}, {}%", color_name(s.settings.paint(Paint::Preview)), s.settings.num(Num::PreviewOpacity));
-    Section { group: Group::Backdrop, title: "Background", inside, rows }
-}
-
-/// The same section for the options of Convert and Compress. Returns the end.
-pub fn background(c: &mut Canvas, s: &mut State, hits: &mut Hits, x: f32, mut y: f32, w: f32) -> f32 {
-    let part = backdrop(s);
-    if panel::head(c, s, hits, x, &mut y, w, part.group, part.title, &part.inside) {
-        y = draw_rows(c, s, hits, &part.rows, x, y, w) + 4.0;
-    }
-    y
-}
-
 fn option_rows(s: &State) -> (Vec<Row>, Vec<Section>) {
     let e = &s.editor;
     let Some(kind) = e.kind() else {
@@ -2329,12 +2310,9 @@ fn option_rows(s: &State) -> (Vec<Row>, Vec<Section>) {
                 return (super::film::whole_tab(s), vec![]);
             }
             let first = if s.timed() { super::film::facts(s) } else { vec![Row::Note("Click a drawing or a text to change it. Drag it to another place, or pull its corners. The Delete key removes it.")] };
-            let back = backdrop(s);
             if s.timed() {
                 let kind = if s.tape() { crate::engine::merge::Kind::Audio } else { crate::engine::merge::Kind::Video };
-                let mut sections = detail_sections(s, kind, &[Group::File]);
-                sections.push(back);
-                return (first, sections);
+                return (first, detail_sections(s, kind, &[Group::File]));
             }
             let place = super::merge::PLACES[s.settings.num(Num::MergeNumbers).clamp(0, 8) as usize];
             let numbers = Section { group: Group::Numbers, title: "Page numbers", inside: place.into(), rows: vec![Row::Numbers] };
@@ -2347,7 +2325,6 @@ fn option_rows(s: &State) -> (Vec<Row>, Vec<Section>) {
             sections.extend(detail_sections(s, crate::engine::merge::Kind::Pages, &[Group::Pages, Group::Layout]));
             sections.push(numbers);
             sections.extend(detail_sections(s, crate::engine::merge::Kind::Pages, &[Group::File]));
-            sections.push(back);
             return (first, sections);
         }
         let pair = Row::Pair("Erases", [("Whole drawing", !e.part, Do::Part(false)), ("Only a part", e.part, Do::Part(true))]);
@@ -2451,6 +2428,30 @@ fn sample(c: &mut Canvas, s: &State, hits: &Hits, kind: Kind, r: Rect) {
     c.unclip();
 }
 
+/// The height of the tiles with the colors behind the large preview.
+pub fn backdrops_height(s: &State) -> f32 {
+    tiles_height(PREVIEWS.len() + s.settings.backdrops.len() + 1)
+}
+
+/// The colors behind the large preview: the usual ones, the own ones, and a tile that adds one.
+pub fn backdrops(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, w: f32) {
+    let now = s.settings.paint(Paint::Preview);
+    let count = PREVIEWS.len() + s.settings.backdrops.len() + 1;
+    let (all, _) = color_tiles(x, y, w, count);
+    for (color, r) in PREVIEWS.iter().zip(&all) {
+        let (on, hit) = (*color == now, Hit::Paint(Paint::Preview, *color));
+        if *color == AUTO {
+            auto_tile(c, hits, *r, on, hit);
+        } else {
+            color_tile(c, hits, *r, *color, on, hit);
+        }
+    }
+    for (color, r) in s.settings.backdrops.iter().zip(&all[PREVIEWS.len()..]) {
+        own_tile(c, hits, *r, *color, *color == now, Hit::Paint(Paint::Preview, *color), true);
+    }
+    mix_tile(c, hits, all[count - 1], Hit::PickPaint(Paint::Preview));
+}
+
 /// Draws the rows from `y` on. Returns the end.
 fn draw_rows(c: &mut Canvas, s: &mut State, hits: &mut Hits, rows: &[Row], x: f32, mut y: f32, w: f32) -> f32 {
     let label = |c: &mut Canvas, text: &str, y: f32| c.text(text, rect(x, y, w, 22.0), Regular, 12.5, Left, c.t.ink(DIM + 0.15));
@@ -2481,22 +2482,6 @@ fn draw_rows(c: &mut Canvas, s: &mut State, hits: &mut Hits, rows: &[Row], x: f3
                     own_tile(c, hits, *r, *color, *color == now, Hit::Do(Do::Color(*color)), false);
                 }
                 mix_tile(c, hits, all[count - 1], Hit::Do(Do::Mix));
-            }
-            Row::Backdrop(count) => {
-                let now = s.settings.paint(Paint::Preview);
-                let (all, _) = color_tiles(x, y, w, *count);
-                for (color, r) in PREVIEWS.iter().zip(&all) {
-                    let (on, hit) = (*color == now, Hit::Paint(Paint::Preview, *color));
-                    if *color == AUTO {
-                        auto_tile(c, hits, *r, on, hit);
-                    } else {
-                        color_tile(c, hits, *r, *color, on, hit);
-                    }
-                }
-                for (color, r) in s.settings.backdrops.iter().zip(&all[PREVIEWS.len()..]) {
-                    own_tile(c, hits, *r, *color, *color == now, Hit::Paint(Paint::Preview, *color), true);
-                }
-                mix_tile(c, hits, all[count - 1], Hit::PickPaint(Paint::Preview));
             }
             Row::Number(name, num) => {
                 let (range, value) = (num.range(), s.settings.num(*num));
@@ -2843,6 +2828,7 @@ pub fn tip(s: &State, what: Do) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::Tool;
     use crate::engine::pages::Put;
     use crate::settings::Settings;
     use crate::ui::state::Draft;
@@ -2879,6 +2865,13 @@ mod tests {
         // Next to the pages nothing starts, and the preview may close.
         assert_eq!(s.press_ink(350.0, 30.0, false), Press::Pan);
         assert!(s.editor.blank);
+        // Without the editor, only a press next to the picture may close the preview.
+        s.tool = Tool::Convert;
+        let pages = std::mem::take(&mut s.editor.pages);
+        s.lens.shown = rect(100.0, 100.0, 200.0, 100.0);
+        assert!(!s.edits() && s.press_ink(150.0, 150.0, false) == Press::Pan && !s.editor.blank);
+        assert!(s.press_ink(50.0, 150.0, false) == Press::Pan && s.editor.blank);
+        (s.editor.pages, s.tool, s.lens.shown) = (pages, Tool::Merge, Rect::default());
         s.undo_ink(false);
         assert!(s.editor.inks.is_empty() && s.editor.past.is_empty());
         s.undo_ink(true);

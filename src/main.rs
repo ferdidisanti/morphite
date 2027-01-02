@@ -165,7 +165,7 @@ fn command_line(args: Vec<String>) -> ExitCode {
         options.quality = settings.num(settings::Num::Quality) as u32;
     }
     let failed = AtomicBool::new(false);
-    let plan = engine::Plan { to, options, settings };
+    let plan = engine::Plan { to, options, settings, names: Default::default() };
     if merge {
         let mut items: Vec<_> = files.into_iter().map(|path| engine::merge::Item { path, ..Default::default() }).collect();
         for (after, part, turn) in parts {
