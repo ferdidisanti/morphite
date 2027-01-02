@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.25.0
+
+### New in Convert and Compress
+
+- The original and the result play at the same time in the preview. The line on the picture divides them. "Listen to" changes between the two sounds at the same moment.
+- This works before you start, because FFmpeg makes the result while it plays. A slow computer may need a pause for that. The moving preview uses the fast mode of AV1 and VP9, so for these two the picture that stands still is closer to the new file. GIF results play only after the conversion.
+- Compress can make the sound of a video smaller. The new Sound section sets its bit rate from 32 to 256 kbps. Auto works as before. Sound that already has fewer bits than you choose stays as it is.
+
+### Changed
+
+- The details have sections such as Method, Picture, Sound and Transitions. Click a title to close or open one. A closed section says what is set inside, and Morphite remembers it. Transitions, File and Metadata are closed at first.
+- The choices and the cards fill the width of the panel and go on in the next line if it is narrow.
+
+### Removed
+
+- Merge no longer has the Part field for videos and sounds, and no preview of the shape. The pages of a PDF can still be chosen.
+
+### Update from 0.24.0
+
+Your settings, your colors and your recent list stay. Close Morphite, then run the installer or replace the old `morphite.exe`.
+
+Not tested yet: real HEIC and camera RAW photos (only sample files with the same structure), PSD files from Photoshop, RAR and password-protected files.
+
 ## 0.24.0
 
 ### New in every preview
