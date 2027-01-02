@@ -1,30 +1,26 @@
 //! Runs conversions. Each submodule handles one group of formats.
 
 pub mod archive;
-mod data;
-pub mod differ;
 pub mod draft;
 pub mod effects;
 mod image;
 pub mod ink;
-mod jpeg;
-mod jpegopt;
 pub mod media;
 pub mod merge;
 mod meta;
 mod office;
 pub mod options;
-mod pack;
 pub mod pages;
-mod palette;
 pub mod parts;
 mod pdf;
 pub mod player;
 pub mod preview;
 mod process;
-mod resize;
 pub mod setup;
 mod web;
+
+pub use morphite_pixels::differ;
+use morphite_pixels::{data, files, jpeg, jpegopt, lzw, pack, paint, palette, resize, webp};
 
 use crate::formats::{self, Engines, Family, Fmt};
 use options::Options;
@@ -153,9 +149,9 @@ fn side_by_side<T: Send>(workers: usize, count: usize, work: impl Fn(usize) -> R
         let ends = threads.into_iter().map(|t| t.join().unwrap_or_else(|_| Err("The file is damaged or not supported".into())));
         ends.collect::<Res<Vec<_>>>()
     })?;
-    let mut all: Vec<_> = parts.into_iter().flatten().collect();
-    all.sort_by_key(|(i, _)| *i);
-    Ok(all.into_iter().map(|(_, t)| t).collect())
+    let mut all: Vec<_> = (0..count).map(|_| None).collect();
+    parts.into_iter().flatten().for_each(|(i, t)| all[i] = Some(t));
+    Ok(all.into_iter().flatten().collect())
 }
 
 pub fn err<E: std::fmt::Display>(what: &str) -> impl Fn(E) -> String + '_ {
@@ -348,7 +344,11 @@ fn dispatch(job: &Job) -> Res<Option<String>> {
             std::fs::copy(job.src, &copy).map_err(err("Cannot open the file"))?;
             document(job, &copy, &job.out())
         }
-        (Word | Markdown | Slides | Sheet, Pdf) => to_pdf(job, &job.out()),
+        (Word | Markdown | Slides | Sheet, Pdf) => {
+            let note = to_pdf(job, &job.out())?;
+            pool(job.settings).install(|| pdf::tighten(&job.out()));
+            Ok(note)
+        }
         (Word | Markdown | Slides, Image) => {
             let pdf = job.temp("pages.pdf");
             to_pdf(job, &pdf)?;
@@ -376,11 +376,11 @@ fn dispatch(job: &Job) -> Res<Option<String>> {
             let sheets = if e.excel { office::excel_to_csv(job)? } else { office::libreoffice_to_csv(job)? };
             for (name, csv) in &sheets {
                 let out = if sheets.len() == 1 { job.out() } else { job.out_part(name) };
-                data::convert(job.settings, csv, "csv", job.to.id, &out)?;
+                data::convert(|| pool(job.settings), csv, "csv", job.to.id, &out)?;
             }
             Ok((sheets.len() > 1).then(|| format!("{} sheets, one file each", sheets.len())))
         }
-        (Table, Table | Sheet) => data::convert(job.settings, job.src, job.from.id, job.to.id, &job.out()).map(|_| None),
+        (Table, Table | Sheet) => data::convert(|| pool(job.settings), job.src, job.from.id, job.to.id, &job.out()).map(|_| None),
         (Archive, Archive) => archive::convert(job),
         (Video, _) | (Audio, _) | (Subtitle, _) => media::convert(job),
         _ => Err(format!("{} cannot become {}", job.from.name, job.to.name)),

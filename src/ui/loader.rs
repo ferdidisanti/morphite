@@ -1,7 +1,7 @@
 //! Reads thumbnails and facts on a few threads, so that the window never waits. The threads end with their work.
 
 use super::gfx::Backdrop;
-use crate::engine::differ::{self, Diff};
+use crate::engine::differ::Diff;
 use crate::engine::preview::{self, Facts};
 use crate::formats::{Cat, Family, detect};
 use std::path::PathBuf;
@@ -133,7 +133,7 @@ fn load(want: &Want) -> Got {
         Want::Diff(a, at, b, then) => {
             // A page has no pixels of its own.
             let limit = if detect(a).is_some_and(|f| f.family == Family::Pdf) { LARGE } else { FULL };
-            Got::Diff(differ::files((a, *at), (b, *then), limit))
+            Got::Diff(preview::difference((a, *at), (b, *then), limit))
         }
         Want::Still(path, _, place) => Got::Still(crate::engine::media::still(path, *place as f64 / 1000.0, super::film::STILL).map(preview::pixels)),
     }

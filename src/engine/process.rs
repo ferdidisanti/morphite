@@ -147,6 +147,11 @@ pub fn feeder(cmd: &mut Command) -> Res<(Child, Group)> {
     spawn(cmd.creation_flags(CREATE_NO_WINDOW.0))
 }
 
+/// Waits until the program ends, but not longer than this many milliseconds.
+fn wait(child: &Child, most: u32) {
+    unsafe { WaitForSingleObject(HANDLE(child.as_raw_handle()), most) };
+}
+
 /// Runs a program to the end and calls `tick` four times per second. Returns the exit code and standard error.
 pub fn watch(cancel: &AtomicBool, cmd: &mut Command, mut tick: impl FnMut()) -> Res<(i32, String)> {
     let (mut child, _group) = spawn(cmd.stdout(Stdio::null()))?;
@@ -168,7 +173,7 @@ pub fn watch(cancel: &AtomicBool, cmd: &mut Command, mut tick: impl FnMut()) -> 
             tick();
         }
         turn += 1;
-        std::thread::sleep(Duration::from_millis(25));
+        wait(&child, 25);
     }
 }
 
@@ -236,7 +241,7 @@ pub fn run(job: &Job, cmd: &mut Command, mut on_line: impl FnMut(&str) + Send) -
                 let _ = child.wait();
                 return Err(super::CANCELLED.into());
             }
-            std::thread::sleep(Duration::from_millis(15));
+            wait(&child, 15);
         };
         let text = errors.join().unwrap_or_default();
         if status.success() {

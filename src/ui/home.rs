@@ -2,7 +2,7 @@
 
 use super::art;
 use super::gfx::{Align::*, Canvas, Color, Font::*, Rect, rect};
-use super::state::{Expected, Hit, Knob, MenuKind, QUALITY_STEPS, State, Status, file_size, less, quality_place, tool_flag};
+use super::state::{Expected, Hit, Knob, MenuKind, State, Status, file_size, less, quality_place, tool_flag};
 use super::view::*;
 use super::{gallery, panel};
 use crate::engine::merge::Kind;
@@ -229,11 +229,11 @@ pub fn aim_now(s: &State) -> Result<(f32, i32, String, Knob), String> {
         (place_of(&stops, s.goal()), stops.len() as i32 - 1, goal_text(s.goal()), Knob::Option(Control::Goal))
     } else if s.compress() {
         let (value, range) = (s.settings.num(Num::Quality), Num::Quality.range());
-        ((value - range.min) as f32 / (range.max - range.min) as f32, range.steps(), value.to_string(), Knob::Num(Num::Quality))
+        ((value - range.min) as f32 / (range.max - range.min) as f32, 0, value.to_string(), Knob::Num(Num::Quality))
     } else {
         let now = s.value(Control::Quality);
         let now = if now == 0 { 100 } else { now };
-        (quality_place(now), QUALITY_STEPS, now.to_string(), Knob::Option(Control::Quality))
+        (quality_place(now), 0, now.to_string(), Knob::Option(Control::Quality))
     })
 }
 
@@ -478,7 +478,7 @@ pub fn expected(s: &State) -> Option<(String, Option<String>)> {
     } else {
         None
     };
-    (!s.merge() && after > 0).then(|| (format!("About {}", file_size(after)), change))
+    (!s.merge() && after > 0).then(|| (s.about(after), change))
 }
 
 /// The text next to the button: a problem, a result, what the mouse is on, or what to expect.

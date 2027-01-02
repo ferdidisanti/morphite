@@ -231,7 +231,7 @@ pub fn quality_place(quality: u32) -> f32 {
 
 /// The quality at a place on the slider.
 pub fn quality_at(part: f32) -> u32 {
-    10 + (part.clamp(0.0, 1.0) * QUALITY_STEPS as f32).round() as u32 * 5
+    10 + (part.clamp(0.0, 1.0) * 90.0).round() as u32
 }
 
 /// The setting that shows a tool in the sidebar.
@@ -266,9 +266,6 @@ pub fn fold_flag(tool: Tool) -> Option<Flag> {
         Tool::Compare => None,
     }
 }
-
-/// The quality slider of Convert stops every 5, as the one of Compress does.
-pub const QUALITY_STEPS: i32 = 18;
 
 /// A number that the user types next to a slider.
 pub struct Edit {
@@ -718,6 +715,8 @@ pub struct State {
     pub how: Option<String>,
     pub details_shown: bool,
     pub expected: Expected,
+    /// The expected size is not an estimate, because the work was done once.
+    pub exact: bool,
     /// The first new file of each file in `files`.
     pub made: Vec<Option<PathBuf>>,
     /// The sizes of these new files.
@@ -990,6 +989,7 @@ impl State {
             how: None,
             details_shown: false,
             expected: Expected::Unknown,
+            exact: false,
             made: vec![],
             new_sizes: vec![],
             show_result: true,
@@ -1155,6 +1155,26 @@ impl State {
         }
         let item = |(i, f): (usize, &PathBuf)| merge::Item { path: f.clone(), part: self.part(i).0.into(), turn: self.part(i).1, papers: self.papers_of(f), turns: self.turns_of(f), ..Default::default() };
         self.files.iter().enumerate().map(item).collect()
+    }
+
+    /// The same with the drawings on them.
+    pub fn drawn_items(&self) -> Vec<merge::Item> {
+        let mut items = self.merge_items();
+        if self.film() {
+            if let Some(first) = items.first_mut() {
+                first.inks = self.film_inks();
+            }
+            return items;
+        }
+        for item in &mut items {
+            item.inks = self.editor.inks.iter().filter(|i| i.0 == item.path).map(|i| i.1.clone()).collect();
+        }
+        items
+    }
+
+    /// The expected size in words.
+    pub fn about(&self, bytes: u64) -> String {
+        if self.exact { file_size(bytes) } else { format!("About {}", file_size(bytes)) }
     }
 
     /// The name of the merged file without its ending.
@@ -2502,8 +2522,8 @@ mod tests {
     #[test]
     fn quality_slider_ends_at_100() {
         assert_eq!((quality_at(0.0), quality_at(0.5), quality_at(1.0)), (10, 55, 100));
-        assert!((10..=100).step_by(5).all(|q| quality_at(quality_place(q)) == q));
-        assert_eq!(quality_at(0.51), 55);
+        assert!((10..=100).all(|q| quality_at(quality_place(q)) == q));
+        assert_eq!(quality_at(0.51), 56);
     }
 
     #[test]

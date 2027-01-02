@@ -92,7 +92,7 @@ cargo build --release
 .\scripts\get-ffmpeg.ps1
 ```
 
-This downloads FFmpeg to `dist` and checks its SHA-256 hash. Copy `target\release\morphite.exe` there too. Run the tests with `cargo test`.
+This downloads FFmpeg to `dist` and checks its SHA-256 hash. Copy `target\release\morphite.exe` there too. Run the tests with `cargo test --workspace`.
 
 The installer is the same file as the program. It installs when its name contains "setup". This builds the portable ZIP and the installer in `target\package`:
 
@@ -104,6 +104,8 @@ The installer is the same file as the program. It installs when its name contain
 
 - `src/formats.rs`: the format list and the rules for what converts to what
 - `src/engine/`: one file per group of formats, `merge.rs` for Merge, `pages.rs` for the pages of a merged PDF, `ink.rs` for the drawings on pages and videos, `draft.rs` for the preview of a merge, `options.rs` for the options, `preview.rs` for thumbnails, file details and the expected size, `parts.rs` for downloads and `setup.rs` for the installer
+- `pixels/`: a package with the parts that read and write pixels (JPG, WebP, PNG and GIF), built for speed
+- `app/`: the package file of the code in `src/`, built for size
 - `src/ui/`: the window, drawn with Direct2D on the CPU. `home.rs` is the middle of the window, `art.rs` has the drawings and the sliders, `gallery.rs` is the file view, `panel.rs` is the details sidebar and the large preview, `side.rs` has the options of Convert and Compress, `editor.rs` is the editor of a merge, `compare.rs` is Compare and `film.rs` is the timeline of a video
 - `src/keys.rs`: the shortcuts
 

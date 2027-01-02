@@ -1,9 +1,15 @@
 //! Writes pictures into PDF files, and draws PDF pages with the renderer built into Windows.
 
 use super::image::{self, Pic};
-use super::{Job, Res, err, pack, process};
+use super::{Job, Res, err, jpegopt, pack, paint, process};
+use ::image::ColorType;
 use ::image::metadata::Orientation;
+use libdeflater::{DecompressionError, Decompressor};
+use lopdf::{Document, Object, ObjectId, SaveOptions, Stream};
 use rayon::prelude::*;
+use rustc_hash::{FxBuildHasher, FxHashMap};
+use std::borrow::Cow;
+use std::hash::BuildHasher;
 use std::io::{self, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -74,20 +80,123 @@ pub fn render_pages(job: &Job, pdf: &Path) -> Res<Option<String>> {
     Ok((count > 1).then(|| format!("{count} pages, one file each")))
 }
 
-/// Packs the data of a document that is not packed yet.
-pub fn pack_streams(doc: &mut lopdf::Document) {
+/// Makes the streams of a document smaller. Every reader gets the same data from them, and the same pixels.
+pub fn pack_streams(doc: &mut Document) {
+    let filter = |s: &Stream| match s.dict.get(b"Filter") {
+        Ok(Object::Name(n)) => n.clone(),
+        Ok(Object::Array(a)) if a.len() == 1 => a[0].as_name().unwrap_or(b"?").to_vec(),
+        Ok(_) => b"?".to_vec(),
+        Err(_) => vec![],
+    };
+    // Packing again takes long, so documents with much packed data keep it.
+    let packed = |s: &Stream| if filter(s) == b"FlateDecode" { s.content.len() } else { 0 };
+    let again = doc.objects.values().filter_map(|o| o.as_stream().ok()).map(packed).sum::<usize>() < 16 << 20;
     doc.objects.par_iter_mut().for_each(|(_, object)| {
-        if let lopdf::Object::Stream(s) = object
-            && s.allows_compression
-            && !s.dict.has(b"Filter")
-        {
-            let small = pack::zlib(&s.content, 9);
-            if small.len() + 19 < s.content.len() {
+        let Object::Stream(s) = object else { return };
+        if !s.allows_compression {
+            return;
+        }
+        let small = match &filter(s)[..] {
+            b"" => Some(pack::zlib(&s.content, strength(s.content.len()))).filter(|p| p.len() + 21 < s.content.len()),
+            b"DCTDecode" => jpegopt::optimize(&s.content, false),
+            // Streams that start with these bytes already have strong compression.
+            b"FlateDecode" if again && !s.content.starts_with(b"\x78\xDA") => unpack(&s.content).map(|d| pack::zlib(&d, strength(d.len()))),
+            _ => None,
+        };
+        if let Some(small) = small.filter(|n| n.len() < s.content.len()) {
+            if !s.dict.has(b"Filter") {
                 s.dict.set("Filter", "FlateDecode");
-                s.set_content(small);
+            }
+            s.set_content(small);
+        }
+        // Once is enough.
+        s.allows_compression = false;
+    });
+}
+
+fn unpack(data: &[u8]) -> Option<Vec<u8>> {
+    let mut size = data.len() * 4 + 1024;
+    loop {
+        let mut out = vec![0; size];
+        match Decompressor::new().zlib_decompress(data, &mut out) {
+            Ok(length) => {
+                out.truncate(length);
+                return Some(out);
+            }
+            Err(DecompressionError::InsufficientSpace) if size < 1 << 28 => size *= 4,
+            Err(_) => return None,
+        }
+    }
+}
+
+/// Keeps one copy of pictures, fonts and other parts that several files have.
+pub fn merge_twins(doc: &mut Document) {
+    // A font points to its data, so a second round can find more.
+    for _ in 0..4 {
+        let mut known: FxHashMap<(u64, usize), Vec<ObjectId>> = FxHashMap::default();
+        let mut twins: FxHashMap<ObjectId, ObjectId> = FxHashMap::default();
+        for (id, object) in &doc.objects {
+            let key = match object {
+                Object::Stream(s) => (FxBuildHasher.hash_one(&s.content), s.content.len()),
+                Object::Dictionary(d) if d.has_type(b"Font") || d.has_type(b"FontDescriptor") => (0, d.len()),
+                _ => continue,
+            };
+            let same = known.entry(key).or_default();
+            match same.iter().find(|i| alike(&doc.objects[i], object)) {
+                Some(first) => _ = twins.insert(*id, *first),
+                None => same.push(*id),
             }
         }
-    });
+        if twins.is_empty() {
+            return;
+        }
+        doc.objects.retain(|id, _| !twins.contains_key(id));
+        doc.objects.par_iter_mut().for_each(|(_, object)| point_to(object, &twins));
+    }
+}
+
+fn alike(a: &Object, b: &Object) -> bool {
+    match (a, b) {
+        (Object::Stream(a), Object::Stream(b)) => a.dict == b.dict && a.content == b.content,
+        (Object::Dictionary(a), Object::Dictionary(b)) => a == b,
+        _ => false,
+    }
+}
+
+/// Changes the references to parts that are gone.
+fn point_to(object: &mut Object, twins: &FxHashMap<ObjectId, ObjectId>) {
+    match object {
+        Object::Reference(id) => *id = *twins.get(id).unwrap_or(id),
+        Object::Array(all) => all.iter_mut().for_each(|o| point_to(o, twins)),
+        Object::Dictionary(d) => d.iter_mut().for_each(|(_, o)| point_to(o, twins)),
+        Object::Stream(s) => s.dict.iter_mut().for_each(|(_, o)| point_to(o, twins)),
+        _ => {}
+    }
+}
+
+/// Saves a document with its small parts packed together, as PDF allows since version 1.5.
+pub fn save(doc: &mut Document, mut out: impl Write) -> io::Result<()> {
+    let options = SaveOptions::builder().use_object_streams(true).use_xref_streams(true).compression_level(9).build();
+    doc.save_with_options(&mut out, options)?;
+    out.flush()
+}
+
+/// Makes a PDF that another program wrote smaller. The file stays as it is if anything looks wrong.
+pub fn tighten(path: &Path) {
+    let Ok(old) = std::fs::read(path) else { return };
+    let Ok(mut doc) = Document::load_mem(&old) else { return };
+    let pages = doc.get_pages().len();
+    if doc.is_encrypted() || pages == 0 {
+        return;
+    }
+    // The new file gets its own lists of objects.
+    doc.objects.retain(|_, o| !matches!(o.type_name(), Ok(b"XRef" | b"ObjStm")));
+    merge_twins(&mut doc);
+    pack_streams(&mut doc);
+    let mut new = vec![];
+    if save(&mut doc, &mut new).is_ok() && new.len() < old.len() && Document::load_mem(&new).is_ok_and(|d| d.get_pages().len() == pages) {
+        let _ = std::fs::write(path, new).or_else(|_| std::fs::write(path, old));
+    }
 }
 
 /// Draws a page. `scale` 1 is 96 DPI.
@@ -162,7 +271,7 @@ impl<W: Write> Writer<W> {
     }
 
     fn flate(&mut self, dict: &str, data: &[u8]) -> io::Result<usize> {
-        let packed = super::pack::zlib(data, 6);
+        let packed = pack::zlib(data, strength(data.len()));
         self.stream(&format!("{dict} /Filter /FlateDecode"), &packed)
     }
 
@@ -188,11 +297,14 @@ impl<W: Write> Writer<W> {
         Ok(())
     }
 
-    /// Embeds the JPEG bytes as they are. Returns `false` if this kind of JPEG has to be decoded first.
+    /// Embeds the JPEG with the same pixels. Returns `false` if this kind of JPEG has to be decoded first.
     pub fn jpeg_page(&mut self, mut bytes: Vec<u8>, strip: bool) -> io::Result<bool> {
         let Some(info) = read_jpeg(&bytes) else { return Ok(false) };
         if strip {
             bytes = strip_jpeg(&bytes);
+        }
+        if let Some(small) = jpegopt::optimize(&bytes, strip).filter(|s| s.len() < bytes.len()) {
+            bytes = small;
         }
         let Jpeg { width, height, channels, .. } = info;
         let space = self.color_space((!info.icc.is_empty()).then_some(&info.icc[..]), channels)?;
@@ -212,28 +324,40 @@ impl<W: Write> Writer<W> {
         let (w, h) = (img.width(), img.height());
         let color = img.color();
         let deep = color.bytes_per_pixel() / color.channel_count() > 1;
-        let bits = if deep { 16 } else { 8 };
-        let channels = if color.has_color() { 3 } else { 1 };
-        let big_endian = |v: Vec<u16>| v.iter().flat_map(|v| v.to_be_bytes()).collect::<Vec<u8>>();
-        let pixels = match (deep, channels) {
-            (false, 1) => img.to_luma8().into_raw(),
-            (false, _) => img.to_rgb8().into_raw(),
-            (true, 1) => big_endian(img.to_luma16().into_raw()),
-            (true, _) => big_endian(img.to_rgb16().into_raw()),
-        };
-        let base = format!("/Type /XObject /Subtype /Image /Width {w} /Height {h} /BitsPerComponent {bits}");
-        let mut mask = String::new();
+        let mut mask = None;
         if color.has_alpha() {
-            let alpha = if deep {
-                big_endian(img.to_rgba16().pixels().map(|p| p[3]).collect())
+            let alpha = if let Some(px) = img.as_rgba8() {
+                Plane::plain(paint::alpha(px), 1)
+            } else if deep {
+                Plane::deep(&img.to_rgba16().pixels().map(|p| p[3]).collect::<Vec<_>>(), 1)
             } else {
-                img.to_rgba8().pixels().map(|p| p[3]).collect()
+                Plane::plain(img.to_rgba8().pixels().map(|p| p[3]).collect::<Vec<_>>(), 1)
             };
-            let id = self.flate(&format!("{base} /ColorSpace /DeviceGray"), &alpha)?;
-            mask = format!("/SMask {id} 0 R");
+            // A picture that is solid everywhere needs no mask.
+            if alpha.pixels.par_iter().any(|a| *a != 255) {
+                mask = Some(alpha);
+            }
         }
-        let space = self.color_space(pic.icc.as_deref(), channels)?;
-        let image = self.flate(&format!("{base} /ColorSpace {space} {mask}"), &pixels)?;
+        let mut plane = match (deep, color.has_color()) {
+            _ if matches!(color, ColorType::L8 | ColorType::Rgb8) => Plane::plain(img.as_bytes(), color.channel_count() as usize),
+            (false, true) if let Some(px) = img.as_rgba8() => Plane::plain(paint::keep(px, 4, 3), 3),
+            (false, false) => Plane::plain(img.to_luma8().into_raw(), 1),
+            (false, true) => Plane::plain(img.to_rgb8().into_raw(), 3),
+            (true, false) => Plane::deep(&img.to_luma16(), 1),
+            (true, true) => Plane::deep(&img.to_rgb16(), 3),
+        };
+        let mut space = self.color_space(pic.icc.as_deref(), plane.channels as u8)?;
+        if space == "/DeviceRGB" && plane.bytes == 1 && paint::is_gray(&plane.pixels, 1) {
+            plane = Plane::plain(paint::keep(&plane.pixels, 3, 1), 1);
+            space = "/DeviceGray".into();
+        }
+        let small = |p: &Plane, space: &str| p.pack(w as usize, space);
+        let ((mut dict, pixels), mask) = rayon::join(|| small(&plane, &space), || mask.map(|m| small(&m, "/DeviceGray")));
+        let base = format!("/Type /XObject /Subtype /Image /Width {w} /Height {h}");
+        if let Some((form, pixels)) = mask {
+            dict += &format!(" /SMask {} 0 R", self.stream(&format!("{base} {form}"), &pixels)?);
+        }
+        let image = self.stream(&format!("{base} {dict}"), &pixels)?;
         self.page(image, w, h, 96.0, 0)
     }
 
@@ -254,6 +378,73 @@ impl<W: Write> Writer<W> {
         self.put(table.as_bytes())?;
         self.w.flush()
     }
+}
+
+/// The strongest level takes too long for a large input.
+fn strength(length: usize) -> i32 {
+    if length < 1 << 18 { 12 } else if length < 16 << 20 { 9 } else { 7 }
+}
+
+/// The pixels of a picture or of its mask, with 1 or 2 bytes for each value.
+struct Plane<'a> {
+    pixels: Cow<'a, [u8]>,
+    channels: usize,
+    bytes: usize,
+}
+
+impl<'a> Plane<'a> {
+    fn plain(pixels: impl Into<Cow<'a, [u8]>>, channels: usize) -> Self {
+        Plane { pixels: pixels.into(), channels, bytes: 1 }
+    }
+
+    /// Many pictures with 16 bits only have values that 8 bits can hold.
+    fn deep(values: &[u16], channels: usize) -> Self {
+        if values.iter().all(|v| v % 257 == 0) {
+            return Plane::plain(values.iter().map(|v| *v as u8).collect::<Vec<_>>(), channels);
+        }
+        Plane { pixels: values.iter().flat_map(|v| v.to_be_bytes()).collect::<Vec<_>>().into(), channels, bytes: 2 }
+    }
+
+    /// Packs the pixels in their smallest form: few bits, a list of colors, or rows with the filters of PNG.
+    /// Also gives the words that tell a reader about the form.
+    fn pack(&self, width: usize, space: &str) -> (String, Vec<u8>) {
+        let (mut space, mut bits) = (space.to_string(), self.bytes * 8);
+        let mut few = None;
+        if self.bytes == 1 && self.channels == 1 {
+            few = paint::even_shades(&self.pixels);
+        } else if self.bytes == 1 && let Some((colors, places)) = paint::few_colors(&self.pixels) {
+            let table: String = colors.as_flattened().iter().map(|v| format!("{v:02X}")).collect();
+            space = format!("[/Indexed {space} {} <{table}>]", colors.len() - 1);
+            few = Some((match colors.len() { 0..=2 => 1, 3..=4 => 2, 5..=16 => 4, _ => 8 }, places));
+        }
+        let mut parameters = String::new();
+        let data = if let Some((small, places)) = few {
+            bits = small;
+            Cow::Owned(pack_bits(&places, width, small))
+        } else {
+            let step = self.channels * self.bytes;
+            let rows = pack::filter_rows(&self.pixels, width * step, step);
+            // Drawings can be smaller without a filter.
+            if pack::is_mostly(0, &rows, width * step) {
+                Cow::Borrowed(&self.pixels[..])
+            } else {
+                parameters = format!(" /DecodeParms << /Predictor 15 /Colors {} /BitsPerComponent {bits} /Columns {width} >>", self.channels);
+                Cow::Owned(rows)
+            }
+        };
+        let form = format!("/BitsPerComponent {bits} /ColorSpace {space} /Filter /FlateDecode{parameters}");
+        (form, pack::zlib(&data, strength(data.len())))
+    }
+}
+
+/// Puts several values into each byte. Every row starts with a new byte.
+fn pack_bits(values: &[u8], width: usize, bits: usize) -> Vec<u8> {
+    if bits == 8 {
+        return values.to_vec();
+    }
+    let share = 8 / bits;
+    let byte = |part: &[u8]| part.iter().enumerate().fold(0, |byte, (i, v)| byte | v << (8 - bits * (i + 1)));
+    values.chunks(width).flat_map(|row| row.chunks(share).map(byte)).collect()
 }
 
 /// The size of the page for a picture of `w` by `h` pixels, in points.
@@ -365,5 +556,84 @@ mod tests {
         assert_eq!(chosen(Some((2.0, 3.0)), 5), 1..3);
         assert_eq!(chosen(Some((4.0, 99.0)), 5), 3..5);
         assert_eq!(chosen(Some((9.0, 2.0)), 5), 4..5);
+    }
+
+    /// Reads the values of a picture in a PDF, and of its mask, as 16 bits.
+    fn values(doc: &Document, s: &Stream) -> (Vec<u16>, Option<Vec<u16>>) {
+        let number = |key: &[u8]| s.dict.get(key).unwrap().as_i64().unwrap() as usize;
+        let (width, bits) = (number(b"Width"), number(b"BitsPerComponent"));
+        let space = s.dict.get(b"ColorSpace").unwrap();
+        let table = space.as_array().ok().map(|a| a[3].as_str().unwrap().to_vec());
+        let channels = if table.is_some() || space.as_name().is_ok_and(|n| n == b"DeviceGray") { 1 } else { 3 };
+        let data = s.decompressed_content().unwrap();
+        let most = (1u32 << bits) - 1;
+        let mut out = vec![];
+        for row in data.chunks((width * channels * bits).div_ceil(8)) {
+            for i in 0..width * channels {
+                let byte = row[i * bits / 8] as u32;
+                let v = if bits == 16 { byte << 8 | row[i * 2 + 1] as u32 } else { byte >> (8 - bits - i * bits % 8) & most };
+                match &table {
+                    Some(t) => out.extend(t[v as usize * 3..][..3].iter().map(|v| *v as u16 * 257)),
+                    // Gray counts for all three colors.
+                    None => out.extend(std::iter::repeat_n((v * (65535 / most)) as u16, if channels == 1 { 3 } else { 1 })),
+                }
+            }
+        }
+        let mask = s.dict.get(b"SMask").ok().map(|m| values(doc, doc.get_object(m.as_reference().unwrap()).unwrap().as_stream().unwrap()).0);
+        (out, mask)
+    }
+
+    #[test]
+    fn pictures_in_every_form_keep_their_pixels() {
+        use ::image::{DynamicImage, ImageBuffer, Luma, LumaA, Rgb, Rgba};
+        let (w, h) = (37, 21);
+        let n = |x: u32, y: u32| x * 31 + y * y * 7 + x * y;
+        let pictures: [(DynamicImage, i64); 9] = [
+            (ImageBuffer::from_fn(w, h, |x, y| Luma([(n(x, y) % 2 * 255) as u8])).into(), 1),
+            (ImageBuffer::from_fn(w, h, |x, y| Luma([(n(x, y) % 16 * 17) as u8])).into(), 4),
+            (ImageBuffer::from_fn(w, h, |x, y| Luma([n(x, y) as u8])).into(), 8),
+            (ImageBuffer::from_fn(w, h, |x, y| Rgb([(n(x, y) % 4) as u8, 9, 200])).into(), 2),
+            (ImageBuffer::from_fn(w, h, |x, y| Rgb([(n(x, y) % 200) as u8, 9, 200])).into(), 8),
+            (ImageBuffer::from_fn(w, h, |x, y| Rgb([x as u8, y as u8, n(x, y) as u8])).into(), 8),
+            (ImageBuffer::from_fn(w, h, |x, y| Rgba([n(x, y) as u8, x as u8, y as u8, (x % 2 * 255) as u8])).into(), 8),
+            (ImageBuffer::from_fn(w, h, |x, y| Rgb([(n(x, y) * 91) as u16, x as u16 * 900, 65535 - y as u16])).into(), 16),
+            (ImageBuffer::from_fn(w, h, |x, y| LumaA([n(x, y) as u16 % 256 * 257, y as u16 * 1000])).into(), 8),
+        ];
+        for (i, (img, bits)) in pictures.into_iter().enumerate() {
+            let mut file = vec![];
+            let mut writer = Writer::new(&mut file).unwrap();
+            writer.picture_page(&Pic::new(img.clone())).unwrap();
+            writer.finish().unwrap();
+            let doc = Document::load_mem(&file).unwrap();
+            let picture = doc.objects.values().filter_map(|o| o.as_stream().ok()).filter(|s| s.dict.has(b"Subtype")).last().unwrap();
+            let (pixels, mask) = values(&doc, picture);
+            assert_eq!(picture.dict.get(b"BitsPerComponent").unwrap().as_i64().unwrap(), bits, "{i}");
+            assert!(pixels == img.to_rgb16().into_raw(), "{i}");
+            let alpha: Vec<u16> = img.to_rgba16().pixels().flat_map(|p| [p[3]; 3]).collect();
+            assert!(mask.map_or(!img.color().has_alpha(), |m| m == alpha), "{i}");
+        }
+    }
+
+    #[test]
+    fn smaller_streams_have_the_same_data() {
+        let text = "0 0 m 10 10 l S\n".repeat(200).into_bytes();
+        let weak = miniz_oxide::deflate::compress_to_vec_zlib(&text, 1);
+        let mut doc = Document::with_version("1.4");
+        let plain = doc.add_object(Stream::new(lopdf::dictionary! {}, text.clone()));
+        let packed = doc.add_object(Stream::new(lopdf::dictionary! { "Filter" => vec!["FlateDecode".into()] }, weak.clone()));
+        let broken = doc.add_object(Stream::new(lopdf::dictionary! { "Filter" => "FlateDecode" }, weak[..20].to_vec()));
+        let twin = doc.add_object(Stream::new(lopdf::dictionary! {}, text.clone()));
+        let list = doc.add_object(vec![Object::Reference(plain), Object::Reference(twin)]);
+        merge_twins(&mut doc);
+        pack_streams(&mut doc);
+        assert_eq!(doc.objects[&list], Object::Array(vec![plain.into(), plain.into()]));
+        assert!(!doc.objects.contains_key(&twin));
+        let mut file = vec![];
+        save(&mut doc, &mut file).unwrap();
+        let doc = Document::load_mem(&file).unwrap();
+        let read = |id| doc.objects[&id].as_stream().unwrap();
+        assert!(read(plain).decompressed_content().unwrap() == text && read(packed).decompressed_content().unwrap() == text);
+        assert!(read(packed).content.len() < weak.len());
+        assert_eq!(read(broken).content, weak[..20]);
     }
 }

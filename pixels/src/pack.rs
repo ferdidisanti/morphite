@@ -1,13 +1,13 @@
 //! Deflate on all cores. A large input is cut into pieces that are compressed at the same time. The pieces become
 //! one stream that every program reads.
 
-use libdeflater::{CompressionLvl, Compressor, adler32, crc32};
+use libdeflater::{CompressionLvl, Compressor, Decompressor, adler32, crc32};
 use rayon::prelude::*;
 
 /// The shortest piece. Smaller ones keep more cores busy, but each one costs some bytes.
-const PIECE: usize = 1 << 20;
+const PIECE: usize = 1 << 19;
 /// A stream repeats bytes from at most 32 KB back. The rest teaches the compressor what the data looks like.
-const BEFORE: usize = 1 << 18;
+const BEFORE: usize = 1 << 17;
 
 fn one(data: &[u8], level: i32) -> Vec<u8> {
     let mut c = Compressor::new(CompressionLvl::new(level).unwrap_or_default());
@@ -22,7 +22,7 @@ pub fn deflate(data: &[u8], level: i32) -> Vec<u8> {
     if data.len() < PIECE * 3 / 2 {
         return one(data, level);
     }
-    deflate_all(&data.chunks((data.len() / 16).clamp(PIECE, PIECE * 2)).collect::<Vec<_>>(), level)
+    deflate_all(&data.chunks((data.len() / 16).clamp(PIECE, 1 << 21)).collect::<Vec<_>>(), level)
 }
 
 /// Compresses several pieces into one stream.
@@ -259,6 +259,66 @@ pub fn png_chunk(out: &mut Vec<u8>, name: &[u8; 4], body: &[u8]) {
     out.extend(crc32(&out[start..]).to_be_bytes());
 }
 
+/// Packs the frames of an animated PNG again on all cores. The rows must not have filters yet.
+pub fn animated_png(png: &[u8]) -> Option<Vec<u8>> {
+    let mut rest = png.strip_prefix(PNG)?;
+    // The name and the content of each chunk. A frame has one chunk with all its data.
+    let mut chunks: Vec<([u8; 4], Vec<u8>)> = vec![];
+    while !rest.is_empty() {
+        let length = u32::from_be_bytes(*rest.first_chunk()?) as usize;
+        let name = rest.get(4..8)?.try_into().ok()?;
+        let mut body = rest.get(8..8 + length)?;
+        rest = rest.get(12 + length..)?;
+        if &name == b"fdAT" {
+            // The number comes back at the end.
+            body = body.get(4..)?;
+        }
+        match chunks.last_mut() {
+            Some(last) if last.0 == name && matches!(&name, b"fdAT" | b"IDAT") => last.1.extend(body),
+            _ => chunks.push((name, body.to_vec())),
+        }
+    }
+    let head = &chunks.first().filter(|c| &c.0 == b"IHDR" && c.1.len() == 13)?.1;
+    let (depth, plain) = (head[8] as usize, head[12] == 0);
+    let bits = depth * match head[9] { 2 => 3, 4 => 2, 6 => 4, _ => 1 };
+    plain.then_some(())?;
+    // The sizes stand before the data of each frame.
+    let number = |b: &[u8], at: usize| u32::from_be_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]) as usize;
+    let mut size = (number(head, 0), number(head, 4));
+    let mut frame = |(name, body): &([u8; 4], Vec<u8>)| {
+        if name == b"fcTL" && body.len() == 26 {
+            size = (number(body, 4), number(body, 8));
+        }
+        size
+    };
+    let sizes: Vec<_> = chunks.iter().map(&mut frame).collect();
+    let work = |((name, body), (w, h)): (&mut ([u8; 4], Vec<u8>), (usize, usize))| {
+        if !matches!(&*name, b"fdAT" | b"IDAT") {
+            return Some(());
+        }
+        let stride = (w * bits).div_ceil(8);
+        let mut rows = vec![0; (stride + 1) * h];
+        let length = Decompressor::new().zlib_decompress(body, &mut rows).ok()?;
+        (stride > 0 && length == rows.len() && rows.iter().step_by(stride + 1).all(|f| *f == 0)).then_some(())?;
+        let pixels: Vec<u8> = rows.chunks_exact(stride + 1).flat_map(|r| &r[1..]).copied().collect();
+        *body = zlib(&filter_rows(&pixels, stride, bits.div_ceil(8)), 12);
+        Some(())
+    };
+    chunks.par_iter_mut().zip(sizes).map(work).collect::<Option<()>>()?;
+    let mut out = PNG.to_vec();
+    let mut number = 0u32;
+    for (name, mut body) in chunks {
+        if &name == b"fdAT" {
+            body.splice(..0, number.to_be_bytes());
+        } else if &name == b"fcTL" {
+            body[..4].copy_from_slice(&number.to_be_bytes());
+        }
+        number += matches!(&name, b"fdAT" | b"fcTL") as u32;
+        png_chunk(&mut out, &name, &body);
+    }
+    Some(out)
+}
+
 /// The filtered rows of a picture. `step` is the number of bytes of a pixel. Each group of rows gets the filters that
 /// compress best in a quick test. A small picture gets a full test of all filters.
 pub fn filter_rows(pixels: &[u8], stride: usize, step: usize) -> Vec<u8> {
@@ -277,46 +337,67 @@ pub fn filter_rows(pixels: &[u8], stride: usize, step: usize) -> Vec<u8> {
         let mut packer = Compressor::new(CompressionLvl::new(level).unwrap_or_default());
         let mut room = vec![0; packer.deflate_compress_bound(out.len())];
         let mut tries = vec![0; out.len()];
-        let mut best = usize::MAX;
-        for &kind in kinds {
-            let lines = tries.chunks_exact_mut(stride + 1).zip(own.chunks_exact(stride)).enumerate();
+        let write = |kind: Option<u8>, out: &mut [u8]| {
+            let lines = out.chunks_exact_mut(stride + 1).zip(own.chunks_exact(stride)).enumerate();
             match kind {
                 Some(kind) => lines.for_each(|(y, (line, row))| {
                     line[0] = kind;
                     filter(kind, row, if y == 0 { &above } else { &own[(y - 1) * stride..][..stride] }, step, &mut line[1..]);
                 }),
-                None => fewest_pairs(own, &above, stride, step, &mut tries),
+                None => fewest_pairs(own, &above, stride, step, out),
             }
-            let size = packer.deflate_compress(&tries, &mut room).unwrap_or(usize::MAX - 1);
-            // The strong compression gains a little more on the mean than the quick test shows.
-            let size = if kind == Some(3) && level == 1 { size - size / 100 } else { size };
-            if size < best {
-                best = size;
-                out.copy_from_slice(&tries);
+        };
+        let line = stride + 1;
+        // A few rows are enough to see that this is a photo. Drawings change too much for that.
+        for some in [out.len() / line / 8 * line, out.len()] {
+            if some == 0 || level > 1 && some < out.len() {
+                continue;
+            }
+            let mut best = (usize::MAX, None);
+            for &kind in kinds {
+                write(kind, &mut tries[..some]);
+                let size = packer.deflate_compress(&tries[..some], &mut room).unwrap_or(usize::MAX - 1);
+                // The strong compression gains a little more on the mean than the quick test shows.
+                let size = if kind == Some(3) && level == 1 { size - size / 100 } else { size };
+                if size < best.0 {
+                    best = (size, kind);
+                    if some == out.len() {
+                        out.copy_from_slice(&tries);
+                    }
+                }
+            }
+            if some < out.len() && best.1 == Some(3) && best.0 > some / 3 {
+                return write(best.1, out);
             }
         }
     });
     out
 }
 
+/// True if most rows have this filter. Photos mostly have number 3, and some drawings are smaller without one.
+pub fn is_mostly(filter: u8, rows: &[u8], stride: usize) -> bool {
+    let kinds = rows.iter().step_by(stride + 1);
+    kinds.clone().filter(|k| **k == filter).count() * 2 > kinds.count()
+}
+
 /// Gives each row the filter that leaves the fewest different pairs of bytes.
 fn fewest_pairs(pixels: &[u8], above: &[u8], stride: usize, step: usize, out: &mut [u8]) {
     let mut tries = vec![0u8; stride];
-    // The number of the last try that had this pair, so that nothing has to be cleared.
-    let (mut seen, mut turn) = (vec![0u32; 1 << 16], 0);
+    // The number of the last try that had this pair, so that it is cleared only now and then.
+    let (mut seen, mut turn) = (vec![0u8; 1 << 16], 0);
     for (y, out) in out.chunks_exact_mut(stride + 1).enumerate() {
         let row = &pixels[y * stride..][..stride];
         let above = if y == 0 { above } else { &pixels[(y - 1) * stride..][..stride] };
         let mut best = usize::MAX;
         for kind in 0..5u8 {
             filter(kind, row, above, step, &mut tries);
-            turn += 1;
-            let mut count = 0;
-            for pair in tries.windows(2) {
-                let mark = &mut seen[(pair[0] as usize) << 8 | pair[1] as usize];
-                count += (*mark != turn) as usize;
-                *mark = turn;
+            if turn == u8::MAX {
+                seen.fill(0);
+                turn = 0;
             }
+            turn += 1;
+            tries.array_windows::<2>().for_each(|p| seen[u16::from_le_bytes(*p) as usize] = turn);
+            let count = seen.as_chunks::<128>().0.iter().map(|s| s.iter().map(|m| (*m == turn) as u8).sum::<u8>() as usize).sum::<usize>();
             if count < best {
                 best = count;
                 out[0] = kind;
@@ -351,6 +432,41 @@ fn filter(kind: u8, row: &[u8], above: &[u8], step: usize, out: &mut [u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn animations_keep_their_pixels() {
+        use image::AnimationDecoder;
+        let frames = [(40u32, 30u32, 0u32), (17, 9, 5), (40, 30, 0)];
+        let mut png = PNG.to_vec();
+        png_chunk(&mut png, b"IHDR", &[&40u32.to_be_bytes()[..], &30u32.to_be_bytes(), &[8, 2, 0, 0, 0]].concat());
+        png_chunk(&mut png, b"acTL", &[0, 0, 0, 3, 0, 0, 0, 0]);
+        let mut n = 0u32;
+        for (i, (w, h, at)) in frames.into_iter().enumerate() {
+            let place: Vec<u8> = [n, w, h, at, at].iter().flat_map(|v| v.to_be_bytes()).collect();
+            png_chunk(&mut png, b"fcTL", &[&place[..], &[0, 1, 0, 10, 0, 0]].concat());
+            n += 1;
+            let rows: Vec<u8> = (0..h).flat_map(|y| std::iter::once(0).chain((0..w * 3).map(move |x| (x * 5 + y * 3 + i as u32 * 40) as u8))).collect();
+            let data = zlib(&rows, 1);
+            // The data of a frame may be in several chunks.
+            for part in data.chunks(data.len() / 2 + 1) {
+                if i == 0 {
+                    png_chunk(&mut png, b"IDAT", part);
+                } else {
+                    png_chunk(&mut png, b"fdAT", &[&n.to_be_bytes()[..], part].concat());
+                    n += 1;
+                }
+            }
+        }
+        png_chunk(&mut png, b"IEND", &[]);
+        let read = |png: &[u8]| -> Vec<Vec<u8>> {
+            let decoder = image::codecs::png::PngDecoder::new(std::io::Cursor::new(png.to_vec())).unwrap().apng().unwrap();
+            decoder.into_frames().map(|f| f.unwrap().into_buffer().into_raw()).collect()
+        };
+        let small = animated_png(&png).unwrap();
+        assert!(small.len() < png.len());
+        assert_eq!(read(&small).len(), 3);
+        assert!(read(&small) == read(&png));
+    }
     use libdeflater::Decompressor;
 
     fn noise(n: usize, mask: u32) -> Vec<u8> {

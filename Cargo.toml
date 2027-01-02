@@ -1,94 +1,56 @@
 [package]
 name = "morphite"
-version = "0.47.1"
+version.workspace = true
 edition = "2024"
 license = "MIT"
 description = "Converts, compresses, merges and edits files on Windows, offline"
+repository.workspace = true
+
+[workspace]
+
+[workspace.package]
+version = "0.47.1"
 repository = "https://github.com/ferdidisanti/morphite"
 
 [dependencies]
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "tiff", "bmp", "gif", "ico", "qoi", "tga", "pnm", "hdr", "exr"] }
-gif = "0.14"
-resvg = "0.45"
-rayon = "1"
-miniz_oxide = "0.8"
-libdeflater = "1"
-rustc-hash = "2"
-windows-core = "0.62"
-windows-numerics = "0.3"
-csv = "1"
-serde_core = "1"
-serde_json = { version = "1", features = ["preserve_order", "arbitrary_precision"] }
-pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
-lopdf = { version = "0.48", default-features = false, features = ["rayon"] }
-
-[dependencies.windows]
-version = "0.62"
-features = [
-  "Data_Pdf",
-  "Foundation",
-  "Storage",
-  "Storage_Streams",
-  "Win32_Foundation",
-  "Win32_Globalization",
-  "Win32_Graphics_Direct2D",
-  "Win32_Graphics_Direct2D_Common",
-  "Win32_Graphics_DirectWrite",
-  "Win32_Graphics_Dwm",
-  "Win32_Graphics_Dxgi_Common",
-  "Win32_Graphics_Gdi",
-  "Win32_Graphics_Imaging",
-  "Win32_Media",
-  "Win32_Media_Audio",
-  "Win32_Media_Multimedia",
-  "Win32_Security",
-  "Win32_Security_Cryptography",
-  "Win32_Storage_FileSystem",
-  "Win32_System_Com",
-  "Win32_System_Com_StructuredStorage",
-  "Win32_System_DataExchange",
-  "Win32_System_Diagnostics_Debug",
-  "Win32_System_Console",
-  "Win32_System_IO",
-  "Win32_System_JobObjects",
-  "Win32_System_LibraryLoader",
-  "Win32_System_Memory",
-  "Win32_System_Ole",
-  "Win32_System_Pipes",
-  "Win32_System_Registry",
-  "Win32_System_SystemInformation",
-  "Win32_System_Threading",
-  "Win32_System_Variant",
-  "Win32_System_WinRT",
-  "Win32_UI_Controls",
-  "Win32_UI_Controls_Dialogs",
-  "Win32_UI_HiDpi",
-  "Win32_UI_Input_KeyboardAndMouse",
-  "Win32_UI_Shell",
-  "Win32_UI_Shell_Common",
-  "Win32_UI_Shell_PropertiesSystem",
-  "Win32_UI_WindowsAndMessaging",
-]
+morphite-app = { path = "app" }
 
 [profile.release]
-opt-level = 2
+opt-level = 3
 lto = "fat"
 codegen-units = 1
 panic = "unwind"
 strip = true
 
-# Libraries are built for size, except the ones that work on every pixel.
+# The last step of the build works like this package, so the code to be small is in packages of its own.
+# "s" builds for size, "z" for the smallest size. The packages with a number work on every pixel or table cell.
 [profile.release.package."*"]
 opt-level = "s"
 [profile.release.package]
+brotli-decompressor = { opt-level = "z" }
 csv-core = { opt-level = 2 }
+exr = { opt-level = "z" }
 fdeflate = { opt-level = 2 }
+fontdb = { opt-level = "z" }
 gif = { opt-level = 2 }
 image = { opt-level = 2 }
 image-webp = { opt-level = 2 }
+kurbo = { opt-level = "z" }
 libdeflate-sys = { opt-level = 2 }
+lopdf = { opt-level = "z" }
+morphite-app = { opt-level = "z" }
+morphite-pixels = { opt-level = 2 }
 png = { opt-level = 2 }
-tiny-skia = { opt-level = 2 }
+pulldown-cmark = { opt-level = "z" }
+resvg = { opt-level = 2 }
+roxmltree = { opt-level = "z" }
+rustybuzz = { opt-level = "z" }
+serde_json = { opt-level = 2 }
+svgtypes = { opt-level = "z" }
+tiny-skia = { opt-level = 3 }
+tiny-skia-path = { opt-level = 2 }
+ttf-parser = { opt-level = "z" }
+usvg = { opt-level = "z" }
 weezl = { opt-level = 2 }
 zune-jpeg = { opt-level = 2 }
 
@@ -101,6 +63,3 @@ incremental = true
 
 [build-dependencies]
 winresource = "0.1"
-
-[dev-dependencies]
-jpeg-encoder = "0.7"

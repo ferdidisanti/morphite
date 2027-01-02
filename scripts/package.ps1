@@ -12,7 +12,7 @@ $used = cargo tree --locked -e normal --target x86_64-pc-windows-gnu --prefix no
     ForEach-Object { ($_ -split ' ')[0..1] -join ' v' -replace 'vv', 'v' } | Sort-Object -Unique
 $texts = [ordered]@{}
 $bare = @()
-foreach ($p in $meta.packages | Where-Object { $_.name -ne 'morphite' -and "$($_.name) v$($_.version)" -in $used }) {
+foreach ($p in $meta.packages | Where-Object { $_.name -notlike 'morphite*' -and "$($_.name) v$($_.version)" -in $used }) {
     $files = Get-ChildItem (Split-Path $p.manifest_path) -File |
         Where-Object Name -match '^(licen[sc]e|copying|unlicense|notice)' | Sort-Object Name
     if (-not $files) { $bare += "$($p.name) $($p.version): $($p.license), $($p.repository)" }

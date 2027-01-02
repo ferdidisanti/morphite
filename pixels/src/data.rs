@@ -1,7 +1,5 @@
 //! CSV, TSV, JSON and XLSX writing. Every value is handled as text, so no digits or zeros are lost.
 
-use super::{Res, err, pool};
-use crate::settings::Settings;
 use csv::StringRecord;
 use rayon::prelude::*;
 use serde_core::de::value::{MapAccessDeserializer, SeqAccessDeserializer};
@@ -12,7 +10,14 @@ use std::collections::HashSet;
 use std::fmt::Write;
 use std::ops::Range;
 use std::path::Path;
+use std::sync::Arc;
 use windows::Win32::Globalization::{CP_ACP, MB_PRECOMPOSED, MultiByteToWideChar};
+
+type Res<T> = Result<T, String>;
+
+fn err<E: std::fmt::Display>(what: &str) -> impl Fn(E) -> String + '_ {
+    move |e| format!("{what}: {e}")
+}
 
 /// The rows that one thread writes at a time.
 const PART: usize = 4096;
@@ -60,7 +65,8 @@ impl Rows {
     }
 }
 
-pub fn convert(settings: &Settings, src: &Path, from: &str, to: &str, out: &Path) -> Res<()> {
+/// Writes the table in `src` in another format. `pool` gives the threads for a large one.
+pub fn convert(pool: impl Fn() -> Arc<rayon::ThreadPool>, src: &Path, from: &str, to: &str, out: &Path) -> Res<()> {
     let file = std::fs::read(src).map_err(err("Cannot open the file"))?;
     let text = decode_text(&file);
     let rows = match from {
@@ -80,7 +86,7 @@ pub fn convert(settings: &Settings, src: &Path, from: &str, to: &str, out: &Path
         _ => xlsx(&rows).map(|x| vec![x]),
     };
     // A small table is done before the threads would start.
-    let parts = if rows.rows.len() > PART { pool(settings).install(make) } else { make() }?;
+    let parts = if rows.rows.len() > PART { pool().install(make) } else { make() }?;
     let save = || {
         let mut file = std::fs::File::create(out)?;
         parts.iter().try_for_each(|p| std::io::Write::write_all(&mut file, p))
@@ -338,17 +344,6 @@ fn json_from_rows(rows: &Rows) -> Res<Vec<Vec<u8>>> {
     Ok(all)
 }
 
-fn column_name(mut i: usize) -> String {
-    let mut name = String::new();
-    loop {
-        name.insert(0, (b'A' + (i % 26) as u8) as char);
-        if i < 26 {
-            return name;
-        }
-        i = i / 26 - 1;
-    }
-}
-
 /// Escapes text for XML. Excel reads `_x000B_` as the character with that code.
 fn xml(text: &str, out: &mut String) {
     for (i, c) in text.char_indices() {
@@ -380,14 +375,20 @@ fn xlsx(rows: &Rows) -> Res<Vec<u8>> {
     const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
     const PKG: &str = "http://schemas.openxmlformats.org/package/2006";
     const TYPE: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml";
-    let columns: Vec<String> = (0..rows.width()).map(column_name).collect();
+    // Rows and cells without a name follow each other in every program that reads the format.
     let part = |range: Range<usize>| {
         let mut sheet = String::new();
         for i in range {
-            let y = i + 1;
-            let _ = write!(sheet, "<row r=\"{y}\">");
-            for (x, value) in rows.row(i).enumerate().filter(|(_, v)| !v.is_empty()) {
-                let _ = write!(sheet, "<c r=\"{}{y}\" t=\"inlineStr\"><is><t xml:space=\"preserve\">", columns[x]);
+            sheet += "<row>";
+            let mut empty = 0;
+            for value in rows.row(i) {
+                if value.is_empty() {
+                    empty += 1;
+                    continue;
+                }
+                sheet.extend(std::iter::repeat_n("<c/>", std::mem::take(&mut empty)));
+                let edge = value.starts_with(char::is_whitespace) || value.ends_with(char::is_whitespace);
+                sheet += if edge { "<c t=\"inlineStr\"><is><t xml:space=\"preserve\">" } else { "<c t=\"inlineStr\"><is><t>" };
                 xml(value, &mut sheet);
                 sheet += "</t></is></c>";
             }
@@ -429,7 +430,9 @@ fn zip(parts: &[(&str, Vec<String>)]) -> Res<Vec<u8>> {
     let mut out: Vec<u8> = vec![];
     let mut directory: Vec<u8> = vec![];
     for (name, text) in parts {
-        let packed = super::pack::deflate_all(&text.iter().map(String::as_bytes).collect::<Vec<_>>(), 6);
+        // The strongest level takes too long for a large table.
+        let level = if text.iter().map(String::len).sum::<usize>() < 4 << 20 { 12 } else { 6 };
+        let packed = crate::pack::deflate_all(&text.iter().map(String::as_bytes).collect::<Vec<_>>(), level);
         let mut crc = libdeflater::Crc::new();
         text.iter().for_each(|t| crc.update(t.as_bytes()));
         // Version, UTF-8 flag, deflate, time, date (1980-01-01).
@@ -513,7 +516,19 @@ mod tests {
     }
 
     #[test]
-    fn column_names() {
-        assert_eq!([0, 25, 26, 701, 702].map(column_name), ["A", "Z", "AA", "ZZ", "AAA"]);
+    fn sheets_keep_places_and_spaces() {
+        let file = xlsx(&parse("a,,b&,\n, c ,\n,\n\"x\ny\",,,d\n", b',').unwrap()).unwrap();
+        // The sheet is the last file in the ZIP.
+        let name = b"xl/worksheets/sheet1.xml";
+        let start = file.windows(name.len()).position(|w| w == name).unwrap() + name.len();
+        let sheet = String::from_utf8(miniz_oxide::inflate::decompress_to_vec(&file[start..]).unwrap()).unwrap();
+        let cell = |text: &str| format!("<c t=\"inlineStr\"><is><t>{text}</t></is></c>");
+        let rows = [
+            format!("<row>{}<c/>{}</row>", cell("a"), cell("b&amp;")),
+            "<row><c/><c t=\"inlineStr\"><is><t xml:space=\"preserve\"> c </t></is></c></row>".into(),
+            "<row></row>".into(),
+            format!("<row>{}<c/><c/>{}</row>", cell("x\ny"), cell("d")),
+        ];
+        assert!(sheet.contains(&format!("<sheetData>{}</sheetData>", rows.concat())), "{sheet}");
     }
 }
