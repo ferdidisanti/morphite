@@ -21,9 +21,9 @@ pub struct Layout {
     /// 0 follows each page, 1 is portrait, 2 is landscape.
     pub turn: usize,
     pub margin: f64,
-    /// Pages on one sheet: 1, 2 or 4.
+    /// Pages on one sheet: 1 or an even number.
     pub sheet: usize,
-    /// 0 has no page numbers, then left, middle and right.
+    /// 0 has no page numbers, then left, middle and right at the bottom, then the same at the top.
     pub numbers: usize,
     /// Takes one page of each file in turn.
     pub alternate: bool,
@@ -33,7 +33,37 @@ pub struct Layout {
     pub even: bool,
 }
 
+/// The number of pages on a sheet for a wish. An odd number leaves a hole, so it becomes the next even one.
+pub fn full_sheet(wish: usize) -> usize {
+    if wish > 1 { wish + wish % 2 } else { 1 }
+}
+
+/// Where the number of a page stands: from the left, from the bottom, and its size.
+pub struct Spot {
+    pub x: f64,
+    pub up: f64,
+    pub size: f64,
+}
+
 impl Layout {
+    /// The place of a page number with this many digits on a page of `w` by `h` points.
+    pub fn number_spot(&self, (w, h): (f64, f64), digits: usize) -> Spot {
+        // Pictures can be far larger than paper, and the number grows with them.
+        let size = (w.min(h) / 60.0).max(9.0);
+        // Every digit of Helvetica is this wide.
+        let wide = digits as f64 * size * 0.556;
+        let side = (size * 3.0).max(self.margin);
+        let x = match self.numbers.saturating_sub(1) % 3 {
+            0 => side,
+            1 => (w - wide) / 2.0,
+            _ => w - side - wide,
+        };
+        let edge = (self.margin / 2.0 - size * 0.35).max(size * 1.6);
+        // The letters are about 0.7 of their size high.
+        let up = if self.numbers > 3 { h - edge - size * 0.7 } else { edge };
+        Spot { x, up, size }
+    }
+
     pub fn new(s: &Settings) -> Self {
         let num = |n| s.num(n) as usize;
         let alternate = num(Num::MergeOrder) == 1;
@@ -41,7 +71,7 @@ impl Layout {
             paper: num(Num::MergePaper),
             turn: num(Num::MergeTurn),
             margin: s.num(Num::MergeMargin) as f64 * MM,
-            sheet: [1, 2, 4][num(Num::MergeSheet).min(2)],
+            sheet: full_sheet(num(Num::MergeSheet)),
             numbers: num(Num::MergeNumbers),
             alternate,
             // With alternating pages no file has a first page to point to.
@@ -150,6 +180,13 @@ pub struct Joined {
     pub pages: usize,
     /// The page, from 0, where each file starts.
     pub starts: Vec<usize>,
+    /// The width and the height of each page in points.
+    pub sizes: Vec<(f32, f32)>,
+    /// With several pages on a sheet: where the pages of each file are on the sheet where it starts,
+    /// as left, top, width and height from 0 to 1.
+    pub cells: Vec<Vec<[f32; 4]>>,
+    /// The pages before they share sheets.
+    pub content: usize,
 }
 
 /// Joins the pages. The streams of the new document are not compressed yet.
@@ -211,8 +248,11 @@ pub fn join(sources: Vec<Source>, layout: &Layout) -> Result<Joined, String> {
     }
 
     let mut moves: HashMap<ObjectId, Move> = HashMap::new();
+    let mut cells: Vec<Cell> = vec![];
+    let content = pages.len();
+    let layout = &Layout { sheet: layout.sheet.min(full_sheet(content)), ..*layout };
     if layout.sheet > 1 {
-        pages = share_sheets(&mut out, &pages, layout, &mut moves).map_err(broken)?;
+        pages = share_sheets(&mut out, &pages, layout, &mut moves, &mut cells).map_err(broken)?;
     } else if layout.moves_pages() {
         let first = pages.first().map_or(0.0, |p| shown(&out, p.id).0);
         for page in &pages {
@@ -284,6 +324,7 @@ pub fn join(sources: Vec<Source>, layout: &Layout) -> Result<Joined, String> {
     }
     let catalog = out.add_object(root);
     out.trailer.set("Root", catalog);
+    let sizes = pages.iter().map(|p| shown(&out, p.id)).map(|(w, h)| (w as f32, h as f32)).collect();
     out.prune_objects();
     out.renumber_objects();
     let start = |id: &Option<ObjectId>| {
@@ -291,8 +332,10 @@ pub fn join(sources: Vec<Source>, layout: &Layout) -> Result<Joined, String> {
         let id = moves.get(&id).and_then(|m| m.to).unwrap_or(id);
         pages.iter().position(|p| p.id == id)
     };
-    let starts = began.iter().map(|id| start(id).unwrap_or(0)).collect();
-    Ok(Joined { doc: out, pages: pages.len(), starts })
+    let starts: Vec<usize> = began.iter().map(|id| start(id).unwrap_or(0)).collect();
+    let own = |(file, start): (usize, &usize)| cells.iter().filter(|c| c.file == file && c.sheet == pages[*start].id).map(|c| c.place).collect();
+    let cells = starts.iter().enumerate().map(own).collect();
+    Ok(Joined { doc: out, pages: pages.len(), starts, sizes, cells, content })
 }
 
 // One page alone, for the preview.
@@ -573,7 +616,30 @@ fn upright((x, y, w, h): Area, turns: i64) -> [f64; 6] {
     }
 }
 
-fn share_sheets(doc: &mut Document, pages: &[Page], layout: &Layout, moves: &mut HashMap<ObjectId, Move>) -> Res<Vec<Page>> {
+/// The place of one page on a sheet.
+struct Cell {
+    file: usize,
+    sheet: ObjectId,
+    place: [f32; 4],
+}
+
+/// The columns and the rows that show `n` pages of `w` by `h` as large as possible on a paper, and their scale.
+fn grid(n: usize, (pw, ph): (f64, f64), margin: f64, (w, h): (f64, f64)) -> (usize, usize, f64) {
+    let room = |all: f64, n: usize| ((all - 2.0 * margin - GUTTER * (n as f64 - 1.0)) / n as f64).max(1.0);
+    let with = |columns: usize| {
+        let rows = n.div_ceil(columns);
+        (columns, rows, (room(pw, columns) / w).min(room(ph, rows) / h))
+    };
+    (1..=n).map(with).reduce(|a, b| if b.2 > a.2 + 1e-9 { b } else { a }).unwrap_or((1, 1, 1.0))
+}
+
+fn share_sheets(
+    doc: &mut Document,
+    pages: &[Page],
+    layout: &Layout,
+    moves: &mut HashMap<ObjectId, Move>,
+    cells: &mut Vec<Cell>,
+) -> Res<Vec<Page>> {
     let mut sheets = vec![];
     let mut from = 0;
     while from < pages.len() {
@@ -585,21 +651,21 @@ fn share_sheets(doc: &mut Document, pages: &[Page], layout: &Layout, moves: &mut
         let group = &pages[from..to];
         from = to;
         let (vw, vh) = shown(doc, group[0].id);
+        let best = |paper| grid(layout.sheet, paper, layout.margin, (vw, vh));
         // Two upright pages stand next to each other on a wide sheet.
-        let wide = if layout.sheet == 2 { vw <= vh } else { vw > vh };
-        let landscape = if layout.turn == 0 { wide } else { layout.turn == 2 };
-        let (pw, ph) = match layout.fixed(landscape) {
-            Some(p) => p,
+        let landscape = if layout.turn == 0 { vw <= vh } else { layout.turn == 2 };
+        let (pw, ph) = match layout.fixed(vw > vh) {
             None if layout.sheet == 2 && landscape => (vw * 2.0 + GUTTER + 2.0 * layout.margin, vh + 2.0 * layout.margin),
             None if layout.sheet == 2 => (vw + 2.0 * layout.margin, vh * 2.0 + GUTTER + 2.0 * layout.margin),
-            None => (vw + 2.0 * layout.margin, vh + 2.0 * layout.margin),
+            own => {
+                let (w, h) = own.unwrap_or((vw + 2.0 * layout.margin, vh + 2.0 * layout.margin));
+                // The paper lies the way that makes the pages larger.
+                if layout.turn == 0 && best((h, w)).2 > best((w, h)).2 + 1e-9 { (h, w) } else { (w, h) }
+            }
         };
         let (pw, ph) = layout.facing((pw, ph));
-        let (columns, rows) = match (layout.sheet, pw > ph) {
-            (2, true) => (2.0, 1.0),
-            (2, false) => (1.0, 2.0),
-            _ => (2.0, 2.0),
-        };
+        let (columns, rows, _) = best((pw, ph));
+        let (columns, rows) = (columns as f64, rows as f64);
         let cell = |room: f64, n: f64| ((room - 2.0 * layout.margin - GUTTER * (n - 1.0)) / n).max(20.0);
         let (cw, ch) = (cell(pw, columns), cell(ph, rows));
         let id = doc.add_object(new_page(pw, ph));
@@ -611,6 +677,8 @@ fn share_sheets(doc: &mut Document, pages: &[Page], layout: &Layout, moves: &mut
             let (column, row) = (i % columns as usize, i / columns as usize);
             let x = layout.margin + column as f64 * (cw + GUTTER) + (cw - sw * k) / 2.0;
             let y = ph - layout.margin - row as f64 * (ch + GUTTER) - ch + (ch - sh * k) / 2.0;
+            let place = [x / pw, (ph - y - sh * k) / ph, sw * k / pw, sh * k / ph].map(|v| v as f32);
+            cells.push(Cell { file: page.file, sheet: id, place });
             let (box_, turns, unit) = shape(doc, page.id);
             let k = k * unit;
             let m = upright(box_, turns);
@@ -703,23 +771,13 @@ fn font(doc: &mut Document) -> ObjectId {
     doc.add_object(font)
 }
 
-/// Writes the number of a page near its lower edge.
+/// Writes the number of a page near its lower or upper edge.
 fn number(doc: &mut Document, id: ObjectId, n: usize, layout: &Layout, font: ObjectId) -> Res<()> {
     let (box_, turns, _) = shape(doc, id);
     let (x, y, w, h) = box_;
     let (vw, vh) = if turns % 2 == 1 { (h, w) } else { (w, h) };
-    // Pictures can be far larger than paper, and the number grows with them.
-    let size = (vw.min(vh) / 60.0).max(9.0);
     let text = n.to_string();
-    // Every digit of Helvetica is this wide.
-    let wide = text.len() as f64 * size * 0.556;
-    let side = (size * 3.0).max(layout.margin);
-    let at = match layout.numbers {
-        1 => side,
-        2 => (vw - wide) / 2.0,
-        _ => vw - side - wide,
-    };
-    let up = (layout.margin / 2.0 - size * 0.35).max(size * 1.6);
+    let Spot { x: at, up, size } = layout.number_spot((vw, vh), text.len());
     // From the upright page back to the page as it is stored.
     let m = match turns {
         1 => [0.0, 1.0, -1.0, 0.0, x + w, y],
@@ -1188,6 +1246,30 @@ mod tests {
         let last = String::from_utf8(doc.get_page_content(pages[&8])).unwrap();
         assert!(last.contains("(8) Tj") && last.contains("secret 1"), "{last}");
         assert!(doc.get_page_content(pages[&6]).is_empty());
+    }
+
+    #[test]
+    fn sheets_hold_any_even_number() {
+        assert_eq!([0, 1, 2, 3, 5, 6].map(full_sheet), [1, 1, 2, 4, 6, 6]);
+        // Six upright pages fill a sheet on its side, in three columns.
+        assert_eq!(grid(6, (842.0, 595.0), 0.0, (595.0, 842.0)).0, 3);
+        let six = Layout { sheet: 6, paper: 2, ..plain() };
+        let all = join(vec![source(3, ""), source(2, "")], &six).unwrap();
+        assert_eq!((all.pages, all.content, all.sizes[0].0 as i32), (1, 5, 595));
+        assert_eq!((all.cells[0].len(), all.cells[1].len()), (3, 2));
+        assert!(all.cells.iter().flatten().all(|c| c[0] >= 0.0 && c[1] >= 0.0 && c[0] + c[2] <= 1.0 && c[1] + c[3] <= 1.0));
+        assert!(all.cells[0][0][1] < all.cells[1][1][1]);
+        // Two pages never get a sheet with sixteen places.
+        let few = |sheet| join(vec![source(2, "")], &Layout { sheet, ..plain() }).unwrap().sizes;
+        assert_eq!(few(16), few(2));
+        assert_eq!(join(vec![source(1, "")], &Layout { sheet: 8, ..plain() }).unwrap().sizes, [(100.0, 200.0)]);
+    }
+
+    #[test]
+    fn numbers_stand_where_the_user_wants() {
+        let spot = |numbers| Layout { numbers, ..plain() }.number_spot((600.0, 800.0), 1);
+        assert!(spot(1).x < spot(2).x && spot(2).x < spot(3).x && spot(4).x == spot(1).x);
+        assert!(spot(3).up < 50.0 && spot(6).up > 750.0 && spot(6).up + 10.0 < 800.0);
     }
 
     #[test]

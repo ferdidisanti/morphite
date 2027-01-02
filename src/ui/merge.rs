@@ -12,7 +12,14 @@ use crate::settings::{Flag, Num, Settings};
 enum Row {
     Pick(&'static str, Num, &'static [&'static str]),
     Slide(&'static str, Num),
-    Switch(&'static str, Flag),
+    /// A switch with a line that says what it does, or nothing if the name is enough.
+    Switch(&'static str, Flag, &'static str),
+    /// The pages on a sheet. The files decide the most.
+    Sheet(&'static str, Num),
+    /// A line that explains the option above it.
+    Note(&'static str),
+    /// The place of the page numbers, on a drawing of a page.
+    Spots(&'static str, Num),
     /// The orientation of the pages, as cards with a drawing.
     Cards(&'static str, Num, &'static [&'static str]),
 }
@@ -27,14 +34,19 @@ fn rows(s: &State, kind: Kind) -> Vec<Row> {
             list.push(Cards("Page orientation", Num::MergeTurn, &["Auto", "Portrait", "Landscape"]));
             list.push(Pick("Page size", Num::MergePaper, &["As they are", "Same width", "A4", "Letter", "A3", "A5", "Legal"]));
             list.push(Slide("Margin", Num::MergeMargin));
-            list.push(Pick("Pages on a sheet", Num::MergeSheet, &["1", "2", "4"]));
-            list.push(Pick("Page numbers", Num::MergeNumbers, &["Off", "Left", "Middle", "Right"]));
+            list.push(Sheet("Pages on a sheet", Num::MergeSheet));
+            list.push(Spots("Page numbers", Num::MergeNumbers));
             list.push(Pick("Order", Num::MergeOrder, &["File by file", "Alternate pages"]));
+            list.push(Note(if num(Num::MergeOrder) == 0 {
+                "All pages of the first file, then all pages of the next one."
+            } else {
+                "Page 1 of each file, then page 2 of each file. Joins a scan of the fronts with a scan of the backs."
+            }));
             // Alternate pages have no first page of a file.
             if num(Num::MergeOrder) == 0 {
-                list.push(Switch("Bookmark for each file", Flag::MergeBookmarks));
-                list.push(Switch("Contents page", Flag::MergeContents));
-                list.push(Switch("Blank backs for two-sided print", Flag::MergeEven));
+                list.push(Switch("Bookmark for each file", Flag::MergeBookmarks, "PDF readers list the files at the side. A click jumps to a file."));
+                list.push(Switch("Contents page", Flag::MergeContents, "Adds a first page with the name and the page number of each file."));
+                list.push(Switch("New sheet for each file", Flag::MergeEven, "For two-sided printing. Adds an empty page where a file would start on the back of another one."));
             }
         }
         Kind::Video => {
@@ -48,11 +60,11 @@ fn rows(s: &State, kind: Kind) -> Vec<Row> {
             }
             list.push(Slide("Fade in and out", Num::MergeFade));
             list.push(Slide("Quality if encoded again", Num::MergeQuality));
-            list.push(Switch("Chapter for each video", Flag::MergeChapters));
+            list.push(Switch("Chapter for each video", Flag::MergeChapters, ""));
             if !s.settings.on(Flag::MergeMute) {
-                list.push(Switch("Same loudness", Flag::MergeLevel));
+                list.push(Switch("Same loudness", Flag::MergeLevel, ""));
             }
-            list.push(Switch("Remove the sound", Flag::MergeMute));
+            list.push(Switch("Remove the sound", Flag::MergeMute, ""));
         }
         Kind::Audio => {
             list.push(Pick("Between files", Num::MergeSoundJoin, &["Nothing", "Crossfade", "Silence"]));
@@ -68,10 +80,10 @@ fn rows(s: &State, kind: Kind) -> Vec<Row> {
             }
             // WAV and AIFF have no chapters.
             if !s.target.is_some_and(|t| matches!(t.id, "wav" | "aiff" | "aac")) {
-                list.push(Switch("Chapter for each file", Flag::MergeChapters));
+                list.push(Switch("Chapter for each file", Flag::MergeChapters, ""));
             }
-            list.push(Switch("Same loudness", Flag::MergeLevel));
-            list.push(Switch("Cut silence at both ends", Flag::MergeTrim));
+            list.push(Switch("Same loudness", Flag::MergeLevel, ""));
+            list.push(Switch("Cut silence at both ends", Flag::MergeTrim, ""));
         }
     }
     list
@@ -81,8 +93,9 @@ fn rows(s: &State, kind: Kind) -> Vec<Row> {
 fn changed(s: &State, kind: Kind) -> bool {
     let first = Settings::default();
     rows(s, kind).iter().any(|row| match row {
-        Row::Pick(_, num, _) | Row::Cards(_, num, _) | Row::Slide(_, num) => s.settings.num(*num) != first.num(*num),
-        Row::Switch(_, flag) => s.settings.on(*flag) != first.on(*flag),
+        Row::Pick(_, num, _) | Row::Cards(_, num, _) | Row::Slide(_, num) | Row::Sheet(_, num) | Row::Spots(_, num) => s.settings.num(*num) != first.num(*num),
+        Row::Note(_) => false,
+        Row::Switch(_, flag, _) => s.settings.on(*flag) != first.on(*flag),
     })
 }
 
@@ -94,8 +107,9 @@ pub fn reset(s: &mut State) {
     while changed(s, kind) {
         for row in rows(s, kind) {
             match row {
-                Row::Pick(_, num, _) | Row::Cards(_, num, _) | Row::Slide(_, num) => s.settings.set_num(num, first.num(num)),
-                Row::Switch(_, flag) => s.settings.set_flag(flag, first.on(flag)),
+                Row::Pick(_, num, _) | Row::Cards(_, num, _) | Row::Slide(_, num) | Row::Sheet(_, num) | Row::Spots(_, num) => s.settings.set_num(num, first.num(num)),
+                Row::Note(_) => {}
+                Row::Switch(_, flag, _) => s.settings.set_flag(flag, first.on(flag)),
             }
         }
     }
@@ -146,6 +160,46 @@ fn cards(c: &mut Canvas, hits: &mut Hits, x: f32, y: f32, w: f32, num: Num, now:
         c.text(name, rect(r.x, r.y + HIGH - 25.0, wide, 20.0), Regular, 12.0, Center, ink);
     }
     HIGH
+}
+
+/// A drawing of a page with the six places for its number. A click on the chosen one takes the numbers away.
+/// Returns the height.
+fn spots(c: &mut Canvas, hits: &mut Hits, x: f32, y: f32, w: f32, num: Num, now: i32) -> f32 {
+    let page = rect(x + 1.0, y, 92.0, 122.0);
+    c.fill(page, 4.0, c.t.ink(0.05));
+    c.stroke(page, 4.0, c.t.ink(0.3));
+    for i in 0..5 {
+        let wide = if i == 4 { 34.0 } else { 64.0 };
+        c.fill(rect(page.x + 14.0, page.y + 38.0 + i as f32 * 11.0, wide, 2.0), 1.0, c.t.ink(0.14));
+    }
+    for value in 1..=6 {
+        let (column, top) = ((value - 1) % 3, value > 3);
+        let r = rect(page.x + column as f32 * page.w / 3.0, if top { page.y } else { page.y + page.h - 32.0 }, page.w / 3.0, 32.0);
+        let on = value == now;
+        let hover = hits.add(r, Hit::Set(num, if on { 0 } else { value }));
+        let (mx, my) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+        if on {
+            c.circle(mx, my, 10.0, c.t.accent.alpha(1.0));
+            c.text("1", rect(mx - 10.0, my - 10.0, 20.0, 20.0), Medium, 11.5, Center, c.t.accent.contrast());
+        } else if hover {
+            c.circle(mx, my, 10.0, c.t.ink(0.16));
+            c.text("1", rect(mx - 10.0, my - 10.0, 20.0, 20.0), Medium, 11.5, Center, c.t.ink(TEXT));
+        } else {
+            c.circle(mx, my, 3.0, c.t.ink(0.34));
+        }
+    }
+    let at = page.x + page.w + 16.0;
+    let room = x + w - at;
+    let name = ["Off", "Bottom left", "Bottom middle", "Bottom right", "Top left", "Top middle", "Top right"][now.clamp(0, 6) as usize];
+    c.text(name, rect(at, y, room, 22.0), Regular, 12.5, Left, c.t.ink(TEXT));
+    let about = if now == 0 { "Click a dot to put the number there." } else { "Click another dot to move it." };
+    let h = c.paragraph_height(about, room, 11.5);
+    c.paragraph(about, rect(at, y + 24.0, room, h + 4.0), 11.5, c.t.ink(FAINT + 0.06));
+    if now > 0 {
+        let wide = c.measure("Turn off", Regular, 12.5) + 26.0;
+        button(c, hits, at + wide, y + h + 36.0, "Turn off", Hit::Set(num, 0));
+    }
+    page.h
 }
 
 /// Draws the part of the selected file and the options. Returns the end.
@@ -207,10 +261,39 @@ pub fn options(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, mut y: f32, w
                 panel::slider(c, hits, s, rect(x + 8.0, y + 32.0, w - 16.0, 4.0), &[part], steps, Knob::Num(num));
                 y += 58.0;
             }
-            Row::Switch(name, flag) => {
+            Row::Note(text) => {
+                y -= 4.0;
+                let h = c.paragraph_height(text, w, 11.5);
+                c.paragraph(text, rect(x, y, w, h + 4.0), 11.5, c.t.ink(FAINT + 0.06));
+                y += h + 12.0;
+            }
+            Row::Sheet(name, num) => {
+                label(c, name, y);
+                let (now, stops) = (s.sheet(), s.sheet_stops());
+                if stops.len() < 2 {
+                    c.text("1", rect(x, y, w, 22.0), Regular, 12.5, Right, c.t.ink(DIM));
+                    y += 34.0;
+                    continue;
+                }
+                panel::number(c, hits, s, x + w, y - 1.0, &now.to_string(), Knob::Num(num), false);
+                let last = stops.len() - 1;
+                let part = stops.iter().position(|n| *n == now).unwrap_or(last) as f32 / last as f32;
+                panel::slider(c, hits, s, rect(x + 8.0, y + 32.0, w - 16.0, 4.0), &[part], last as i32, Knob::Num(num));
+                y += 64.0;
+            }
+            Row::Spots(name, num) => {
+                label(c, name, y);
+                y += 26.0 + spots(c, hits, x, y + 26.0, w, num, s.settings.num(num)) + 14.0;
+            }
+            Row::Switch(name, flag, about) => {
                 c.text(name, rect(x, y, w - 44.0, 26.0), Regular, 12.5, Left, c.t.ink(DIM + 0.15));
                 toggle(c, hits, x + w, y + 3.0, s.settings.on(flag), Hit::Toggle(flag));
-                y += 32.0;
+                y += if about.is_empty() { 32.0 } else { 26.0 };
+                if !about.is_empty() {
+                    let h = c.paragraph_height(about, w - 44.0, 11.5);
+                    c.paragraph(about, rect(x, y, w - 44.0, h + 4.0), 11.5, c.t.ink(FAINT + 0.06));
+                    y += h + 12.0;
+                }
             }
         }
     }
