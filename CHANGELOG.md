@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.18.0
+
+### New: scroll the large preview of a merged PDF
+
+A click on the PDF in the details sidebar opens it over the whole window. It now scrolls through all pages there too.
+
+- The mouse wheel, the arrow keys up and down, Page Up, Page Down, Home and End scroll.
+- Ctrl and the mouse wheel zoom, and dragging moves the document. Pages stay sharp when you enlarge them.
+
+### Changed in Merge
+
+- Page numbers can also stand halfway up at the left or the right side. With a margin, the number stands in the middle of the margin.
+- "Selected file" comes before "Result". Result still shows first.
+
+### Removed
+
+- The order option with "File by file" and "Alternate pages". Merge takes all pages of the first file, then all pages of the next one. The setting `merge_order` for the command line is gone too.
+
+### Update from 0.17.0
+
+Your settings and your recent list stay. Close Morphite, then run the installer or replace the old `morphite.exe`.
+
+Not tested yet: real HEIC and camera RAW photos (only sample files with the same structure), PSD files from Photoshop, RAR and password-protected files.
+
 ## 0.17.0
 
 ### New: scroll the merged PDF before you merge
