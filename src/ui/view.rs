@@ -1842,7 +1842,7 @@ fn setting(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect, item: &Row) 
             let steps = if range.step > 1 { range.steps() } else { 0 };
             let knob = Knob::Num(*num);
             art::drawn(c, hits, s, track, part, steps, knob);
-            panel::number(c, hits, s, right, y + 3.0, &range.show(value), Knob::Num(*num), false);
+            panel::number(c, hits, s, right + 6.0, y + 3.0, &range.show(value), Knob::Num(*num), false);
             edge = track.x - 8.0;
         }
         Control::Key(action) => {
