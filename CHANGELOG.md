@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.7.3
+
+### New
+
+- The settings have a search field. Open the settings and start typing. Enter or a click opens the page and highlights the setting. Esc clears the search. Related words work too: "exif" finds "Remove metadata".
+
+### Fixed
+
+- "Open Morphite" at the end of the installation could leave the new window without the focus. The installer now waits for the window and gives it the focus.
+
+### Removed
+
+- The CPU, memory and disk lines in the details sidebar. Morphite no longer does work for them while it is idle.
+
+### Update from 0.7.2
+
+Your settings stay. Close Morphite, then run the installer or replace the old `morphite.exe`.
+
+Not tested yet: real HEIC and camera RAW photos (only sample files with the same structure), PSD, RAR and password-protected files.
+
 ## 0.7.2
 
 ### Changed
