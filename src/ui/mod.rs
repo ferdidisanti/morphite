@@ -2496,7 +2496,7 @@ impl Ui {
     fn ink_cursor(&self) -> Option<PCWSTR> {
         let s = &self.state;
         let pans = matches!(self.drag, Some((Knob::Pan, _))) || self.hover[0] == Hit::Look || self.hover[0] == Hit::Slide(Knob::Crop) && self.drag.is_none() && s.crop_pans(s.editor.mouse);
-        if s.studio() && s.large && s.lens.zoom > 1.0 && pans {
+        if s.studio() && s.large && s.lens.zoom > 1.0 && pans && (!s.edits() || s.editor.tool == InkTool::Select && s.pull_way().is_none()) {
             return Some(IDC_SIZEALL);
         }
         if s.crops() && (self.hover[0] == Hit::Slide(Knob::Crop) || matches!(self.drag, Some((Knob::Crop, _)))) {
@@ -2574,6 +2574,19 @@ impl Ui {
     fn edit_ink(&mut self, what: Do) {
         if matches!(what, Do::Split | Do::CutLeft | Do::CutRight | Do::Cut | Do::Copy | Do::Paste | Do::Double | Do::Delete | Do::DropJoin | Do::Way(_)) {
             self.stop_player();
+        }
+        if self.state.photo() {
+            let step = match what {
+                Do::Undo => Some(PhotoDo::Undo(false)),
+                Do::Redo => Some(PhotoDo::Undo(true)),
+                Do::TurnPage => Some(PhotoDo::Turn(true)),
+                _ => None,
+            };
+            if let Some(step) = step {
+                self.state.finish_text();
+                self.click(0, Hit::Photo(step));
+                return;
+            }
         }
         let flag = match what {
             Do::Pages => Flag::EditorPages,
@@ -3192,7 +3205,7 @@ impl Ui {
                 }
                 self.redraw();
             }
-            _ if bare && self.state.edits() && !self.state.tape() && editor::TOOLS.iter().any(|t| t.1 as u16 == key.0) => {
+            _ if bare && (self.state.edits() && !self.state.tape() || self.state.crops()) && editor::TOOLS.iter().any(|t| t.1 as u16 == key.0) => {
                 self.state.pick_tool(editor::TOOLS.into_iter().find(|t| t.1 as u16 == key.0)?.0);
                 self.redraw();
             }
@@ -3229,7 +3242,7 @@ impl Ui {
             VK_B if ctrl => s.act_ink(Do::Bold),
             VK_I if ctrl => s.act_ink(Do::Italic),
             VK_U if ctrl => s.act_ink(Do::Under),
-            VK_Z if ctrl => s.undo_ink(false),
+            VK_Z if ctrl => return self.edit_ink(Do::Undo),
             VK_C | VK_X if ctrl => {
                 let Some(text) = s.editor.can_copy() else { return };
                 if key == VK_X {
@@ -3256,8 +3269,8 @@ impl Ui {
         let film = s.timed();
         let step = if pressed.shift { 10.0 } else { 1.0 };
         match key {
-            VK_Z if ctrl => s.undo_ink(pressed.shift),
-            VK_Y if ctrl => s.undo_ink(true),
+            VK_Z if ctrl => self.edit_ink(if pressed.shift { Do::Redo } else { Do::Undo }),
+            VK_Y if ctrl => self.edit_ink(Do::Redo),
             VK_ESCAPE if picked => s.editor.picked = None,
             VK_ESCAPE if s.editor.tool != InkTool::Select => s.pick_tool(InkTool::Select),
             // The button that starts is not here, so a second Enter after a number must not start the work.
@@ -4098,7 +4111,7 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                             Knob::Pan
                         }
                         Hit::Slide(knob) => knob,
-                        Hit::Look if ui.state.studio() => {
+                        Hit::Look if ui.state.studio() && !ui.state.edits() => {
                             // A click plays or stops a film, and a drag moves its picture.
                             ui.state.editor.blank = false;
                             ui.state.studio.taps = ui.state.stage().is_some_and(|s| s.count > 1);

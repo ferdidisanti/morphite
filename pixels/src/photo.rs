@@ -40,7 +40,7 @@ impl Place {
     }
 
     /// How much the picture grows so that a small turn leaves no empty corner.
-    fn growth(&self, size: (usize, usize)) -> f32 {
+    pub fn growth(&self, size: (usize, usize)) -> f32 {
         let (w, h) = self.turned(size);
         let (sin, cos) = self.angle.to_radians().abs().sin_cos();
         let shape = w as f32 / h.max(1) as f32;

@@ -5,7 +5,8 @@ use super::state::{Hit, Knob, State};
 use super::studio::Row;
 use super::view::*;
 use crate::engine::engines;
-use crate::engine::photo::{Edit, WHOLE};
+use crate::engine::ink::Ink;
+use crate::engine::photo::{self, Edit, WHOLE};
 use crate::settings::{Num, Settings, Tool};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -73,6 +74,10 @@ pub struct Photos {
     files: HashMap<PathBuf, History>,
     pub crop: Crop,
     grip: Option<Grip>,
+    /// The quarter turns, the mirror and the angle that the drawings follow now.
+    drawn: (i32, i32, i32),
+    /// The drawings of the other tools, while this tool is open.
+    pub others: Vec<(PathBuf, Ink)>,
 }
 
 /// The part of the picture that stays: left, top, width and height, from 0 to 1.
@@ -131,17 +136,81 @@ impl State {
 
     /// The changes of the selected file.
     fn photo_edit(&self) -> Edit {
-        Edit::of(&self.settings, self.photos.crop.0)
+        Edit::of(&self.settings, self.photos.crop.0, self.editor.inks.iter().map(|i| i.1.clone()).collect())
     }
 
     fn put_photo(&mut self, edit: &Edit) {
         edit.put(&mut self.settings);
         self.photos.crop = Crop(edit.crop);
+        self.photos.drawn = self.photo_turns();
+        self.editor.inks = self.photos.path.iter().flat_map(|p| edit.inks.iter().map(|i| (p.clone(), i.clone()))).collect();
+        self.editor.forget();
+    }
+
+    fn photo_turns(&self) -> (i32, i32, i32) {
+        let num = |n| self.settings.num(n);
+        (num(Num::PhotoTurn), num(Num::PhotoMirror), num(Num::PhotoLevel))
+    }
+
+    /// Moves the drawings along after the picture turned, so that they stay on the same part of it.
+    pub fn follow_turns(&mut self) {
+        let (old, new) = (self.photos.drawn, self.photo_turns());
+        if old == new || !self.photo() {
+            return;
+        }
+        self.photos.drawn = new;
+        if self.editor.inks.is_empty() {
+            return;
+        }
+        let (turned, size) = (new.0 % 2 == 1, self.photo_size());
+        let grown = |level: i32| {
+            let (w, h) = size.map_or((1000, 1000), |s| if turned { (s.1 as usize, s.0 as usize) } else { (s.0 as usize, s.1 as usize) });
+            photo::place(&Settings::default().with(&[(Num::PhotoTurn, new.0), (Num::PhotoLevel, level)], &[]), WHOLE).growth((w, h))
+        };
+        let (steps, mirrored) = ((new.0 - old.0).rem_euclid(4), old.1 != new.1);
+        // The columns of a turn to the right, and the picture as a chain: angle back, mirror back, turns, mirror, angle.
+        let turn = |sin: f32, cos: f32| [cos, sin, -sin, cos];
+        let mul = |a: [f32; 4], b: [f32; 4]| [a[0] * b[0] + a[2] * b[1], a[1] * b[0] + a[3] * b[1], a[0] * b[2] + a[2] * b[3], a[1] * b[2] + a[3] * b[3]];
+        let mirror = |on: i32| if on == 1 { [-1.0, 0.0, 0.0, 1.0] } else { [1.0, 0.0, 0.0, 1.0] };
+        let quarters = [turn(0.0, 1.0), turn(1.0, 0.0), turn(0.0, -1.0), turn(-1.0, 0.0)][steps as usize];
+        let quarter = mul(mirror(new.1), mul(quarters, mirror(old.1)));
+        let angle = |level: i32, back: f32| {
+            let (sin, cos) = (level as f32 / 10.0 * back).to_radians().sin_cos();
+            turn(sin, cos)
+        };
+        let k = if old.2.abs() == new.2.abs() { 1.0 } else { grown(new.2) / grown(old.2) };
+        let all = mul(angle(new.2, 1.0), mul(quarter, angle(old.2, -1.0))).map(|v| v * k);
+        // A mirrored picture turns its content the other way. A mirror alone leaves the letters upright.
+        let turns = match (mirrored, new.1) {
+            (true, _) if steps % 2 == 0 => 0,
+            (false, 1) => -steps,
+            _ => steps,
+        };
+        self.editor.inks.iter_mut().for_each(|i| i.1.follow(all, quarter, turns));
+    }
+
+    /// Another tool opens. This one leaves its drawings with the files, and takes the ones of the others back.
+    pub fn swap_drawings(&mut self, tool: Tool) {
+        if self.photo() == (tool == Tool::Photo) {
+            return;
+        }
+        self.finish_text();
+        self.note_photo();
+        self.photos.path = None;
+        let others = std::mem::take(&mut self.photos.others);
+        let old = std::mem::replace(&mut self.editor.inks, others);
+        if !self.photo() {
+            self.photos.others = old;
+        }
+        self.editor.forget();
+        self.editor.tool = super::editor::InkTool::Select;
+        self.editor.in_photo = tool == Tool::Photo;
     }
 
     /// Adds the changes on screen to the history of their file.
     pub fn note_photo(&mut self) {
-        if let Some(path) = self.photos.path.clone() {
+        if let Some(path) = self.photos.path.clone().filter(|_| self.photo()) {
+            self.follow_turns();
             let now = self.photo_edit();
             self.photos.files.entry(path).or_default().add(now);
         }
@@ -150,9 +219,10 @@ impl State {
     /// Another file can be selected now. It brings its own changes.
     pub fn follow_photo(&mut self) {
         let path = self.files.get(self.selected).cloned();
-        if path == self.photos.path {
+        if path == self.photos.path || !self.photo() {
             return;
         }
+        self.finish_text();
         self.note_photo();
         let edit = path.as_ref().and_then(|p| self.photos.files.get(p)).map(|h| h.now().clone()).unwrap_or_default();
         (self.photos.path, self.photos.grip) = (path, None);
@@ -167,11 +237,13 @@ impl State {
     }
 
     pub fn photo_changed(&self) -> bool {
-        self.photo_edit() != Edit::default()
+        // The drawings have their own buttons.
+        !self.photo_edit().is_plain()
     }
 
     pub fn reset_photo(&mut self) {
-        self.put_photo(&Edit::default());
+        Edit::default().put(&mut self.settings);
+        self.photos.crop = Crop(WHOLE);
     }
 
     /// If a step back or forward is possible.
@@ -181,7 +253,7 @@ impl State {
     }
 
     /// The size of the selected file after its quarter turns.
-    fn photo_size(&self) -> Option<(f32, f32)> {
+    pub fn photo_size(&self) -> Option<(f32, f32)> {
         let (w, h) = self.studio.shown.as_ref().filter(|s| Some(&s.path) == self.files.get(self.selected))?.from;
         Some(if self.settings.num(Num::PhotoTurn) % 2 == 0 { (w as f32, h as f32) } else { (h as f32, w as f32) })
     }
@@ -247,8 +319,8 @@ impl State {
                     let mut set = Settings::default();
                     history.now().put(&mut set);
                     set.put_nums(PHOTO_NUMS.0, &mine);
-                    let crop = history.now().crop;
-                    history.add(Edit::of(&set, crop));
+                    let (crop, inks) = (history.now().crop, history.now().inks.clone());
+                    history.add(Edit::of(&set, crop, inks));
                 }
             }
         }
@@ -454,6 +526,60 @@ mod tests {
         s.set_tool(Tool::Photo);
         s.select(1);
         assert_eq!(s.settings.num(Num::PhotoTurn), 1);
+    }
+
+    #[test]
+    fn drawings_stay_with_their_picture() {
+        use crate::engine::ink::Kind;
+        let mut s = with(&["a.png", "b.png"]);
+        let draw = |s: &mut State, points: Vec<(f32, f32)>, kind| {
+            let mut ink = Ink { kind, points, size: 20.0, unit: 1.0, wide: 200.0, text: "Hi".into(), ..Default::default() };
+            ink.write();
+            let path = s.files[s.selected].clone();
+            s.editor.inks.push((path, ink));
+            s.ink_changed();
+        };
+        draw(&mut s, vec![(10.0, 20.0), (50.0, 30.0)], Kind::Arrow);
+        draw(&mut s, vec![(100.0, -40.0)], Kind::Text);
+        let old: Vec<Ink> = s.editor.inks.iter().map(|i| i.1.clone()).collect();
+        s.act_photo(PhotoDo::Turn(true));
+        s.note_photo();
+        assert_eq!(s.editor.inks[0].1.points, [(-20.0, 10.0), (-30.0, 50.0)]);
+        // The letters turn with the picture, and a mirror leaves them readable.
+        assert_eq!(s.editor.inks[1].1.turn, 3);
+        s.act_photo(PhotoDo::Mirror(false));
+        s.note_photo();
+        assert_eq!((s.editor.inks[0].1.points[1], s.editor.inks[1].1.turn), ((30.0, 50.0), 3));
+        s.settings.set_num(Num::PhotoLevel, 80);
+        s.note_photo();
+        assert!((s.editor.inks[0].1.points[1].0 - 30.0).abs() > 1.0);
+        // Reset turns the picture back, and the drawings are where they were.
+        s.reset_photo();
+        s.note_photo();
+        for (one, old) in s.editor.inks.iter().zip(&old) {
+            assert!(one.1.points.iter().zip(&old.points).all(|(a, b)| (a.0 - b.0).hypot(a.1 - b.1) < 0.05), "{:?} {:?}", one.1.points, old.points);
+            assert_eq!(one.1.turn, old.turn);
+        }
+        assert!(!s.photo_changed());
+        // The other file has none, and the other tools do not see them.
+        s.select(1);
+        assert!(s.editor.inks.is_empty());
+        s.set_tool(Tool::Pdf);
+        assert!(s.editor.inks.is_empty());
+        s.editor.inks.push((s.files[1].clone(), old[0].clone()));
+        s.set_tool(Tool::Photo);
+        assert_eq!((s.selected, s.editor.inks.len()), (0, 2));
+        assert_eq!(s.photo_edits()[0].1.inks.len(), 2);
+        assert!(s.photo_edits()[1].1.inks.is_empty());
+        // Undo takes them away one by one.
+        for _ in 0..6 {
+            s.undo_ink(false);
+        }
+        assert_eq!(s.editor.inks.len(), 0);
+        s.undo_ink(true);
+        assert_eq!(s.editor.inks.len(), 1);
+        s.set_tool(Tool::Pdf);
+        assert_eq!((s.editor.inks.len(), s.editor.inks[0].0.clone()), (1, s.files[1].clone()));
     }
 
     #[test]

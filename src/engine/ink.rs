@@ -184,6 +184,22 @@ pub fn on_video((w, h): (u32, u32)) -> Matrix {
     [k, 0.0, 0.0, k, w as f64 / 2.0, h as f64 / 2.0]
 }
 
+/// The way from the points of a drawing to a part of a picture. The picture has `w` and `h`, the points start in its middle,
+/// and `at` is where the part is drawn: left, top, width and height.
+pub fn on_photo((w, h): (f32, f32), crop: [f32; 4], at: [f32; 4]) -> Matrix {
+    let (wide, high) = layer((w, h));
+    let [l, t, cw, ch] = crop.map(f64::from);
+    let [x, y, aw, ah] = at.map(f64::from);
+    let (kx, ky) = (aw / (cw * wide as f64), ah / (ch * high as f64));
+    [kx, 0.0, 0.0, ky, x + (0.5 - l) / cw * aw, y + (0.5 - t) / ch * ah]
+}
+
+/// The size of a picture in points. Its shorter side is as wide as A4.
+pub fn layer((w, h): (f32, f32)) -> (f32, f32) {
+    let k = SHORT as f32 / w.min(h).max(1.0);
+    (w * k, h * k)
+}
+
 /// How much of a drawing shows at a second, from 0 to 1. It is there from `a` to `b`.
 pub fn share(fade: f64, (a, b): (f64, f64), at: f64) -> f32 {
     if at < a || at >= b {
@@ -638,6 +654,33 @@ impl Ink {
         self.points.iter_mut().for_each(|p| *p = at(*p));
         for s in self.cut.iter_mut().flatten().flatten() {
             *s = s.map(at);
+        }
+    }
+
+    /// Follows a picture that turns, mirrors or grows around its middle. `all` moves the points, `quarter` is the same without
+    /// the small turn, and `turns` are the quarter turns to the right. Texts never become mirrored, and boxes stay upright.
+    pub fn follow(&mut self, all: [f32; 4], quarter: [f32; 4], turns: i32) {
+        let go = |m: [f32; 4], p: Point| (m[0] * p.0 + m[2] * p.1, m[1] * p.0 + m[3] * p.1);
+        let b = self.bounds();
+        let c = mid((b[0], b[1]), (b[2], b[3]));
+        let to = go(all, c);
+        let around = |m: [f32; 4]| move |p: Point| {
+            let d = go(m, (p.0 - c.0, p.1 - c.1));
+            (to.0 + d.0, to.1 + d.1)
+        };
+        match self.kind {
+            Kind::Text | Kind::Step if self.cut.is_none() => {
+                self.turn = (self.turn - turns).rem_euclid(4);
+                let b = self.bounds();
+                let c = mid((b[0], b[1]), (b[2], b[3]));
+                self.shift(to.0 - c.0, to.1 - c.1);
+            }
+            Kind::Text | Kind::Step => {
+                let (x, y) = unturn((1.0, 0.0), (-turns).rem_euclid(4));
+                self.map(around([x, y, -y, x]));
+            }
+            Kind::Box | Kind::Ellipse => self.map(around(quarter)),
+            _ => self.map(|p| go(all, p)),
         }
     }
 

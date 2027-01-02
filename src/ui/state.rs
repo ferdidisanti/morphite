@@ -1471,6 +1471,7 @@ impl State {
 
     /// Opens the other tool. The files stay, if it can use them.
     pub fn set_tool(&mut self, tool: Tool) {
+        self.swap_drawings(tool);
         self.tool = tool;
         self.settings.set_num(Num::LastTool, tool as i32);
         let mut all = std::mem::take(&mut self.files);
@@ -1605,7 +1606,11 @@ impl State {
         self.facts.retain(|p, _| self.files.contains(p));
         self.parts.retain(|p, _| self.files.contains(p));
         self.finish_text();
-        self.editor.inks.retain(|i| self.files.contains(&i.0));
+        // Image Editor keeps the drawings with the other changes of a file.
+        if !self.photo() {
+            self.editor.inks.retain(|i| self.files.contains(&i.0));
+        }
+        self.photos.others.retain(|i| self.files.contains(&i.0));
         self.editor.papers.retain(|p| self.files.contains(&p.0));
         self.editor.turns.retain(|t| self.files.contains(&t.0));
         self.fit_cuts();

@@ -70,7 +70,7 @@ Pictures and videos drawn with letters, dots, tiles or particles. It has 14 styl
 
 ### Image Editor
 
-Crop, turn and straighten a picture, and change its light, colors and detail. The side panel shows 16 filters on your own picture. You can zoom in and out, also while you crop. Each file has its own changes with undo and redo, and one click gives the light and colors to all files. A picture that you only crop or turn keeps its exact pixels in a PNG. The original always stays as it is.
+Crop, turn and straighten a picture, and change its light, colors and detail. Write, draw and add shapes on it with the same tools as in PDF Maker. The side panel shows 16 filters on your own picture. You can zoom in and out, also while you crop. Each file has its own changes with undo and redo, and one click gives the light and colors to all files. A picture that you only crop or turn keeps its exact pixels in a PNG. The original always stays as it is.
 
 ![Image Editor with a landscape in the Golden filter and the side panel with all filters](assets/image-editor.png)
 

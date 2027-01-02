@@ -194,7 +194,9 @@ The new file gets "-ascii" in its name, such as photo-ascii.png.
 
 Image Editor changes pictures and saves them as new files. The original stays as it is. The new file gets "-edited" in its name, such as photo-edited.jpg. It takes every picture format that Morphite reads. An animation gives its first picture.
 
-The bar above the files chooses the format, and "Preview and options" opens the editor. The middle shows the result while you change it. The row below it has the steps back and forward, the other files, the zoom, and the switch between Result and Original. The mouse wheel or the plus and minus buttons zoom in and out, and dragging moves the larger picture. A double-click on a slider brings its default back. A click next to the picture goes back to the files.
+The bar above the files chooses the format, and "Preview and options" opens the editor. The middle shows the result while you change it. The row below it has the other files, the zoom, and the switch between Result and Original. The mouse wheel or the plus and minus buttons zoom in and out, and dragging moves the larger picture. A double-click on a slider brings its default back. A click next to the picture goes back to the files.
+
+The bar at the top has the same tools as in PDF Maker and Video Editor: turn right, Select, Text, Draw, Shapes, Eraser, Undo and Redo. The last button moves the bar to the bottom. While a tool is on or a drawing is chosen, the side panel shows its color and style. Click a tab, or press Esc, to go back to the options of the picture. Drawings stay on their part of the picture when you crop, turn, mirror or straighten it, and texts stay readable. You can change them until you close Morphite, and "Reset all options" leaves them alone.
 
 | Tab | Options |
 |---|---|
@@ -289,7 +291,7 @@ These are the first shortcuts. You can change all of them except the last one in
 | Delete | Take the selected file off the list |
 | Ctrl+N | New conversion |
 | Alt+1 to Alt+9 | Open Convert, Compress, Compare, PDF Maker, GIF Maker, ASCII Maker, Image Editor, Video Editor or Audio Editor |
-| Ctrl+Z, Ctrl+Y | Undo and redo in Image Editor |
+| Ctrl+Z, Ctrl+Y | Undo and redo in the editors |
 | Ctrl+B | Show or hide the sidebar |
 | Ctrl+D | Show or hide the details sidebar |
 | Ctrl+, | Settings |
