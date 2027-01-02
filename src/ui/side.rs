@@ -44,10 +44,15 @@ pub fn options(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect) {
 
     hits.range = None;
     c.unclip();
-    // Only now the height is known. If less is left than before, the window paints again.
+    s.editor.options = area;
+    end_options(c, s, area, y, at);
+}
+
+/// Notes how far the options of a panel can scroll, and draws their bar.
+/// Only now the height is known. If less is left than before, the window paints again.
+pub fn end_options(c: &mut Canvas, s: &mut State, area: Rect, y: f32, at: f32) {
     let long = y + at - area.y + 4.0;
     let e = &mut s.editor;
-    e.options = area;
     e.options_room = (long - area.h).max(0.0);
     e.options_at = at.min(e.options_room);
     s.panel_changed = e.options_at != at;
@@ -171,9 +176,8 @@ fn option_text(control: Control, now: u32) -> String {
     }
 }
 
-/// Draws one line for an option that cannot change anything. Its tip says why. Returns the used height.
-fn off_slider(c: &mut Canvas, hits: &mut Hits, control: Control, x: f32, y: f32, w: f32) -> f32 {
-    let name = match control {
+fn name(control: Control) -> &'static str {
+    match control {
         Control::Quality => "Quality",
         Control::Side => "Size",
         Control::Fps => "Frames per second",
@@ -181,7 +185,12 @@ fn off_slider(c: &mut Canvas, hits: &mut Hits, control: Control, x: f32, y: f32,
         Control::Dpi => "Pixels per inch",
         Control::Limit | Control::Goal => "Keep each file under",
         Control::Range => "Part",
-    };
+    }
+}
+
+/// Draws one line for an option that cannot change anything. Its tip says why. Returns the used height.
+fn off_slider(c: &mut Canvas, hits: &mut Hits, control: Control, x: f32, y: f32, w: f32) -> f32 {
+    let name = name(control);
     let hover = hits.add(rect(x - 4.0, y, w + 8.0, 26.0), Hit::Off(control));
     let color = c.t.ink(if hover { FAINT + 0.06 } else { FAINT - 0.08 });
     c.text(name, rect(x, y + 1.0, w, 24.0), Regular, 12.5, Left, color);
@@ -235,14 +244,7 @@ fn option(c: &mut Canvas, s: &State, hits: &mut Hits, control: Control, x: f32, 
         return 31.0 + art::DRAWN + 14.0;
     }
     let now = s.value(control);
-    let name = match control {
-        Control::Quality => "Quality",
-        Control::Side => "Size",
-        Control::Fps => "Frames per second",
-        Control::Kbps => "Bit rate",
-        Control::Dpi => "Pixels per inch",
-        _ => "Keep each file under",
-    };
+    let name = name(control);
     let text = match control {
         Control::Quality if now == 0 => "100".into(),
         // Compress picks one that fits the sound of the file.

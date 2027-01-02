@@ -180,8 +180,14 @@ fn media_or_pages(file: &Path, from: Fmt) -> Option<f64> {
     if from.family == Family::Pdf { pdf::size(file).map(|f| f.0 as f64) } else { media::length(file) }
 }
 
+fn sample(file: &Path, plan: &Plan, look: u32, cancel: &AtomicBool, how: &mut Option<String>, last: &mut Option<String>) -> Option<(f64, Option<Pixels>)> {
+    let made = sample_here(file, plan, look, cancel, how, last);
+    super::end_pools();
+    made
+}
+
 /// The size of one converted file, and how it looks. Sets `how` once, for video and sound, and `last` to the note.
-fn sample(
+fn sample_here(
     file: &Path,
     plan: &Plan,
     look: u32,

@@ -22,6 +22,22 @@ pub fn enter_worker_thread() {
     }
 }
 
+/// Gives the free parts of the heaps back to Windows.
+pub fn tidy() {
+    use windows::Win32::System::Memory::{HeapOptimizeResources, HeapSetInformation};
+    // The version of the request, and no flags.
+    let ask = [1u32, 0];
+    let _ = unsafe { HeapSetInformation(None, HeapOptimizeResources, Some(&raw const ask as _), size_of_val(&ask)) };
+}
+
+/// The memory that no program uses now.
+pub fn free_megabytes() -> u64 {
+    use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut now = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+    let known = unsafe { GlobalMemoryStatusEx(&mut now) }.is_ok();
+    if known { now.ullAvailPhys >> 20 } else { 1024 }
+}
+
 fn env_dir(var: &str) -> PathBuf {
     std::env::var_os(var).map(PathBuf::from).unwrap_or_default()
 }
@@ -134,6 +150,7 @@ pub fn feeder(cmd: &mut Command) -> Res<(Child, Group)> {
 /// Runs a program to the end and calls `tick` four times per second. Returns the exit code and standard error.
 pub fn watch(cancel: &AtomicBool, cmd: &mut Command, mut tick: impl FnMut()) -> Res<(i32, String)> {
     let (mut child, _group) = spawn(cmd.stdout(Stdio::null()))?;
+    let mut turn = 0;
     loop {
         if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
             let mut text = String::new();
@@ -147,8 +164,11 @@ pub fn watch(cancel: &AtomicBool, cmd: &mut Command, mut tick: impl FnMut()) -> 
             let _ = child.wait();
             return Err(super::CANCELLED.into());
         }
-        tick();
-        std::thread::sleep(Duration::from_millis(250));
+        if turn % 10 == 0 {
+            tick();
+        }
+        turn += 1;
+        std::thread::sleep(Duration::from_millis(25));
     }
 }
 

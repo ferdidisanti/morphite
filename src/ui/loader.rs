@@ -95,6 +95,7 @@ impl Loader {
                     });
                     send(want, got);
                 }
+                crate::engine::end_pools();
             });
         }
     }

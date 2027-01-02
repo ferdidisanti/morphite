@@ -7,12 +7,14 @@ pub mod draft;
 pub mod effects;
 mod image;
 pub mod ink;
+mod jpeg;
 mod jpegopt;
 pub mod media;
 pub mod merge;
 mod meta;
 mod office;
 pub mod options;
+mod pack;
 pub mod pages;
 mod palette;
 pub mod parts;
@@ -20,6 +22,7 @@ mod pdf;
 pub mod player;
 pub mod preview;
 mod process;
+mod resize;
 pub mod setup;
 mod web;
 
@@ -29,7 +32,7 @@ use crate::settings::{Num, Settings};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Mutex, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 pub type Res<T> = Result<T, String>;
 
@@ -108,6 +111,51 @@ impl Job<'_> {
 pub fn threads(settings: &Settings) -> usize {
     let n = std::thread::available_parallelism().map_or(4, |n| n.get());
     if settings.on(crate::settings::Flag::Quiet) { (n / 2).max(1) } else { n }
+}
+
+static POOLS: [Mutex<Option<Arc<rayon::ThreadPool>>>; 2] = [const { Mutex::new(None) }; 2];
+
+/// The threads for pictures and tables. They are shared, so that many files at once do not start hundreds of them.
+/// Like all work in the background, they leave the window the first turn.
+pub fn pool(settings: &Settings) -> Arc<rayon::ThreadPool> {
+    let new = || {
+        let builder = rayon::ThreadPoolBuilder::new().num_threads(threads(settings));
+        Arc::new(builder.start_handler(|_| process::enter_worker_thread()).build().expect("Windows gives no more threads"))
+    };
+    let mut pool = POOLS[settings.on(crate::settings::Flag::Quiet) as usize].lock().unwrap_or_else(|e| e.into_inner());
+    pool.get_or_insert_with(new).clone()
+}
+
+/// Ends the threads of `pool` when the last work on them is done, and gives unused memory back to Windows.
+/// An open window then stays as small as before the work.
+pub fn end_pools() {
+    POOLS.iter().for_each(|p| *p.lock().unwrap_or_else(|e| e.into_inner()) = None);
+    process::tidy();
+}
+
+/// Does `count` pieces of work on up to `workers` threads, and gives the results in order.
+/// The first error stops the pieces that did not start yet.
+fn side_by_side<T: Send>(workers: usize, count: usize, work: impl Fn(usize) -> Res<T> + Sync) -> Res<Vec<T>> {
+    let next = AtomicUsize::new(0);
+    let run = || {
+        process::enter_worker_thread();
+        let mut done = vec![];
+        loop {
+            let i = next.fetch_add(1, Ordering::Relaxed);
+            if i >= count {
+                return Ok(done);
+            }
+            done.push((i, work(i).inspect_err(|_| next.store(count, Ordering::Relaxed))?));
+        }
+    };
+    let parts = std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..workers.min(count)).map(|_| scope.spawn(run)).collect();
+        let ends = threads.into_iter().map(|t| t.join().unwrap_or_else(|_| Err("The file is damaged or not supported".into())));
+        ends.collect::<Res<Vec<_>>>()
+    })?;
+    let mut all: Vec<_> = parts.into_iter().flatten().collect();
+    all.sort_by_key(|(i, _)| *i);
+    Ok(all.into_iter().map(|(_, t)| t).collect())
 }
 
 pub fn err<E: std::fmt::Display>(what: &str) -> impl Fn(E) -> String + '_ {
@@ -328,11 +376,11 @@ fn dispatch(job: &Job) -> Res<Option<String>> {
             let sheets = if e.excel { office::excel_to_csv(job)? } else { office::libreoffice_to_csv(job)? };
             for (name, csv) in &sheets {
                 let out = if sheets.len() == 1 { job.out() } else { job.out_part(name) };
-                data::convert(csv, "csv", job.to.id, &out)?;
+                data::convert(job.settings, csv, "csv", job.to.id, &out)?;
             }
             Ok((sheets.len() > 1).then(|| format!("{} sheets, one file each", sheets.len())))
         }
-        (Table, Table | Sheet) => data::convert(job.src, job.from.id, job.to.id, &job.out()).map(|_| None),
+        (Table, Table | Sheet) => data::convert(job.settings, job.src, job.from.id, job.to.id, &job.out()).map(|_| None),
         (Archive, Archive) => archive::convert(job),
         (Video, _) | (Audio, _) | (Subtitle, _) => media::convert(job),
         _ => Err(format!("{} cannot become {}", job.from.name, job.to.name)),
@@ -416,4 +464,5 @@ pub fn run_batch(
             });
         }
     });
+    end_pools();
 }

@@ -571,13 +571,7 @@ pub fn play(items: &[Item], s: &Settings, from: f64, seconds: f64, cancel: &Atom
 /// Joins audio files in the order given. The sound is copied if all files match and nothing changes it.
 pub fn merge(job: &Job, items: &[Item]) -> Res<Option<String>> {
     let s = job.settings;
-    let mut known: HashMap<&Path, Probe> = HashMap::new();
-    for i in items {
-        if !known.contains_key(i.path.as_path()) {
-            known.insert(&i.path, probe_file(&i.path)?);
-        }
-    }
-    let probes: Vec<&Probe> = items.iter().map(|i| &known[i.path.as_path()]).collect();
+    let probes = probe_all(items)?;
     let to = job.to.id;
     let mut streams = vec![];
     for (i, p) in items.iter().zip(&probes) {
@@ -589,13 +583,9 @@ pub fn merge(job: &Job, items: &[Item]) -> Res<Option<String>> {
     let same = streams.iter().all(|s| key(s) == key(s0));
     let from = s0.codec.as_str();
     let fits = match to {
-        "m4a" => from == "aac" || from == "alac",
-        "ogg" => from == "vorbis",
-        "wma" => matches!(from, "wmav2" | "wmapro" | "wmalossless"),
-        "aac" | "mp3" | "flac" | "opus" => from == to,
         "wav" => from.starts_with("pcm_") && from.ends_with("le"),
         "aiff" => from.starts_with("pcm_") && from.ends_with("be"),
-        _ => false,
+        _ => holds(to, from),
     };
     let kbps = if matches!(to, "wav" | "aiff" | "flac") { 0 } else { [0, 256, 192, 128, 96][s.num(Num::MergeSound) as usize] };
     let (level, trim) = (s.on(Flag::MergeLevel), s.on(Flag::MergeTrim));
@@ -615,7 +605,7 @@ pub fn merge(job: &Job, items: &[Item]) -> Res<Option<String>> {
     }
     // The length in the head of a file is not always exact. Where it counts, the file is heard once.
     let exact = |path: &Path| -> Res<f64> {
-        let mut clip = Clip::of(known[path].seconds);
+        let mut clip = Clip::of(items.iter().zip(&probes).find(|(i, _)| i.path == path).map_or(0.0, |(_, p)| p.seconds));
         if !plain {
             listen(job, path, &mut clip, false, false)?;
         }

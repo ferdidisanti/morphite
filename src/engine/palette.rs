@@ -1,7 +1,8 @@
 //! Reduces a picture to a few colors, so that its PNG file gets much smaller.
 
 use image::RgbaImage;
-use std::collections::HashMap;
+use rayon::prelude::*;
+use rustc_hash::FxHashMap;
 
 /// Similar colors of a picture, counted together.
 struct Bucket {
@@ -90,7 +91,7 @@ fn middle(buckets: &[Bucket], group: &[usize]) -> [f32; 4] {
 /// Keeps at most `colors` colors, from 2 to 256. Small errors go to the pixels next to them, so that soft areas stay soft.
 /// `spread` is how much of each error moves on, from 0 to 1. Less of it makes a smaller file with harder steps.
 pub fn reduce(img: &mut RgbaImage, colors: usize, spread: f32) {
-    let mut found: HashMap<u32, Bucket> = HashMap::new();
+    let mut found: FxHashMap<u32, Bucket> = FxHashMap::default();
     for p in img.pixels_mut() {
         if p[3] == 0 {
             p.0 = [0; 4];
@@ -107,9 +108,8 @@ pub fn reduce(img: &mut RgbaImage, colors: usize, spread: f32) {
     let mut palette = split(&buckets, colors);
     for _ in 0..3 {
         let mut groups = vec![vec![]; palette.len()];
-        for (i, b) in buckets.iter().enumerate() {
-            groups[nearest(&palette, b.mean())].push(i);
-        }
+        let places: Vec<usize> = buckets.par_iter().map(|b| nearest(&palette, b.mean())).collect();
+        places.into_iter().enumerate().for_each(|(i, place)| groups[place].push(i));
         for (p, group) in palette.iter_mut().zip(&groups).filter(|g| !g.1.is_empty()) {
             *p = middle(&buckets, group);
         }
@@ -130,7 +130,7 @@ pub fn reduce(img: &mut RgbaImage, colors: usize, spread: f32) {
         .collect();
 
     let w = img.width() as usize;
-    let mut known: HashMap<u32, u8> = HashMap::new();
+    let mut known: FxHashMap<u32, u8> = FxHashMap::default();
     let (mut now, mut below) = (vec![[0f32; 3]; w + 2], vec![[0f32; 3]; w + 2]);
     for row in img.chunks_exact_mut(w * 4) {
         for x in 0..w {

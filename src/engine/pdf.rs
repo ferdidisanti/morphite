@@ -1,14 +1,19 @@
 //! Writes pictures into PDF files, and draws PDF pages with the renderer built into Windows.
 
 use super::image::{self, Pic};
-use super::{Job, Res, err};
+use super::{Job, Res, err, pack, process};
 use ::image::metadata::Orientation;
+use rayon::prelude::*;
 use std::io::{self, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use windows::Data::Pdf::{PdfDocument, PdfPageRenderOptions};
 use windows::Storage::StorageFile;
 use windows::Storage::Streams::{DataReader, InMemoryRandomAccessStream};
 use windows::core::HSTRING;
+
+/// The BMP encoder of Windows.
+const BMP: windows::core::GUID = windows::core::GUID::from_u128(0x69be8bb4_d66d_47c8_865a_ed1589433782);
 
 fn open(pdf: &Path) -> windows::core::Result<PdfDocument> {
     let path = HSTRING::from(pdf.to_string_lossy().replace('/', "\\"));
@@ -28,8 +33,7 @@ pub fn size(pdf: &Path) -> Option<(u32, (f32, f32))> {
 pub fn page_picture(pdf: &Path, page: u32, limit: u32) -> Option<::image::DynamicImage> {
     let doc = open(pdf).ok()?;
     let size = doc.GetPage(page).ok()?.Size().ok()?;
-    let png = render(&doc, page, limit as f64 / size.Width.max(size.Height).max(1.0) as f64).ok()?;
-    ::image::load_from_memory(&png).ok()
+    render(&doc, page, limit as f64 / size.Width.max(size.Height).max(1.0) as f64).ok()
 }
 
 /// The chosen pages of a PDF with `total` pages, counted from 0.
@@ -46,27 +50,59 @@ pub fn render_pages(job: &Job, pdf: &Path) -> Res<Option<String>> {
     let total = doc.PageCount().map_err(&bad)? as usize;
     let chosen = chosen(job.options.range, total);
     let count = chosen.len();
-    for (done, i) in chosen.enumerate() {
+    let done = AtomicUsize::new(0);
+    let work = |i: usize| -> Res<()> {
+        thread_local!(static OWN: std::cell::OnceCell<PdfDocument> = const { std::cell::OnceCell::new() });
         job.check()?;
-        let png = render(&doc, i as u32, job.options.dpi as f64 / 96.0).map_err(&bad)?;
+        let i = chosen.start + i;
+        // Each thread needs its own copy, because one document draws one page at a time.
+        let img = OWN.with(|own| {
+            if own.get().is_none() {
+                let _ = own.set(open(pdf).map_err(&bad)?);
+            }
+            render(own.get().unwrap(), i as u32, job.options.dpi as f64 / 96.0)
+        })?;
         let out = if total == 1 { job.out() } else { job.out_part(&image::number(i + 1, total)) };
-        let limit = job.options.limit_bytes();
-        if job.to.id == "png" && (limit == 0 || png.len() as u64 <= limit) {
-            std::fs::write(&out, png).map_err(err("Cannot write the image"))?;
-        } else {
-            let img = ::image::load_from_memory(&png).map_err(err("Cannot draw the page"))?;
-            let _ = image::save_fitted(job, &mut Pic::new(img.to_rgb8().into()), &out)?;
-        }
-        (job.progress)((done + 1) as f32 / count as f32);
-    }
+        image::save_fitted(job, &mut Pic::new(img), &out)?;
+        (job.progress)((done.fetch_add(1, Ordering::Relaxed) + 1) as f32 / count as f32);
+        Ok(())
+    };
+    // A page in work needs about 200 MB at 300 DPI. All of them together take a quarter of the free memory at most.
+    let page = 200 * (job.options.dpi.max(50) as u64).pow(2) / 300u64.pow(2);
+    let workers = job.threads().min((process::free_megabytes() / 4 / page.max(1)) as usize).clamp(1, 4);
+    super::side_by_side(workers, count, work)?;
     Ok((count > 1).then(|| format!("{count} pages, one file each")))
 }
 
+/// Packs the data of a document that is not packed yet.
+pub fn pack_streams(doc: &mut lopdf::Document) {
+    doc.objects.par_iter_mut().for_each(|(_, object)| {
+        if let lopdf::Object::Stream(s) = object
+            && s.allows_compression
+            && !s.dict.has(b"Filter")
+        {
+            let small = pack::zlib(&s.content, 9);
+            if small.len() + 19 < s.content.len() {
+                s.dict.set("Filter", "FlateDecode");
+                s.set_content(small);
+            }
+        }
+    });
+}
+
 /// Draws a page. `scale` 1 is 96 DPI.
-fn render(doc: &PdfDocument, i: u32, scale: f64) -> windows::core::Result<Vec<u8>> {
+fn render(doc: &PdfDocument, i: u32, scale: f64) -> Res<::image::DynamicImage> {
+    let bytes = draw(doc, i, scale).map_err(err("Cannot read the PDF"))?;
+    let img = image::bitmap(&bytes).map_err(err("Cannot draw the page"))?;
+    Ok(img.into_rgb8().into())
+}
+
+fn draw(doc: &PdfDocument, i: u32, scale: f64) -> windows::core::Result<Vec<u8>> {
     let page = doc.GetPage(i)?;
     let size = page.Size()?;
     let options = PdfPageRenderOptions::new()?;
+    // Plain pixels instead of a PNG that would be read again at once.
+    options.SetBitmapEncoderId(BMP)?;
     options.SetDestinationWidth((size.Width as f64 * scale).round() as u32)?;
     options.SetDestinationHeight((size.Height as f64 * scale).round() as u32)?;
     let stream = InMemoryRandomAccessStream::new()?;
@@ -126,7 +162,7 @@ impl<W: Write> Writer<W> {
     }
 
     fn flate(&mut self, dict: &str, data: &[u8]) -> io::Result<usize> {
-        let packed = miniz_oxide::deflate::compress_to_vec_zlib(data, 6);
+        let packed = super::pack::zlib(data, 6);
         self.stream(&format!("{dict} /Filter /FlateDecode"), &packed)
     }
 
