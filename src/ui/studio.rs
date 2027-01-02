@@ -103,7 +103,22 @@ impl State {
         }
     }
 
+    /// Goes from the frame to the options for the light.
+    pub fn leave_crop(&mut self) {
+        if self.photo() && self.studio.tabs[2] == CROP {
+            self.open_tab(0);
+        }
+    }
+
+    /// True while the options are for a drawing or for a tool that draws.
+    pub fn draws(&self) -> bool {
+        self.edits() && !self.merge() && (self.editor.target().is_some() || self.editor.tool != super::editor::InkTool::Select)
+    }
+
     pub fn open_tab(&mut self, i: usize) {
+        if self.photo() {
+            self.pick_tool(super::editor::InkTool::Select);
+        }
         let tool = match self.tool {
             Tool::Gif => 0,
             Tool::Ascii => 1,
@@ -390,6 +405,10 @@ pub fn small(c: &mut Canvas, s: &mut State, r: Rect) {
         checks(c, place);
     }
     c.picture_pixels(&now.picture, place, place, place, small_radius(c), w.max(h) <= 200.0);
+    if s.photo() && !s.studio.original {
+        s.follow_turns();
+        super::editor::inks(c, s, 0, place);
+    }
 }
 
 /// The picture as large as possible. The wheel makes it larger or smaller, the mouse moves it, and a click plays or stops a film.
@@ -414,6 +433,20 @@ fn view(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect) {
         checks(c, seen);
     }
     c.picture_pixels(&now.picture, place, seen, seen, if crops { 0.0 } else { 4.0 }, w.max(h) <= 200.0);
+    if s.photo() && !s.studio.original {
+        s.follow_turns();
+        c.clip(seen);
+        super::editor::inks(c, s, 0, place);
+        c.unclip();
+    }
+    if s.edits() {
+        // The first click next to the picture lets go of a drawing, and the next one closes the editor.
+        hits.add(r, Hit::Look);
+        s.editor.pages = vec![(0, place)];
+        c.clip(seen.inset(-8.0, -8.0));
+        super::editor::marks(c, s);
+        c.unclip();
+    }
     let hover = hits.add(seen, Hit::Look);
     if crops {
         return super::photo::frame(c, s, hits);
@@ -447,7 +480,7 @@ fn checks(c: &Canvas, r: Rect) {
 /// The space between the preview and the bars around it.
 pub const EDGE: f32 = 8.0;
 
-/// The row below the preview: the steps back, the other files, the film with its part, the zoom, and the file as it was.
+/// The row below the preview: the other files, the film with its part, the zoom, and the file as it was.
 fn player(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect) {
     use super::editor::LOW_BUTTON;
     let (mut x, mut end) = (r.x, r.x + r.w);
@@ -458,21 +491,9 @@ fn player(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect) {
     segments(c, hits, end - wide, r.y + 5.0, LOW_BUTTON, &items);
     end -= wide + 12.0;
     let steps = if s.files.len() > 1 { 110.0 } else { 0.0 };
-    if end - x > super::editor::ZOOM_FIT + steps + if films.is_some() { 250.0 } else if s.photo() { 90.0 } else { 0.0 } {
+    if end - x > super::editor::ZOOM_FIT + steps + if films.is_some() { 250.0 } else { 0.0 } {
         super::editor::zoom_fit(c, s, hits, end, r.y);
         end -= super::editor::ZOOM_FIT + 14.0;
-    }
-    if s.photo() && end - x > 80.0 {
-        for (icon, again) in [('\u{E7A7}', false), ('\u{E7A6}', true)] {
-            let b = rect(x, r.y + 5.0, 32.0, LOW_BUTTON);
-            if s.photo_steps(again) && s.running.is_none() {
-                icon_button(c, hits, b, icon, 13.0, Hit::Photo(PhotoDo::Undo(again)));
-            } else {
-                c.icon(icon, b, 13.0, c.t.ink(0.2));
-            }
-            x += 34.0;
-        }
-        x += 8.0;
     }
     if steps > 0.0 && end - x > steps {
         x += super::editor::steps(c, s, hits, x, r.y) + 10.0;
@@ -824,16 +845,29 @@ pub fn formats(s: &State) -> Option<(Num, &'static [&'static str])> {
 
 /// The options at the right side of the editor, with the button that makes the file below them.
 pub fn options(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect) {
-    super::editor::panel_title(c, all, art::tool_name(s.tool));
+    let title = if s.draws() { super::editor::drawing_name(s) } else { art::tool_name(s.tool) };
+    super::editor::panel_title(c, all, title);
     let mut area = rect(all.x, TITLE_HEIGHT, all.w, all.h - TITLE_HEIGHT);
     let foot = home::export_height(s);
     area.h -= foot;
     home::export(c, s, hits, rect(area.x, area.y + area.h, area.w, foot));
     let (names, now) = s.studio_tabs();
+    let draws = s.draws();
+    // While the options are for a drawing, a click on any tab goes back to it.
+    let now = if draws { usize::MAX } else { now };
     super::editor::tab_row(c, hits, rect(area.x, area.y, area.w, 40.0), names, now, Hit::StudioTab);
     (area.y, area.h) = (area.y + 40.0, area.h - 40.0);
     let at = s.editor.options_at;
     let (x, w) = (area.x + 16.0, area.w - 32.0);
+    if draws {
+        c.clip(area);
+        hits.range = Some((area.y, area.y + area.h));
+        let y = super::editor::ink_rows(c, s, hits, x, area.y + 16.0 - at, w);
+        hits.range = None;
+        c.unclip();
+        s.editor.options = area;
+        return super::side::end_options(c, s, area, y, at);
+    }
     let (rows, more) = page(s);
     // The strength of an effect stays in view while its samples scroll.
     let fixed = rows.iter().position(|r| matches!(r, Row::Samples)).unwrap_or(0);

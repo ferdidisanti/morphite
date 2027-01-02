@@ -1097,14 +1097,21 @@ fn large_parts(c: &mut Canvas, s: &mut State, hits: &mut Hits) -> f32 {
         let old = std::mem::replace(&mut c.t.ink, ink);
         editor::back(c, hits);
         let left = editor::title_at(0.0, false);
-        super::merge::title(c, s, hits, rect(left, TITLE_TOP, (editor::title_end(c, side) - left).max(0.0), 28.0), 14.0, false);
+        let all = editor::title_end(c, side);
         c.t.ink = old;
-        if side == 0.0 {
-            super::home::small_export(c, s, hits, rect(c.w - 188.0 - editor::EXPORT, TITLE_TOP, editor::EXPORT, 28.0));
-        }
         super::studio::editor(c, s, hits, rect(0.0, TITLE_HEIGHT, room, c.h - TITLE_HEIGHT));
         if side > 0.0 {
             editor::side_panel(c, s, hits, side);
+        }
+        if s.photo() {
+            editor::photo_bar(c, s, hits, left, all, c.h - editor::LOW);
+        }
+        let end = s.editor.top.map_or(all, |x| x - 12.0);
+        c.t.ink = ink;
+        super::merge::title(c, s, hits, rect(left, TITLE_TOP, (end - left).max(0.0), 28.0), 14.0, false);
+        c.t.ink = old;
+        if side == 0.0 {
+            super::home::small_export(c, s, hits, rect(c.w - 188.0 - editor::EXPORT, TITLE_TOP, editor::EXPORT, 28.0));
         }
         return side;
     }
