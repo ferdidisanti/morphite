@@ -180,6 +180,8 @@ pub enum Num {
     OptionsWidth,
     /// How loud the preview plays.
     Volume,
+    /// The closed sections of the details, one bit for each `Group`.
+    Folded,
 }
 
 pub struct Range {
@@ -224,7 +226,7 @@ const fn stepped(step: i32, range: Range) -> Range {
     Range { step, ..range }
 }
 
-const NUMS: [Range; 45] = [
+const NUMS: [Range; 46] = [
     range("background", 0, 2, 0, ""),
     range("image_fit", 0, 2, 0, ""),
     range("image_blur", 0, 60, 0, " px"),
@@ -270,6 +272,7 @@ const NUMS: [Range; 45] = [
     range("preview_blur", 0, 60, 20, " px"),
     range("options_width", 248, 420, 264, " px"),
     range("preview_volume", 0, 100, 70, "%"),
+    range("details_folded", 0, 255, 0b1100_0000, ""),
 ];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
