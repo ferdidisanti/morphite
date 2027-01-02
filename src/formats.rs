@@ -200,6 +200,16 @@ pub struct Engines {
     pub edge: bool,
 }
 
+impl Engines {
+    /// Keeps one program for Office files. The other one stays if the preferred one is missing.
+    pub fn prefer(mut self, microsoft: bool) -> Engines {
+        if self.libreoffice && !microsoft {
+            (self.word, self.excel, self.powerpoint) = (false, false, false);
+        }
+        self
+    }
+}
+
 pub fn can_convert(src: Fmt, dst: Fmt, e: &Engines) -> bool {
     use Family::*;
     if src == dst || !dst.writable {
@@ -209,7 +219,7 @@ pub fn can_convert(src: Fmt, dst: Fmt, e: &Engines) -> bool {
     let to_pdf = match src.family {
         Image => true,
         Word => e.word || e.libreoffice || (text_like && e.edge),
-        Markdown => e.edge || e.word,
+        Markdown => e.edge || e.word || e.libreoffice,
         Slides => e.powerpoint || e.libreoffice,
         Sheet => e.excel || e.libreoffice,
         _ => false,
@@ -222,18 +232,18 @@ pub fn can_convert(src: Fmt, dst: Fmt, e: &Engines) -> bool {
         (Image, Pdf) => true,
         (Image, Video) => src.id == "gif" && e.ffmpeg,
         (Pdf, Image) => PAGE_IMAGES.contains(&dst.id),
-        (Pdf, Word) => e.word && matches!(dst.id, "docx" | "rtf" | "txt"),
+        (Pdf, Word) => (e.word || e.libreoffice) && matches!(dst.id, "docx" | "rtf" | "txt"),
         (Word | Markdown | Slides | Sheet, Pdf) => to_pdf,
         (Word | Markdown | Slides, Image) => to_pdf && PAGE_IMAGES.contains(&dst.id),
         (Markdown, Word) => match dst.id {
             "html" => true,
             "txt" => false,
-            _ => e.word,
+            _ => e.word || e.libreoffice,
         },
         (Word, Word) => e.word || e.libreoffice,
         (Slides, Slides) => e.powerpoint || e.libreoffice,
         (Sheet, Sheet) => e.excel || e.libreoffice,
-        (Sheet, Table) => e.excel,
+        (Sheet, Table) => e.excel || e.libreoffice,
         (Table, Table) => true,
         (Table, Sheet) => dst.id == "xlsx",
         (Video, Video | Audio) | (Audio, Audio) | (Subtitle, Subtitle) => e.ffmpeg,
@@ -313,10 +323,10 @@ pub fn quality(src: Option<Fmt>, dst: Fmt) -> (Quality, &'static str) {
         Word | Slides | Sheet if dst.id != "txt" => match sf {
             Some(Pdf) => (Layout, "Word rebuilds the layout"),
             Some(Table) => (Lossless, "Cells are stored as text"),
-            _ => (Layout, "Saved by the Office app"),
+            _ => (Layout, "Saved by LibreOffice or Office"),
         },
         Word | Markdown => (Lossy, "Text only, no formatting"),
-        Slides => (Layout, "Saved by the Office app"),
+        Slides => (Layout, "Saved by LibreOffice or Office"),
         Sheet => (Lossless, "Cells are stored as text"),
         Table => match sf {
             Some(Sheet) => (Lossy, "Values only, one file per sheet"),
