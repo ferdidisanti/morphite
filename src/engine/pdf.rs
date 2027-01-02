@@ -32,12 +32,19 @@ pub fn page_picture(pdf: &Path, page: u32, limit: u32) -> Option<::image::Dynami
     ::image::load_from_memory(&png).ok()
 }
 
+/// The chosen pages of a PDF with `total` pages, counted from 0.
+fn chosen(range: Option<(f64, f64)>, total: usize) -> std::ops::Range<usize> {
+    let (first, last) = range.unwrap_or((1.0, total as f64));
+    let first = (first.round().max(1.0) as usize).min(total.max(1));
+    first - 1..(last.round().max(1.0) as usize).clamp(first, total.max(first))
+}
+
 /// Draws the chosen pages, or all of them.
 pub fn render_pages(job: &Job, pdf: &Path) -> Res<Option<String>> {
     let bad = err::<windows::core::Error>("Cannot read the PDF");
     let doc = open(pdf).map_err(&bad)?;
     let total = doc.PageCount().map_err(&bad)? as usize;
-    let chosen = super::pages::chosen(job.options.range, total);
+    let chosen = chosen(job.options.range, total);
     let count = chosen.len();
     for (done, i) in chosen.enumerate() {
         job.check()?;
@@ -298,4 +305,17 @@ fn strip_jpeg(b: &[u8]) -> Vec<u8> {
     }
     out.extend_from_slice(&b[rest..]);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn page_ranges_stay_inside_the_file() {
+        assert_eq!(chosen(None, 5), 0..5);
+        assert_eq!(chosen(Some((2.0, 3.0)), 5), 1..3);
+        assert_eq!(chosen(Some((4.0, 99.0)), 5), 3..5);
+        assert_eq!(chosen(Some((9.0, 2.0)), 5), 4..5);
+    }
 }

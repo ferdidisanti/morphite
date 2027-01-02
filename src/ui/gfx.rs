@@ -395,6 +395,44 @@ impl Canvas<'_> {
         }
     }
 
+    /// Draws the part of a picture inside `cut`. The whole picture would fill `place`.
+    /// Only the pixels of that part are copied, so a large picture costs no more than a small one.
+    pub fn picture_part(&self, b: &Backdrop, place: Rect, shown: Rect, cut: Rect, radius: f32) {
+        let (kx, ky) = (place.w / b.w.max(1) as f32, place.h / b.h.max(1) as f32);
+        let first = |at: f32, start: f32, k: f32, max: u32| ((((at - start) / k).floor() - 1.0).max(0.0) as u32).min(max - 1);
+        let last = |at: f32, start: f32, k: f32, max: u32| ((((at - start) / k).ceil() + 1.0).max(1.0) as u32).min(max);
+        let (x, y) = (first(cut.x, place.x, kx, b.w), first(cut.y, place.y, ky, b.h));
+        let right = last(cut.x + cut.w, place.x, kx, b.w).max(x + 1);
+        let bottom = last(cut.y + cut.h, place.y, ky, b.h).max(y + 1);
+        let size = D2D_SIZE_U { width: right - x, height: bottom - y };
+        let format = D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED };
+        let properties = D2D1_BITMAP_PROPERTIES { pixelFormat: format, dpiX: 96.0, dpiY: 96.0 };
+        // Enlarged pixels stay sharp squares, so that small differences are easy to see.
+        let sharp = kx * self.scale() >= 2.0;
+        let edge = D2D1_BITMAP_BRUSH_PROPERTIES {
+            extendModeX: D2D1_EXTEND_MODE_CLAMP,
+            extendModeY: D2D1_EXTEND_MODE_CLAMP,
+            interpolationMode: if sharp { D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR } else { D2D1_BITMAP_INTERPOLATION_MODE_LINEAR },
+        };
+        let (left, top) = (place.x + x as f32 * kx, place.y + y as f32 * ky);
+        let transform = Matrix3x2 { M11: kx, M12: 0.0, M21: 0.0, M22: ky, M31: left, M32: top };
+        let shape = D2D1_ROUNDED_RECT { rect: shown.d2d(), radiusX: radius, radiusY: radius };
+        self.clip(cut);
+        unsafe {
+            let data = Some(b.pixels[(y * b.w + x) as usize..].as_ptr().cast());
+            if let Ok(bitmap) = self.target.CreateBitmap(size, data, b.w * 4, &properties)
+                && let Ok(brush) = self.target.CreateBitmapBrush(
+                    &bitmap,
+                    Some(&edge),
+                    Some(&D2D1_BRUSH_PROPERTIES { opacity: 1.0, transform }),
+                )
+            {
+                self.target.FillRoundedRectangle(&shape, &brush);
+            }
+        }
+        self.unclip();
+    }
+
     /// Draws a picture with round corners, as large as possible. Returns its place.
     pub fn rounded_picture(&self, b: &Backdrop, area: Rect, radius: f32) -> Rect {
         let (w, h) = (b.w.max(1) as f32, b.h.max(1) as f32);
