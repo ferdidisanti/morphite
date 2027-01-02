@@ -662,7 +662,7 @@ pub fn merge(job: &Job, items: &[Item]) -> Res<Option<String>> {
     };
     let codec = if codec.is_empty() { merged_sound(to, kbps, rate, if layout == "mono" { 1 } else { 2 }) } else { strings(&codec) };
     push_codec(&mut a, 0, &codec);
-    if to == "wma" && rate > 48000 {
+    if to == "wma" && rate > 48000 && !codec.iter().any(|o| o == "-ar") {
         a.extend(strings(&["-ar", "48000"]));
     }
     a.extend(marks);
