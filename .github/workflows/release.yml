@@ -1,0 +1,27 @@
+name: Release
+
+# Runs after each merge. It publishes a release only if the version in
+# Cargo.toml has no tag yet.
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Use the GNU toolchain
+        shell: bash
+        run: rustup default stable-x86_64-pc-windows-gnu
+      - name: Publish the version if it is new
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/release.sh

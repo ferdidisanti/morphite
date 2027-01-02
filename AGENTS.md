@@ -7,6 +7,7 @@
 - `src/` has the code.
 - For work on the code, run `scripts/get-ffmpeg.ps1` once to put FFmpeg in `dist`.
 - Run the tests with `cargo test --workspace`. `dist` must be in `PATH`, or the tests that need FFmpeg fail.
+- The version is in `Cargo.toml` under `[package]`. To make a release, change it there and in `Cargo.lock`, and add a `## 1.2.3` part with its notes to `CHANGELOG.md`. After the merge, `.github/workflows/release.yml` runs `scripts/release.sh`, which builds and publishes the ZIP. To build the files and the notes without publishing, run `bash scripts/release.sh --dry-run`.
 
 ## Workflow
 
