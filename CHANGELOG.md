@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.36.0
+
+### Turn the whole page
+
+The turn button in the editor of a PDF now turns the whole page by 90 degrees: its paper, margin, page number, drawings and content. An A4 page in portrait becomes an A4 page in landscape, also with a fixed orientation. A sheet with several pages turns as one. The round arrow on a file still turns only the file on its paper.
+
+### Colors
+
+Each color is a rounded tile that is filled with the color. The chosen one has a check mark and a ring. The editors, the details and the settings use the same tiles.
+
+### Reset
+
+Settings, General has two new buttons at the bottom. Both need a second click.
+
+- "Reset Morphite" sets all settings, colors, folders, favorites and shortcuts back to their defaults. The presets stay. "Remember after closing" is off by default, so the reset also deletes the saved recent list.
+- "Delete all" removes all presets for good.
+
+### Update from 0.35.0
+
+Your settings, your colors, your presets and your recent list stay. Close Morphite, then run the installer or replace the old `morphite.exe`.
+
+Not tested yet: real HEIC and camera RAW photos (only sample files with the same structure), PSD files from Photoshop, RAR and password-protected files.
+
 ## 0.35.0
 
 ### Transitions over whole clips
