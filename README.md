@@ -92,9 +92,11 @@ The details sidebar has the options. For a file with pages, Selected file sets w
 
 | New file | Options |
 |---|---|
-| PDF | Orientation (auto, portrait or landscape), page size (A4 at the start, as they are, the width of the first page, Letter, A3, A5, Legal), margin from 0 to 50 mm, 1 to 16 pages on a sheet, and page numbers in one of eight places at the edges |
-| Video | Size (first, smallest or largest video, 144p, 240p, 360p, 480p, 540p, 720p, 1080p, 2K, 4K), shape (21:9, 2:1, 16:9, 3:2, 4:3, 5:4, 1:1, 4:5, 3:4, 2:3, 9:16), bars, blur or crop for videos of another shape, frame rate (first or highest of the videos, 10, 12, 15, 20, 24, 25, 30, 60), a cut, a crossfade or a fade through black between videos, fade in and out, quality, chapters, the same loudness for all, and no sound |
+| PDF | Orientation (auto, portrait or landscape), page size (A4 at the start, as they are, the width of the first page, A5, A3, Letter, Legal, Tabloid / Ledger), margin from 0 to 50 mm, the color of the pages, 1 to 16 pages on a sheet, and page numbers in one of eight places at the edges |
+| Video | Size (first, smallest or largest video, 144p, 240p, 360p, 480p, 540p, 720p, 1080p, 2K, 4K), shape (21:9, 2:1, 16:9, 3:2, 4:3, 5:4, 1:1, 4:5, 3:4, 2:3, 9:16), bars in any color, blur or crop for videos of another shape, frame rate (first or highest of the videos, 10, 12, 15, 20, 24, 25, 30, 60), a cut, a crossfade or a fade through black between videos, fade in and out, quality, chapters, the same loudness for all, and no sound |
 | Audio | Crossfade or silence between files, fade in and out, bit rate, chapters, the same loudness for all, and a cut of the silence at both ends |
+
+The page size has a drawing with all papers in their true proportions. Drag the corner of the chosen one to another size, or click a name below. The drawing shows the size in millimeters and in inches. The page color goes under everything on the page. A page that brings its own white background, such as a scan, covers it.
 
 The large preview of a PDF shows small copies of all pages at the left. A click on one goes to that page. Drag the edge of this panel to change its width. Click the title to give the new file another name. Ctrl and the mouse wheel zoom, and the button with the arrows changes between the whole page and its full width. A click next to the page or Esc closes the preview. The bar at the top holds the title, the page, the zoom and the tools. Its last button moves the tools to a bar at the bottom, and back. In a narrow window they are always at the bottom. These are the tools:
 
@@ -108,13 +110,17 @@ The large preview of a PDF shows small copies of all pages at the left. A click 
 | Draw: highlighter | H | Draws a wide line that you can see through |
 | Shapes: line, arrow, rectangle, ellipse | L, A, R, O | Draws the shape |
 | Shapes: step | N | Places a numbered circle. Each click adds the next number. |
-| Eraser | E | Removes the whole drawing, or only the part under the mouse |
+| Eraser | E | Removes the whole drawing, or only the part under the mouse. You choose its size and if it works on pens, highlighter, shapes and text. Two buttons clear the page or all pages. |
+
+A second click on the active tool in the bar goes back to Select.
 
 The side panel at the right has the options of the tool or of the selected drawing. Draw and Shapes show their pens and shapes as icons, and the bar remembers the last one. Below them a small picture shows how the drawing will look. Color and Style are sections that open and close like the ones in the details. The plus after the colors opens a dialog for any other color. Morphite keeps the last nine of these. Point at one and click its small x to remove it. Drawings keep their color. Lines have a thickness and an opacity. The pen, the highlighter, lines and arrows also have ends from square to round. Texts have a font, a size, bold, italic, underline, strikethrough and an alignment. The pages and the options can both be hidden. With the Select tool and no selected drawing, the panel changes the background of the preview: its color (with a plus for your own colors), its opacity, and how much the window behind it is blurred. Settings, Appearance has these options too. Delete removes the selected drawing. The arrow buttons in the bar, or Ctrl+Z and Ctrl+Y, undo and redo.
 
 A drawing belongs to the page of its file, so it moves along when you turn the file, change the margin or put more pages on a sheet. The merge writes the drawings and texts into the new PDF as shapes. They stay sharp at every zoom, but a search does not find the texts. Your own files do not change. Morphite forgets the drawings of a file when you remove it from the list.
 
 Links and bookmarks inside the PDFs keep working. The slider for pages on a sheet ends at the number of pages you have, up to 16. An odd number becomes the next even one, so 5 pages get a sheet for 6. With more than one page on a sheet the links on the pages go away. Pages that you leave out are not in the new file. Morphite keeps the options for the next merge. "Reset all options" at the bottom of the details sets them back. It is there only if an option has changed, also in Convert and Compress. It does not change the bar, the pages of a file or the metadata.
+
+"Presets" next to it saves the format and all options under a name. Click a preset to use it again. Point at one to rename it, delete it, or save the current options in it. "Bring back" undoes the last deletion while the menu is open. Convert, Compress and each kind of merge have their own presets. A preset does not start the conversion.
 
 On the command line, `--part` and `--turn` belong to the file before them, and `--set` takes an option by its name in `settings.txt`:
 

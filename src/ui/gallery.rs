@@ -8,7 +8,7 @@ use super::view::*;
 use crate::engine::merge::Kind;
 use crate::engine::pages::Layout;
 use crate::engine::preview::clock;
-use crate::settings::Num;
+use crate::settings::{Num, Paint};
 use crate::formats::{Cat, Family, Fmt, detect};
 
 const GAP: f32 = 12.0;
@@ -98,7 +98,9 @@ fn leaf(s: &State, i: usize) -> Option<(u32, usize)> {
     let file = &s.files[i];
     let format = detect(file)?;
     let several = s.facts.get(file).is_some_and(|f| f.page.0 <= 0.0);
-    if s.sheet() <= 1 && has_picture(format) && s.part(i).0.is_empty() && !several {
+    // The own picture of a PDF has white paper.
+    let white = format.family != Family::Pdf || s.settings.paint(Paint::Page) == 0xFF_FFFF;
+    if white && s.sheet() <= 1 && has_picture(format) && s.part(i).0.is_empty() && !several {
         return None;
     }
     // The order can be new while the preview still has the old one.
@@ -124,8 +126,8 @@ fn page_number(c: &mut Canvas, s: &State, i: usize, page: Rect, pw: f32, ph: f32
     let x = page.x + (spot.x as f32 + wide / 2.0) * k - w / 2.0;
     let y = page.y + page.h - (spot.up as f32 + spot.size as f32 * 0.35) * k - h / 2.0;
     let r = rect(x.clamp(page.x + 4.0, page.x + page.w - w - 4.0), y.clamp(page.y + 4.0, page.y + page.h - h - 4.0), w, h);
-    c.fill(r, 3.0, WHITE.alpha(0.85));
-    c.text(&text, r, Medium, size, Center, BLACK.alpha(0.85));
+    c.fill(r, 3.0, s.paper_color().alpha(0.85));
+    c.text(&text, r, Medium, size, Center, s.paper_color().contrast().alpha(0.85));
 }
 
 /// Draws a page of the result for a file. On a shared sheet, the pages of the other files are pale.
@@ -154,7 +156,7 @@ fn picture(c: &mut Canvas, s: &State, i: usize, b: &Backdrop, r: Rect, radius: f
     let Some(((pw, ph), (w, h))) = paper(s, i) else { return c.rounded_picture(b, r, radius, turn(s, i)) };
     let k = (r.w / pw).min(r.h / ph);
     let page = rect(r.x + (r.w - pw * k) / 2.0, r.y + (r.h - ph * k) / 2.0, pw * k, ph * k);
-    c.fill(page, radius, WHITE);
+    c.fill(page, radius, s.paper_color());
     let place = rect(page.x + (page.w - w * k) / 2.0, page.y + (page.h - h * k) / 2.0, w * k, h * k);
     let fills = place.w > page.w - 1.0 && place.h > page.h - 1.0;
     c.rounded_picture(b, place, if fills { radius } else { 0.0 }, turn(s, i));
