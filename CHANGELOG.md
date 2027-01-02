@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.46.0
+
+### Changed
+
+- Result in the details shows only the size now, the new size and the change in percent. With more than one file, the same bars for all files are below. Merge keeps its own Result.
+- "Add files" and "Clear list" are next to the number of files, and "Preview and options" is alone at the right. Each one has an icon and says what it does when you point at it.
+- The main buttons, such as Export and Convert, are round, in one color and with an icon.
+- Info is the last tab in the video and audio editors. The video editor opens on Picture, and the audio editor on Sound.
+- The side panel of Compare starts with the facts of both files. The box with the main difference is gone.
+
+### Fixed
+
+- A click on the large box of Compare lets you choose two files at once. Before, it took only one. "Left file" and "Right file" still take one each.
+
+### Update from 0.45.0
+
+Your settings, your colors, your presets and your recent list stay. Close Morphite, then run the installer or replace the old `morphite.exe`.
+
+Not tested yet: real HEIC and camera RAW photos (only sample files with the same structure), PSD files from Photoshop, RAR and password-protected files.
+
 ## 0.45.0
 
 ### New
