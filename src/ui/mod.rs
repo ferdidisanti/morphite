@@ -65,8 +65,6 @@ const CARET_TIMER: usize = 1;
 const GUESS_TIMER: usize = 2;
 /// Shows the name of a button after the mouse rests on it.
 const TIP_TIMER: usize = 3;
-/// Draws the next picture of something that moves.
-const MOTION_TIMER: usize = 4;
 /// Sent by the worker thread. `lparam` owns a boxed `Event`.
 const WM_FILE_DONE: u32 = WM_APP + 1;
 /// Sent by the worker thread. `wparam` is the progress in 1/1000.
@@ -90,6 +88,8 @@ const WM_FRAME: u32 = WM_APP + 10;
 const WM_DRAFT: u32 = WM_APP + 11;
 /// Sent by the player. `wparam` is the number of the playback. `lparam` owns a boxed `player::Event`.
 const WM_PLAY: u32 = WM_APP + 12;
+/// The screen showed the last picture, so the next one can come.
+const WM_SHOWN: u32 = WM_APP + 13;
 
 /// What a thread that installs or deletes something reports.
 enum News {
@@ -256,6 +256,7 @@ pub fn run(mode: Mode) -> Result<()> {
             None,
         )?;
         DragAcceptFiles(main, true);
+        PACE.set(Some(Pace::start(main)));
         // Lets files drop from Explorer also when this app runs as administrator.
         for m in [WM_DROPFILES, WM_COPYDATA, 0x0049] {
             let _ = ChangeWindowMessageFilterEx(main, m, MSGFLT_ALLOW, None);
@@ -399,7 +400,83 @@ unsafe fn place_in_center(hwnd: HWND, size: (f32, f32)) {
     }
 }
 
+/// Gives each picture its own frame of the screen. More changes than one before the next frame wait for it.
+struct Pace {
+    /// Waits for the screen. It sleeps while nothing changes.
+    thread: std::thread::Thread,
+    /// When the last picture was drawn, until the screen shows it.
+    drawn: Option<std::time::Instant>,
+    /// The windows that need another picture after that.
+    waiting: Vec<HWND>,
+}
+
+thread_local! {
+    static PACE: RefCell<Option<Pace>> = const { RefCell::new(None) };
+}
+
+impl Pace {
+    fn start(window: HWND) -> Pace {
+        use windows::Win32::Graphics::Dwm::DwmFlush;
+        let window = window.0 as usize;
+        let wait = move || {
+            loop {
+                std::thread::park();
+                let start = std::time::Instant::now();
+                // It returns at once if Windows shows nothing, for example while the screen is off.
+                let ok = unsafe { DwmFlush().is_ok() && (start.elapsed().as_micros() > 300 || DwmFlush().is_ok()) };
+                if !ok || start.elapsed().as_micros() < 300 {
+                    std::thread::sleep(std::time::Duration::from_millis(15));
+                }
+                if unsafe { PostMessageW(Some(HWND(window as _)), WM_SHOWN, WPARAM(0), LPARAM(0)).is_err() } {
+                    return;
+                }
+            }
+        };
+        let thread = std::thread::spawn(wait).thread().clone();
+        Pace { thread, drawn: None, waiting: vec![] }
+    }
+
+    /// Call this after each picture. With `again` the window gets another one in the next frame.
+    fn painted(hwnd: HWND, again: bool) {
+        PACE.with_borrow_mut(|pace| {
+            let Some(pace) = pace else { return };
+            pace.waiting.retain(|w| *w != hwnd);
+            if again {
+                pace.waiting.push(hwnd);
+            }
+            pace.drawn = Some(std::time::Instant::now());
+            pace.thread.unpark();
+        });
+    }
+
+    fn shown() {
+        let waiting = PACE.with_borrow_mut(|pace| {
+            let pace = pace.as_mut()?;
+            pace.drawn = None;
+            Some(std::mem::take(&mut pace.waiting))
+        });
+        waiting.into_iter().flatten().for_each(gfx::invalidate);
+    }
+}
+
+/// Asks for a new picture, at most one for each frame of the screen.
 fn redraw(hwnd: HWND) {
+    let waits = PACE.with_borrow_mut(|pace| {
+        // A lost message must not stop the window.
+        let busy = |p: &&mut Pace| p.drawn.is_some_and(|d| d.elapsed().as_millis() < 100);
+        let Some(pace) = pace.as_mut().filter(busy) else { return false };
+        if !pace.waiting.contains(&hwnd) {
+            pace.waiting.push(hwnd);
+        }
+        true
+    });
+    if !waits {
+        gfx::invalidate(hwnd);
+    }
+}
+
+/// Asks for all pixels of a window again.
+fn redraw_all(hwnd: HWND) {
     unsafe {
         let _ = InvalidateRect(Some(hwnd), None, false);
     }
@@ -456,6 +533,9 @@ impl Ui {
             self.glass = Some(glass);
             gfx::blur_behind(self.main, false, effect, theme.dark(), theme.base);
             gfx::blur_behind(self.popup, true, menus as i32, theme.dark(), theme.base);
+            // Windows can give a window new pixels when its transparency changes.
+            redraw_all(self.main);
+            redraw_all(self.popup);
         }
 
         let picture = match &set.image {
@@ -517,7 +597,7 @@ impl Ui {
             }
         });
         self.areas[0] = hits.areas;
-        self.move_on(moves);
+        Pace::painted(self.main, moves);
         if self.state.setup.is_some() {
             return;
         }
@@ -981,6 +1061,7 @@ impl Ui {
                 if let Some(p) = &mut self.state.playing {
                     p.place = place.min(length);
                     if let Some((before, after)) = picture {
+                        self.gfx.picture_arrived();
                         (p.picture, p.after) = (Some(before), after);
                     }
                     if let Some(new) = player.meter() {
@@ -1109,13 +1190,6 @@ impl Ui {
         self.select_file((self.state.selected as i32 + step).max(0) as usize);
     }
 
-    /// Asks for the next picture if something moves. Nothing runs while everything stands still.
-    fn move_on(&self, moves: bool) {
-        if moves {
-            unsafe { SetTimer(Some(self.main), MOTION_TIMER, 10, None) };
-        }
-    }
-
     fn paint_popup(&mut self) {
         let theme = self.theme();
         let mut hits = view::Hits::new(self.hover[1]);
@@ -1129,7 +1203,7 @@ impl Ui {
             None => {}
         });
         self.areas[1] = hits.areas;
-        self.move_on(moves);
+        Pace::painted(self.popup, moves);
     }
 
     /// The mouse position of a message, in pixels at 100% zoom.
@@ -1245,6 +1319,7 @@ impl Ui {
             self.state.gone_preset = None;
             unsafe {
                 let _ = ShowWindow(self.popup, SW_HIDE);
+                self.gfx.release(self.popup);
                 let _ = KillTimer(Some(self.main), CARET_TIMER);
             }
             self.blink();
@@ -3412,6 +3487,9 @@ unsafe fn frame_hit(hwnd: HWND, lparam: LPARAM) -> LRESULT {
 
 extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     unsafe {
+        if matches!(msg, WM_LOADED | WM_GUESS | WM_FULL | WM_FRAME | WM_DRAFT | WM_BACKDROP) {
+            with(|ui| ui.gfx.picture_arrived());
+        }
         let mut dwm = LRESULT(0);
         if msg == WM_NCHITTEST && DwmDefWindowProc(hwnd, msg, wparam, lparam, &mut dwm).as_bool() {
             return dwm;
@@ -3433,7 +3511,8 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                 }
             }
             WM_ERASEBKGND => return LRESULT(1),
-            WM_SIZE => redraw(hwnd),
+            WM_SIZE if wparam.0 == SIZE_MINIMIZED as usize => _ = with(|ui| ui.gfx.release(hwnd)),
+            WM_SIZE => redraw_all(hwnd),
             WM_MOVE | WM_ENTERSIZEMOVE => {
                 with(Ui::hide_menu);
             }
@@ -3688,9 +3767,8 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                 });
                 return LRESULT(0);
             }
-            WM_TIMER if wparam.0 == MOTION_TIMER => {
-                let _ = KillTimer(Some(hwnd), MOTION_TIMER);
-                with(|ui| ui.redraw());
+            WM_SHOWN => {
+                Pace::shown();
                 return LRESULT(0);
             }
             WM_TIMER if wparam.0 == TIP_TIMER => {
