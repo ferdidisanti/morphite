@@ -25,6 +25,10 @@ pub enum Hit {
     Maximize,
     /// Opens a page of the settings.
     Settings(usize),
+    /// The search field of the settings, its cross, and a result.
+    Find,
+    FindClear,
+    Found(usize),
     New,
     Recent(usize),
     /// Takes a file off the recent list.
@@ -260,6 +264,22 @@ pub struct Last {
     pub seconds: f32,
 }
 
+/// The search field of the settings.
+#[derive(Default)]
+pub struct Find {
+    pub text: String,
+    /// True after a click on the field or the first letter. It then shows the caret.
+    pub on: bool,
+    pub selected: usize,
+    pub scroll: f32,
+    /// The height of the list, from the last paint.
+    pub height: f32,
+    /// The group and the title of the row that the search opened.
+    pub mark: Option<(&'static str, &'static str)>,
+    /// True if the last key did something else, so that its letter is no search text.
+    pub skip: bool,
+}
+
 pub struct Menu {
     pub kind: MenuKind,
     /// 0 is the favorites. The others follow `Cat::ALL`.
@@ -307,11 +327,7 @@ pub struct State {
     pub page_scroll: f32,
     /// How far the page can scroll, from the last paint.
     pub page_room: f32,
-    /// Free and total bytes on the disk that receives the files.
-    pub disk: (u64, u64),
-    pub usage: super::usage::Usage,
-    /// True if the processor and memory lines are on screen.
-    pub usage_seen: bool,
+    pub find: Find,
     pub backdrop: Option<Backdrop>,
     pub fonts: Vec<String>,
     pub font_anchor: Rect,
@@ -557,9 +573,7 @@ impl State {
             page: None,
             page_scroll: 0.0,
             page_room: 0.0,
-            disk: (0, 0),
-            usage: Default::default(),
-            usage_seen: false,
+            find: Find::default(),
             backdrop: None,
             fonts: vec![],
             font_anchor: Rect::default(),

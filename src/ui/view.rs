@@ -568,15 +568,10 @@ fn folder_chips(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, name
     }
 }
 
-/// The background of the left sidebar and of the usage lines.
-pub fn side_color(c: &Canvas) -> Color {
-    let (other, part) = if c.t.dark() { (BLACK, 0.25) } else { (c.t.ink, 0.04) };
-    c.t.base.mix(other, part).alpha(c.t.panel)
-}
-
 fn sidebar(c: &mut Canvas, s: &mut State, hits: &mut Hits, width: f32) {
     if width > 0.0 {
-        c.fill(rect(0.0, 0.0, width, c.h), 0.0, side_color(c));
+        let color = c.t.base.mix(if c.t.dark() { BLACK } else { c.t.ink }, if c.t.dark() { 0.25 } else { 0.04 });
+        c.fill(rect(0.0, 0.0, width, c.h), 0.0, color.alpha(c.t.panel));
         if c.t.borders {
             c.fill(rect(width - 1.0, 0.0, 1.0, c.h), 0.0, c.t.ink(0.09));
         }
@@ -1205,8 +1200,140 @@ fn office_note(set: &crate::settings::Settings) -> &'static str {
     }
 }
 
-const NAV: f32 = 184.0;
+const NAV: f32 = 196.0;
 const SETTING: f32 = 56.0;
+/// The height of a group title on a settings page.
+const GROUP: f32 = 38.0;
+/// The height of a search result.
+pub const FOUND: f32 = 46.0;
+
+/// A settings row that fits the search text.
+pub struct Found {
+    pub page: usize,
+    pub group: &'static str,
+    pub title: &'static str,
+    /// The distance from the top of the page.
+    pub y: f32,
+}
+
+/// Other words that people may type for a row.
+const ALSO: &[(&str, &str)] = &[
+    ("Background", "colour theme dark light"),
+    ("Accent", "colour theme highlight"),
+    ("Text", "colour"),
+    ("Type", "colour wallpaper picture transparent blur mica"),
+    ("Opacity", "transparency"),
+    ("Style", "pattern background"),
+    ("Interface size", "scale bigger smaller"),
+    ("Sidebar", "hide show"),
+    ("Details panel", "hide show preview"),
+    ("Remove metadata", "privacy exif gps"),
+    ("Save to", "folder output location destination"),
+    ("Use less CPU", "quiet performance threads"),
+    ("Play a sound", "notification"),
+    ("Recent list", "history"),
+    ("Remember after closing", "history recent"),
+    ("FFmpeg", "install download"),
+    ("LibreOffice", "install download"),
+    ("Uninstall Morphite", "delete remove"),
+];
+
+/// Finds settings by their title, text, group, page and choices. Titles that fit come first.
+pub fn find_rows(s: &State) -> Vec<Found> {
+    let query = s.find.text.trim().to_lowercase();
+    let words: Vec<&str> = query.split_whitespace().collect();
+    if words.is_empty() {
+        return vec![];
+    }
+    let mut found = vec![];
+    for (page, (_, name)) in PAGES.iter().enumerate() {
+        let mut y = 10.0;
+        for (group, rows) in page_rows(s, page) {
+            y += GROUP;
+            for item in rows {
+                let title = item.title.to_lowercase();
+                let also = ALSO.iter().find(|a| a.0 == item.title).map_or("", |a| a.1);
+                let choices = if let Control::Choice(_, names) = &item.control { names.join(" ") } else { String::new() };
+                let all = format!("{title} {name} {group} {} {also} {choices}", item.about).to_lowercase();
+                if words.iter().all(|w| all.contains(w)) {
+                    let rank = match () {
+                        _ if title.starts_with(&query) => 0,
+                        _ if words.iter().all(|w| title.contains(w)) => 1,
+                        _ => 2,
+                    };
+                    found.push((rank, Found { page, group, title: item.title, y }));
+                }
+                y += SETTING;
+            }
+            y += 16.0;
+        }
+    }
+    found.sort_by_key(|f| f.0);
+    found.into_iter().map(|f| f.1).collect()
+}
+
+/// The background of a line in the left part of the settings. Returns the color of its text.
+fn nav_item(c: &mut Canvas, hits: &mut Hits, r: Rect, chosen: bool, hit: Hit) -> Color {
+    let hover = hits.add(r, hit);
+    if chosen {
+        c.fill(r, small_radius(c), c.t.accent.alpha(0.26));
+    } else if hover {
+        c.fill(r, small_radius(c), c.t.ink(0.07));
+    }
+    c.t.ink(if chosen { TEXT } else { DIM + 0.08 })
+}
+
+fn find_field(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect) {
+    let hover = hits.add(r, Hit::Find);
+    c.fill(r, small_radius(c), c.t.ink(if hover || s.find.on { 0.10 } else { 0.06 }));
+    c.icon(glyph::SEARCH, rect(r.x + 8.0, r.y, 20.0, r.h), 12.5, c.t.ink(DIM));
+    let area = rect(r.x + 36.0, r.y, r.w - 64.0, r.h);
+    let text = &s.find.text;
+    let used = c.measure(text, Regular, 13.5);
+    // A long text shows its end.
+    let shift = (used + 2.0 - area.w).max(0.0);
+    c.clip(area);
+    if text.is_empty() {
+        c.text("Search settings", area, Regular, 13.0, Left, c.t.ink(FAINT));
+    } else {
+        c.text(text, rect(area.x - shift, area.y, used + 4.0, area.h), Regular, 13.5, Left, c.t.ink(TEXT));
+    }
+    if s.find.on && s.caret && s.edit.is_none() && s.menu.is_none() {
+        c.fill(rect(area.x + used - shift, area.y + 8.0, 1.2, 16.0), 0.0, c.t.ink(TEXT));
+    }
+    c.unclip();
+    if !text.is_empty() {
+        icon_button(c, hits, rect(r.x + r.w - 28.0, r.y + 4.0, 24.0, 24.0), glyph::REMOVE, 10.0, Hit::FindClear);
+    }
+}
+
+/// The search results, in the place of the page names.
+fn found_list(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
+    let found = find_rows(s);
+    if found.is_empty() {
+        let line = rect(area.x + 17.0, area.y, area.w - 34.0, 34.0);
+        return c.text("Nothing found", line, Regular, 13.0, Left, c.t.ink(FAINT));
+    }
+    let content = found.len() as f32 * FOUND;
+    s.find.height = area.h;
+    s.find.scroll = s.find.scroll.clamp(0.0, (content - area.h).max(0.0));
+    c.clip(area);
+    hits.range = Some((area.y, area.y + area.h));
+    for (i, f) in found.iter().enumerate() {
+        let item = rect(area.x + 9.0, area.y + i as f32 * FOUND - s.find.scroll, area.w - 19.0, FOUND - 3.0);
+        if item.y + item.h < area.y || item.y > area.y + area.h {
+            continue;
+        }
+        let ink = nav_item(c, hits, item, i == s.find.selected, Hit::Found(i));
+        let (x, w) = (item.x + 36.0, item.w - 42.0);
+        c.icon(PAGES[f.page].0, rect(item.x + 8.0, item.y + 3.0, 20.0, 20.0), 13.5, ink);
+        c.text(f.title, rect(x, item.y + 3.0, w, 20.0), Regular, 13.0, Left, c.t.ink(TEXT));
+        c.text(PAGES[f.page].1, rect(x, item.y + 21.0, w, 17.0), Regular, 11.0, Left, c.t.ink(DIM));
+    }
+    hits.range = None;
+    c.unclip();
+    scroll_bar(c, area, content, s.find.scroll);
+}
 
 fn settings_window(c: &mut Canvas, s: &mut State, hits: &mut Hits) {
     let page = s.page.unwrap_or(0);
@@ -1225,25 +1352,29 @@ fn settings_window(c: &mut Canvas, s: &mut State, hits: &mut Hits) {
     c.stroke(r, c.t.radius, c.t.ink(0.14));
     c.fill(rect(r.x + NAV, r.y, 1.0, r.h), 0.0, c.t.ink(0.08));
 
-    c.text("Settings", rect(r.x + 20.0, r.y + 12.0, NAV - 30.0, 30.0), Medium, 15.0, Left, c.t.ink(TEXT));
-    let mut y = r.y + 54.0;
-    let step = ((r.h - 62.0) / PAGES.len() as f32).min(37.0);
-    for (i, (icon, name)) in PAGES.iter().enumerate() {
-        let item = rect(r.x + 10.0, y, NAV - 20.0, step - 3.0);
-        let hover = hits.add(item, Hit::Settings(i));
-        if i == page {
-            c.fill(item, small_radius(c), c.t.accent.alpha(0.26));
-        } else if hover {
-            c.fill(item, small_radius(c), c.t.ink(0.07));
+    find_field(c, s, hits, rect(r.x + 10.0, r.y + 10.0, NAV - 20.0, 32.0));
+    let nav = rect(r.x + 1.0, r.y + 54.0, NAV - 1.0, r.h - 58.0);
+    if s.find.text.is_empty() {
+        let mut y = nav.y;
+        let step = ((r.h - 62.0) / PAGES.len() as f32).min(37.0);
+        for (i, (icon, name)) in PAGES.iter().enumerate() {
+            let item = rect(r.x + 10.0, y, NAV - 20.0, step - 3.0);
+            let ink = nav_item(c, hits, item, i == page, Hit::Settings(i));
+            c.icon(*icon, rect(item.x + 8.0, y, 20.0, item.h), 14.0, ink);
+            c.text(name, rect(item.x + 38.0, y, item.w - 42.0, item.h), Regular, 13.5, Left, ink);
+            y += step;
         }
-        let ink = c.t.ink(if i == page { TEXT } else { DIM + 0.08 });
-        c.icon(*icon, rect(item.x + 8.0, y, 20.0, item.h), 14.0, ink);
-        c.text(name, rect(item.x + 38.0, y, item.w - 42.0, item.h), Regular, 13.5, Left, ink);
-        y += step;
+    } else {
+        found_list(c, s, hits, nav);
     }
 
     let (x, inner) = (r.x + NAV + 24.0, r.w - NAV - 48.0);
-    c.text(PAGES[page].1, rect(x, r.y + 12.0, 240.0, 30.0), Medium, 15.0, Left, c.t.ink(TEXT));
+    let mut at = x;
+    for (text, ink) in [("Settings", DIM), ("/", FAINT), (PAGES[page].1, TEXT)] {
+        let w = c.measure(text, Medium, 14.0) + 2.0;
+        c.text(text, rect(at, r.y + 12.0, w, 30.0), Medium, 14.0, Left, c.t.ink(ink));
+        at += w + 8.0;
+    }
     icon_button(c, hits, rect(r.x + r.w - 42.0, r.y + 11.0, 32.0, 30.0), glyph::REMOVE, 12.0, Hit::CloseSettings);
     if page != ABOUT && (page != PROGRAMS || !s.settings.on(Flag::ProgramsNote)) {
         let text = "Restore defaults";
@@ -1262,7 +1393,7 @@ fn settings_window(c: &mut Canvas, s: &mut State, hits: &mut Hits) {
     let view = rect(r.x + NAV + 1.0, r.y + 53.0, r.w - NAV - 2.0, r.h - 54.0);
     let groups = page_rows(s, page);
     let rows: usize = groups.iter().map(|g| g.1.len()).sum();
-    let content = rows as f32 * SETTING + groups.len() as f32 * 54.0 + 12.0;
+    let content = rows as f32 * SETTING + groups.len() as f32 * (GROUP + 16.0) + 12.0;
     s.page_room = (content - view.h).max(0.0);
     s.page_scroll = s.page_scroll.clamp(0.0, s.page_room);
     c.clip(view);
@@ -1270,7 +1401,7 @@ fn settings_window(c: &mut Canvas, s: &mut State, hits: &mut Hits) {
     let mut y = view.y + 10.0 - s.page_scroll;
     for (title, rows) in groups {
         c.text(title, rect(x, y, inner, 36.0), Medium, 13.5, Left, c.t.ink(TEXT));
-        y += 38.0;
+        y += GROUP;
         let card = rect(x, y, inner, rows.len() as f32 * SETTING);
         c.fill(card, c.t.radius, c.t.ink(0.03));
         if c.t.borders {
@@ -1279,6 +1410,9 @@ fn settings_window(c: &mut Canvas, s: &mut State, hits: &mut Hits) {
         for (i, item) in rows.iter().enumerate() {
             if i > 0 {
                 c.fill(rect(x, y, inner, 1.0), 0.0, c.t.ink(0.07));
+            }
+            if s.find.mark == Some((title, item.title)) {
+                c.fill(rect(x, y, inner, SETTING).inset(4.0, 4.0), small_radius(c), c.t.accent.alpha(0.20));
             }
             setting(c, s, hits, rect(x + 16.0, y, inner - 32.0, SETTING), item);
             y += SETTING;
@@ -1405,5 +1539,41 @@ fn setting(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect, item: &Row) 
     } else {
         c.text(item.title, rect(r.x, r.y + 8.0, w, 21.0), Regular, 13.5, Left, c.t.ink(TEXT));
         c.text(&item.about, rect(r.x, r.y + 28.0, w, 19.0), Regular, 11.5, Left, c.t.ink(FAINT + 0.06));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::Settings;
+
+    fn found(text: &str) -> Vec<&'static str> {
+        let mut s = State::new(Settings::default());
+        s.find.text = text.into();
+        find_rows(&s).iter().map(|f| f.title).collect()
+    }
+
+    #[test]
+    fn settings_search() {
+        assert!(found("").is_empty() && found("  ").is_empty() && found("qqq").is_empty());
+        assert_eq!(found("remove meta"), ["Remove metadata"]);
+        assert_eq!(found("ACC")[0], "Accent");
+        // The words can be in the title, the group, the page or the choices.
+        assert!(found("color").contains(&"Background"));
+        assert!(found("appearance borders").contains(&"Borders"));
+        assert!(found("mica").contains(&"Type"));
+        assert!(found("exif").contains(&"Remove metadata"));
+        // A title that starts with the text comes before one that only has it.
+        let side = found("sidebar");
+        assert_eq!(side[..2], ["Sidebar", "Sidebar width"]);
+    }
+
+    #[test]
+    fn extra_words_belong_to_a_row() {
+        let s = State::new(Settings::default());
+        let titles: Vec<_> = (0..PAGES.len()).flat_map(|p| page_rows(&s, p)).flat_map(|g| g.1).map(|r| r.title).collect();
+        for (title, _) in ALSO {
+            assert!(titles.contains(title), "{title}");
+        }
     }
 }

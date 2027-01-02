@@ -4,7 +4,6 @@ use super::gfx::{Align::*, Canvas, Color, Font::*, Rect, rect};
 use super::gallery::has_picture;
 use super::loader::{LARGE, Want};
 use super::state::{Expected, Full, Hit, Knob, Loaded, MAX_LENS, State, detent, file_size};
-use super::usage::used_of;
 use super::view::*;
 use crate::engine::options::{Control, place_of};
 use super::state::quality_place;
@@ -13,8 +12,6 @@ use crate::formats::{Quality, detect};
 use crate::settings::Flag;
 
 const LINE: f32 = 23.0;
-/// The height of the usage lines at the bottom of the panel.
-const USAGE_HEIGHT: f32 = 3.0 * LINE + 19.0;
 
 /// Asks for the pictures of the selected file that are not loaded yet.
 pub fn want_pictures(s: &mut State) {
@@ -228,18 +225,13 @@ pub fn number(c: &mut Canvas, hits: &mut Hits, s: &State, right: f32, y: f32, te
 /// Draws the panel over the whole height of the window. A note can cover its lower end.
 pub fn details_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect, covered: f32) {
     s.panel_area = all;
-    let room = all.h - TITLE_HEIGHT - covered;
-    // The usage lines stay in view below the part that scrolls. A very low window has no room for them.
-    s.usage_seen = room >= USAGE_HEIGHT + 120.0;
-    let area = rect(all.x, TITLE_HEIGHT, all.w, (room - if s.usage_seen { USAGE_HEIGHT } else { 0.0 }).max(1.0));
-    let end = if s.usage_seen { area.y + area.h } else { all.h };
     // The same color and opacity as the boxes in the middle.
-    c.fill(rect(all.x, 0.0, all.w, end), 0.0, c.t.base.mix(c.t.ink, 0.05).alpha(c.t.panel));
-    c.fill(rect(all.x, end, all.w, all.h - end), 0.0, side_color(c));
+    c.fill(all, 0.0, c.t.base.mix(c.t.ink, 0.05).alpha(c.t.panel));
     if c.t.borders {
         c.fill(rect(all.x, all.y, 1.0, all.h), 0.0, c.t.ink(0.11));
     }
     c.text("Details", rect(all.x + 16.0, 8.0, 90.0, 28.0), Medium, 14.0, Left, c.t.ink(TEXT));
+    let area = rect(all.x, TITLE_HEIGHT, all.w, (all.h - TITLE_HEIGHT - covered).max(1.0));
     c.clip(area);
     hits.range = Some((area.y, area.y + area.h));
     let (x, w) = (area.x + 16.0, area.w - 32.0);
@@ -375,37 +367,6 @@ pub fn details_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect, 
     s.panel_changed = scroll != s.panel_scroll;
     s.panel_scroll = scroll;
     scroll_bar(c, area, content, scroll);
-    if s.usage_seen {
-        usage(c, s, rect(area.x, area.y + area.h, area.w, USAGE_HEIGHT));
-    }
-}
-
-/// Processor, memory and disk of the whole PC.
-fn usage(c: &mut Canvas, s: &State, r: Rect) {
-    c.fill(rect(r.x + 1.0, r.y, r.w - 1.0, 1.0), 0.0, c.t.ink(0.08));
-    let part = |(used, total): (u64, u64)| used as f32 / total.max(1) as f32;
-    let cpu = s.usage.cpu;
-    let memory = s.usage.memory;
-    let disk = (s.disk.1.saturating_sub(s.disk.0), s.disk.1);
-    let lines = [
-        ("CPU", cpu.unwrap_or(0) as f32 / 100.0, cpu.map_or("...".into(), |p| format!("{p}%")), false),
-        ("Memory", part(memory), s.usage.memory_text(), part(memory) > 0.95),
-        ("Disk", part(disk), used_of(disk.0, disk.1), part(disk) > 0.95),
-    ];
-    let (x, w) = (r.x + 16.0, r.w - 32.0);
-    // The bars keep their length when the numbers change.
-    let bar = w - 58.0 - 14.0 - c.measure("88.8 GB / 88.8 GB", Medium, 12.5);
-    let mut y = r.y + 9.0;
-    for (name, part, value, full) in lines {
-        let line = rect(x, y, w, LINE);
-        c.text(name, line, Regular, 12.5, Left, c.t.ink(DIM + 0.15));
-        let track = rect(x + 58.0, y + LINE / 2.0 - 1.5, bar.max(20.0), 3.0);
-        c.fill(track, 1.5, c.t.ink(0.16));
-        let color = if full { c.t.status(WARM) } else { c.t.ink(TEXT) };
-        c.fill(rect(track.x, track.y, track.w * part.clamp(0.0, 1.0), 3.0), 1.5, color);
-        c.text(&value, line, Medium, 12.5, Right, c.t.ink(DIM + 0.15));
-        y += LINE;
-    }
 }
 
 /// Draws a slider that is turned off, without a number and without stops. Returns the used height.
