@@ -1,11 +1,13 @@
 //! Deflate on all cores. A large input is cut into pieces that are compressed at the same time. The pieces become
 //! one stream that every program reads.
 
-use libdeflater::{CompressionLvl, Compressor, Decompressor, adler32, crc32};
+use libdeflater::{CompressionLvl, Compressor, adler32, crc32};
 use rayon::prelude::*;
 
-/// A piece this long loses less than 0.5% to the cut.
+/// The shortest piece. Smaller ones keep more cores busy, but each one costs some bytes.
 const PIECE: usize = 1 << 20;
+/// A stream repeats bytes from at most 32 KB back. The rest teaches the compressor what the data looks like.
+const BEFORE: usize = 1 << 18;
 
 fn one(data: &[u8], level: i32) -> Vec<u8> {
     let mut c = Compressor::new(CompressionLvl::new(level).unwrap_or_default());
@@ -20,35 +22,63 @@ pub fn deflate(data: &[u8], level: i32) -> Vec<u8> {
     if data.len() < PIECE * 3 / 2 {
         return one(data, level);
     }
-    deflate_all(&data.chunks(PIECE).collect::<Vec<_>>(), level)
+    deflate_all(&data.chunks((data.len() / 16).clamp(PIECE, PIECE * 2)).collect::<Vec<_>>(), level)
 }
 
 /// Compresses several pieces into one stream.
 pub fn deflate_all(pieces: &[&[u8]], level: i32) -> Vec<u8> {
-    if let [piece] = pieces {
-        return one(piece, level);
+    let last = pieces.len().saturating_sub(1);
+    let pack = |(i, piece): (usize, &&[u8])| {
+        let before = if i == 0 { &[][..] } else { pieces[i - 1] };
+        let before = &before[before.len().saturating_sub(BEFORE)..];
+        // A stream that this cannot read again is stored as it is. It never happens with a correct compressor.
+        after(before, piece, level, i == last)
+            .or_else(|| after(&[], piece, level, i == last))
+            .unwrap_or_else(|| stored(piece))
+    };
+    match pieces {
+        [] => one(&[], level),
+        [piece] => one(piece, level),
+        _ => pieces.par_iter().enumerate().map(pack).collect::<Vec<_>>().concat(),
     }
-    let last = pieces.len() - 1;
-    let packed: Vec<Vec<u8>> = pieces
-        .par_iter()
-        .enumerate()
-        .map(|(i, piece)| {
-            let mut out = one(piece, level);
-            // A stream that this cannot read again is stored as it is. It never happens with a correct compressor.
-            if i < last && open_end(&mut out).is_none() {
-                out = stored(piece);
+}
+
+/// Compresses `piece` so that it can repeat parts of `before`, which the reader already has.
+/// Both are compressed together, and then the part of the stream that makes `before` goes away.
+fn after(before: &[u8], piece: &[u8], level: i32, last: bool) -> Option<Vec<u8>> {
+    let mut all = one(&[before, piece].concat(), level);
+    let c = walk(&all, before.len())?;
+    let (mut start, mut end) = (c.last, c.end);
+    if !before.is_empty() {
+        let mut w = Joined::default();
+        if c.over > 0 {
+            // The bytes of a repeat that began in `before` become a small block of their own.
+            w.put(0b010, 3);
+            for v in &piece[..c.over] {
+                let (code, length) = if *v < 144 { (0x30 + *v as u64, 8) } else { (0x100 + *v as u64, 9) };
+                w.put(code.reverse_bits() >> (64 - length), length);
             }
-            out
-        })
-        .collect();
-    packed.concat()
+            w.put(0, 7);
+        }
+        let block = w.at;
+        w.copy(&all, c.block, c.codes);
+        w.copy(&all, c.from, c.end);
+        start = if c.last == c.block { block } else { w.at - (c.end - c.last) };
+        end = w.at;
+        all = w.out;
+    }
+    all.truncate(end.div_ceil(8));
+    if !last {
+        // The last block says that more come, and an empty block fills the last byte.
+        all[start / 8] &= !(1 << (start % 8));
+        all.resize((end + 3).div_ceil(8), 0);
+        all.extend([0, 0, 0xFF, 0xFF]);
+    }
+    Some(all)
 }
 
 pub fn zlib(data: &[u8], level: i32) -> Vec<u8> {
-    let mut out = vec![0x78, 0xDA];
-    out.extend(deflate(data, level));
-    out.extend(adler32(data).to_be_bytes());
-    out
+    [&[0x78, 0xDA], &deflate(data, level)[..], &adler32(data).to_be_bytes()].concat()
 }
 
 fn stored(data: &[u8]) -> Vec<u8> {
@@ -63,13 +93,32 @@ fn stored(data: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Lets another stream follow: the last block says that more come, and an empty block fills the last byte.
-fn open_end(out: &mut Vec<u8>) -> Option<()> {
-    let (last, end) = last_block(out)?;
-    out[last / 8] &= !(1 << (last % 8));
-    out.resize((end + 3).div_ceil(8), 0);
-    out.extend([0, 0, 0xFF, 0xFF]);
-    Some(())
+/// Bits that become one stream, from the lowest of each byte.
+#[derive(Default)]
+struct Joined {
+    out: Vec<u8>,
+    at: usize,
+}
+
+impl Joined {
+    /// Adds up to 56 bits.
+    fn put(&mut self, value: u64, n: usize) {
+        self.out.resize((self.at + n).div_ceil(8), 0);
+        let from = self.at / 8;
+        let bytes = (value << (self.at % 8)).to_le_bytes();
+        self.out[from..].iter_mut().zip(bytes).for_each(|(o, b)| *o |= b);
+        self.at += n;
+    }
+
+    fn copy(&mut self, data: &[u8], from: usize, to: usize) {
+        let mut bits = Bits { data, at: from };
+        while bits.at < to {
+            let n = (to - bits.at).min(56);
+            let v = bits.peek() & ((1 << n) - 1);
+            bits.at += n;
+            self.put(v, n);
+        }
+    }
 }
 
 struct Bits<'a> {
@@ -119,19 +168,35 @@ impl Codes {
     }
 }
 
-/// The places in bits of the last block and of the end of the stream.
-fn last_block(data: &[u8]) -> Option<(usize, usize)> {
+/// Places in a stream, in bits. The last block, the end, and what is needed to begin after some bytes.
+struct Places {
+    last: usize,
+    end: usize,
+    /// The block with the first code that belongs to the bytes after the skipped ones, where its codes begin, and that code.
+    block: usize,
+    codes: usize,
+    from: usize,
+    /// The bytes after the skipped ones that an earlier code makes.
+    over: usize,
+}
+
+/// Reads a stream without its bytes. `skip` is the number of bytes to leave out.
+fn walk(data: &[u8], skip: usize) -> Option<Places> {
     let mut bits = Bits { data, at: 0 };
+    let mut done = 0;
+    let mut cut = None;
     loop {
         let start = bits.at;
         let (last, kind) = (bits.take(1) == 1, bits.take(2));
         let (letters, distances) = match kind {
+            // The bytes of a plain block cannot move to another bit.
+            0 if skip > 0 => return None,
             0 => {
                 bits.at = bits.at.next_multiple_of(8);
                 let length = bits.take(16);
                 bits.at += 16 + length * 8;
                 if last {
-                    return (bits.at <= data.len() * 8).then_some((start, bits.at));
+                    return (bits.at <= data.len() * 8).then_some(Places { last: start, end: bits.at, block: 0, codes: 0, from: 0, over: 0 });
                 }
                 continue;
             }
@@ -160,19 +225,26 @@ fn last_block(data: &[u8]) -> Option<(usize, usize)> {
             }
             _ => return None,
         };
+        let codes = bits.at;
         loop {
+            if cut.is_none() && done >= skip {
+                cut = Some((start, codes, bits.at, done - skip));
+            }
             match bits.symbol(&letters)? {
-                0..256 => {}
+                0..256 => done += 1,
                 256 => break,
                 n => {
-                    bits.at += match n { 257..265 | 285 => 0, _ => (n - 261) / 4 };
+                    let extra = match n { 257..265 | 285 => 0, _ => (n - 261) / 4 };
+                    let base = match n { 285 => 258, 257..265 => n - 254, _ => ((4 + (n - 261) % 4) << extra) + 3 };
+                    done += base + bits.take(extra);
                     let d = bits.symbol(&distances)?;
                     bits.at += (d / 2).saturating_sub(1);
                 }
             }
         }
         if last {
-            return (bits.at <= data.len() * 8).then_some((start, bits.at));
+            let (block, codes, from, over) = cut?;
+            return (bits.at <= data.len() * 8).then_some(Places { last: start, end: bits.at, block, codes, from, over });
         }
     }
 }
@@ -187,67 +259,71 @@ pub fn png_chunk(out: &mut Vec<u8>, name: &[u8; 4], body: &[u8]) {
     out.extend(crc32(&out[start..]).to_be_bytes());
 }
 
-/// Compresses the pixels of a PNG again on all cores. Everything else stays.
-pub fn repack_png(png: &[u8], level: i32) -> Option<Vec<u8>> {
-    let word = |at: usize| Some(u32::from_be_bytes(png.get(at..at + 4)?.try_into().ok()?) as usize);
-    let (w, h, depth) = (word(16)?, word(20)?, *png.get(24)? as usize);
-    // Interlaced pictures have other rows.
-    (png.starts_with(PNG) && *png.get(28)? == 0).then_some(())?;
-    let channels = match *png.get(25)? { 2 => 3, 4 => 2, 6 => 4, _ => 1 };
-    let (mut out, mut pixels, mut at) = (PNG.to_vec(), vec![], 8);
-    while at < png.len() {
-        let whole = png.get(at..at + word(at)? + 12)?;
-        let (name, body) = (&whole[4..8], &whole[8..whole.len() - 4]);
-        if name == b"IDAT" {
-            pixels.extend_from_slice(body);
-        } else {
-            if name == b"IEND" {
-                let mut raw = vec![0; h * ((w * channels * depth).div_ceil(8) + 1)];
-                let length = Decompressor::new().zlib_decompress(&pixels, &mut raw).ok()?;
-                (length == raw.len()).then_some(())?;
-                png_chunk(&mut out, b"IDAT", &zlib(&raw, level));
-            }
-            out.extend_from_slice(whole);
-        }
-        at += whole.len();
-    }
-    Some(out)
-}
-
-/// The filtered rows of a picture with 8 bits per channel. Each row gets the filter that leaves the fewest different
-/// pairs of bytes. That is the best quick guess for photos.
+/// The filtered rows of a picture. `step` is the number of bytes of a pixel. Each group of rows gets the filters that
+/// compress best in a quick test. A small picture gets a full test of all filters.
 pub fn filter_rows(pixels: &[u8], stride: usize, step: usize) -> Vec<u8> {
-    let rows = pixels.len() / stride;
-    let mut out = vec![0; rows * (stride + 1)];
-    const ROWS: usize = 32;
-    out.par_chunks_mut((stride + 1) * ROWS).enumerate().for_each(|(part, out)| {
-        let zero = vec![0u8; stride];
-        let mut tries = vec![0u8; stride];
-        // The number of the last try that had this pair, so that nothing has to be cleared.
-        let (mut seen, mut turn) = (vec![0u32; 1 << 16], 0);
-        for (i, out) in out.chunks_exact_mut(stride + 1).enumerate() {
-            let y = part * ROWS + i;
-            let row = &pixels[y * stride..][..stride];
-            let above = if y == 0 { &zero[..] } else { &pixels[(y - 1) * stride..][..stride] };
-            let mut best = usize::MAX;
-            for kind in 0..5u8 {
-                filter(kind, row, above, step, &mut tries);
-                turn += 1;
-                let mut count = 0;
-                for pair in tries.windows(2) {
-                    let mark = &mut seen[(pair[0] as usize) << 8 | pair[1] as usize];
-                    count += (*mark != turn) as usize;
-                    *mark = turn;
-                }
-                if count < best {
-                    best = count;
-                    out[0] = kind;
-                    out[1..].copy_from_slice(&tries);
-                }
+    let rows = ((1 << 19) / (stride + 1)).max(1);
+    let (kinds, level): (&[Option<u8>], _) = if pixels.len() < 1 << 18 {
+        (&[Some(0), Some(1), Some(2), Some(3), Some(4), None], 12)
+    } else {
+        // No filter for drawings, the mean for photos, and a choice for each row for all others.
+        (&[Some(0), Some(3), None], 1)
+    };
+    let mut out = vec![0; pixels.len() / stride * (stride + 1)];
+    out.par_chunks_mut((stride + 1) * rows).enumerate().for_each(|(part, out)| {
+        let from = part * rows * stride;
+        let own = &pixels[from..][..out.len() / (stride + 1) * stride];
+        let above = if part == 0 { vec![0; stride] } else { pixels[from - stride..from].to_vec() };
+        let mut packer = Compressor::new(CompressionLvl::new(level).unwrap_or_default());
+        let mut room = vec![0; packer.deflate_compress_bound(out.len())];
+        let mut tries = vec![0; out.len()];
+        let mut best = usize::MAX;
+        for &kind in kinds {
+            let lines = tries.chunks_exact_mut(stride + 1).zip(own.chunks_exact(stride)).enumerate();
+            match kind {
+                Some(kind) => lines.for_each(|(y, (line, row))| {
+                    line[0] = kind;
+                    filter(kind, row, if y == 0 { &above } else { &own[(y - 1) * stride..][..stride] }, step, &mut line[1..]);
+                }),
+                None => fewest_pairs(own, &above, stride, step, &mut tries),
+            }
+            let size = packer.deflate_compress(&tries, &mut room).unwrap_or(usize::MAX - 1);
+            // The strong compression gains a little more on the mean than the quick test shows.
+            let size = if kind == Some(3) && level == 1 { size - size / 100 } else { size };
+            if size < best {
+                best = size;
+                out.copy_from_slice(&tries);
             }
         }
     });
     out
+}
+
+/// Gives each row the filter that leaves the fewest different pairs of bytes.
+fn fewest_pairs(pixels: &[u8], above: &[u8], stride: usize, step: usize, out: &mut [u8]) {
+    let mut tries = vec![0u8; stride];
+    // The number of the last try that had this pair, so that nothing has to be cleared.
+    let (mut seen, mut turn) = (vec![0u32; 1 << 16], 0);
+    for (y, out) in out.chunks_exact_mut(stride + 1).enumerate() {
+        let row = &pixels[y * stride..][..stride];
+        let above = if y == 0 { above } else { &pixels[(y - 1) * stride..][..stride] };
+        let mut best = usize::MAX;
+        for kind in 0..5u8 {
+            filter(kind, row, above, step, &mut tries);
+            turn += 1;
+            let mut count = 0;
+            for pair in tries.windows(2) {
+                let mark = &mut seen[(pair[0] as usize) << 8 | pair[1] as usize];
+                count += (*mark != turn) as usize;
+                *mark = turn;
+            }
+            if count < best {
+                best = count;
+                out[0] = kind;
+                out[1..].copy_from_slice(&tries);
+            }
+        }
+    }
 }
 
 fn filter(kind: u8, row: &[u8], above: &[u8], step: usize, out: &mut [u8]) {
@@ -275,6 +351,7 @@ fn filter(kind: u8, row: &[u8], above: &[u8], step: usize, out: &mut [u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use libdeflater::Decompressor;
 
     fn noise(n: usize, mask: u32) -> Vec<u8> {
         let mut s = 7u32;
@@ -289,9 +366,9 @@ mod tests {
     #[test]
     fn joined_pieces_are_one_stream() {
         // Different masks lead to stored, fixed and dynamic blocks, and every length of the last byte.
-        for (n, mask) in [(0, 0), (10, 3), (PIECE * 2, 0), (PIECE * 3 + 1, 7), (PIECE * 4 + 77, 255), (PIECE * 5 - 3, 31)] {
+        for (n, mask) in [(0, 0), (10, 3), (PIECE * 2, 0), (PIECE * 3 + 1, 7), (PIECE * 4 + 77, 255), (PIECE * 5 - 3, 31), (PIECE * 3, 1)] {
             let data = noise(n, mask);
-            for level in [1, 5, 10] {
+            for level in [1, 6, 11] {
                 let packed = zlib(&data, level);
                 let mut back = vec![1; n];
                 assert_eq!(Decompressor::new().zlib_decompress(&packed, &mut back).unwrap(), n);

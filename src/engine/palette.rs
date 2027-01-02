@@ -2,7 +2,8 @@
 
 use image::RgbaImage;
 use rayon::prelude::*;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::*};
 
 /// Similar colors of a picture, counted together.
 struct Bucket {
@@ -88,25 +89,72 @@ fn middle(buckets: &[Bucket], group: &[usize]) -> [f32; 4] {
     std::array::from_fn(|c| group.iter().map(|i| buckets[*i].sum[c]).sum::<u64>() as f32 / count.max(1) as f32)
 }
 
+/// The colors of a picture with 8 bits per channel and the place of each pixel in that list, if there are at most 256.
+/// Colors that are not solid come first, because PNG stores the transparency only up to the last of them.
+pub fn list(pixels: &[u8], channels: usize) -> Option<(Vec<[u8; 4]>, Vec<u8>)> {
+    let color = |p: &[u8]| match *p {
+        [v] => [v, v, v, 255],
+        [v, a] => [v, v, v, a],
+        [r, g, b] => [r, g, b, 255],
+        _ => [p[0], p[1], p[2], p[3]],
+    };
+    let part = channels << 16;
+    let found = pixels.par_chunks(part).map(|part| {
+        let mut found = FxHashSet::default();
+        let mut last = None;
+        for p in part.chunks_exact(channels) {
+            if last != Some(p) {
+                last = Some(p);
+                if found.insert(color(p)) && found.len() > 256 {
+                    return None;
+                }
+            }
+        }
+        Some(found)
+    });
+    let found = found.try_reduce(FxHashSet::default, |mut a, b| {
+        a.extend(b);
+        (a.len() <= 256).then_some(a)
+    })?;
+    let mut colors: Vec<_> = found.into_iter().collect();
+    colors.sort_by_key(|c| (c[3] == 255, c[0] as u32 * 2 + c[1] as u32 * 4 + c[2] as u32, *c));
+    let place: FxHashMap<_, _> = colors.iter().enumerate().map(|(i, c)| (*c, i as u8)).collect();
+    Some((colors, pixels.par_chunks_exact(channels).map(|p| place[&color(p)]).collect()))
+}
+
 /// Keeps at most `colors` colors, from 2 to 256. Small errors go to the pixels next to them, so that soft areas stay soft.
 /// `spread` is how much of each error moves on, from 0 to 1. Less of it makes a smaller file with harder steps.
 pub fn reduce(img: &mut RgbaImage, colors: usize, spread: f32) {
-    let mut found: FxHashMap<u32, Bucket> = FxHashMap::default();
-    for p in img.pixels_mut() {
-        if p[3] == 0 {
-            p.0 = [0; 4];
+    let count = |part: &mut [u8]| {
+        let mut found: FxHashMap<u32, Bucket> = FxHashMap::default();
+        for p in part.as_chunks_mut::<4>().0 {
+            if p[3] == 0 {
+                *p = [0; 4];
+            }
+            let b = found.entry(key(*p)).or_insert(Bucket { count: 0, sum: [0; 4], first: *p, pure: true });
+            b.count += 1;
+            b.pure &= b.first == *p;
+            b.sum.iter_mut().zip(*p).for_each(|(s, v)| *s += v as u64);
         }
-        let b = found.entry(key(p.0)).or_insert(Bucket { count: 0, sum: [0; 4], first: p.0, pure: true });
-        b.count += 1;
-        b.pure &= b.first == p.0;
-        b.sum.iter_mut().zip(p.0).for_each(|(s, v)| *s += v as u64);
+        found
+    };
+    let parts: Vec<_> = img.par_chunks_mut(1 << 22).map(count).collect();
+    let mut found: FxHashMap<u32, Bucket> = FxHashMap::default();
+    for (key, part) in parts.into_iter().flatten() {
+        let b = found.entry(key).or_insert(Bucket { count: 0, sum: [0; 4], ..part });
+        b.count += part.count;
+        b.pure &= part.pure && b.first == part.first;
+        b.sum.iter_mut().zip(part.sum).for_each(|(s, v)| *s += v);
     }
     if found.len() <= colors && found.values().all(|b| b.pure) {
         return;
     }
-    let buckets: Vec<Bucket> = found.into_values().collect();
+    let mut buckets: Vec<_> = found.into_iter().collect();
+    // The result must not depend on the order in a map.
+    buckets.sort_unstable_by_key(|b| b.0);
+    let buckets: Vec<Bucket> = buckets.into_iter().map(|b| b.1).collect();
     let mut palette = split(&buckets, colors);
-    for _ in 0..3 {
+    for _ in 0..12 {
         let mut groups = vec![vec![]; palette.len()];
         let places: Vec<usize> = buckets.par_iter().map(|b| nearest(&palette, b.mean())).collect();
         places.into_iter().enumerate().for_each(|(i, place)| groups[place].push(i));
@@ -129,33 +177,76 @@ pub fn reduce(img: &mut RgbaImage, colors: usize, spread: f32) {
         .map(|[r, g, b, a]| [r, g, b, if a > 250.0 { 255.0 } else if a < 4.0 { 0.0 } else { a }])
         .collect();
 
-    let w = img.width() as usize;
-    let mut known: FxHashMap<u32, u8> = FxHashMap::default();
-    let (mut now, mut below) = (vec![[0f32; 3]; w + 2], vec![[0f32; 3]; w + 2]);
-    for row in img.chunks_exact_mut(w * 4) {
-        for x in 0..w {
-            let p = &mut row[x * 4..x * 4 + 4];
-            if p[3] == 0 {
-                continue;
+    paint(img, &palette, spread);
+}
+
+/// The colors of the palette that can be the nearest one for any color with this key.
+fn close(palette: &[[f32; 4]], key: u32) -> Vec<u8> {
+    let middle = std::array::from_fn(|i| (key >> (18 - i * 6) & 63) as f32 * 4.0 + 2.0);
+    let far: Vec<f32> = palette.iter().map(|p| distance(*p, middle).sqrt()).collect();
+    // No color with this key is further than this from the middle.
+    let reach = distance([2.0; 4], [0.0; 4]).sqrt();
+    let most = far.iter().copied().fold(f32::MAX, f32::min) + reach * 2.0;
+    (0..palette.len()).filter(|i| far[*i] <= most).map(|i| i as u8).collect()
+}
+
+fn nearest_of(palette: &[[f32; 4]], some: &[u8], color: [f32; 4]) -> usize {
+    let far = |i: &&u8| distance(palette[**i as usize], color);
+    some.iter().min_by(|a, b| far(a).total_cmp(&far(b))).map_or(0, |i| *i as usize)
+}
+
+/// Gives each pixel a color of the palette. Several rows are done at once, each one a little behind the row above it.
+fn paint(img: &mut RgbaImage, palette: &[[f32; 4]], spread: f32) {
+    let (w, h) = (img.width() as usize, img.height() as usize);
+    let threads = rayon::current_num_threads().clamp(1, 8);
+    // What each row gives to the next one. A row uses one place after all others are done with it.
+    let errors: Vec<Vec<AtomicU32>> = (0..=threads).map(|_| (0..w * 3).map(|_| AtomicU32::new(0)).collect()).collect();
+    let done: Vec<AtomicUsize> = (0..h).map(|_| AtomicUsize::new(0)).collect();
+    let mut shares: Vec<Vec<(usize, &mut [u8])>> = (0..threads).map(|_| vec![]).collect();
+    img.chunks_exact_mut(w * 4).enumerate().for_each(|(y, row)| shares[y % threads].push((y, row)));
+    let work = |rows: Vec<(usize, &mut [u8])>| {
+        let mut known: FxHashMap<u32, Vec<u8>> = FxHashMap::default();
+        for (y, row) in rows {
+            let (above, below) = (&errors[y % (threads + 1)], &errors[(y + 1) % (threads + 1)]);
+            // The errors of this pixel and of the two before it.
+            let mut off = [[0f32; 3]; 3];
+            for (x, p) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                if x % 64 == 0 {
+                    if y > 0 {
+                        while done[y - 1].load(Acquire) < (x + 65).min(w) {
+                            std::thread::yield_now();
+                        }
+                    }
+                    done[y].store(x.saturating_sub(1), Release);
+                }
+                off = [[0.0; 3], off[0], off[1]];
+                if p[3] > 0 {
+                    let mut want = p.map(f32::from);
+                    for c in 0..3 {
+                        let from = if y > 0 { f32::from_bits(above[x * 3 + c].load(Relaxed)) } else { 0.0 };
+                        want[c] = (want[c] + (from + off[1][c] * 7.0).clamp(-24.0, 24.0)).clamp(0.0, 255.0);
+                    }
+                    let near = known.entry(key(want.map(|v| v as u8))).or_insert_with_key(|key| close(palette, *key));
+                    let got = palette[if let [one] = near[..] { one as usize } else { nearest_of(palette, near, want) }];
+                    off[0] = std::array::from_fn(|c| (want[c] - got[c]) * spread / 16.0);
+                    *p = got.map(|v| v as u8);
+                }
+                let give = |x: usize, off: &[[f32; 3]; 3]| {
+                    for c in 0..3 {
+                        below[x * 3 + c].store((off[0][c] * 3.0 + off[1][c] * 5.0 + off[2][c]).to_bits(), Relaxed);
+                    }
+                };
+                if x > 0 {
+                    give(x - 1, &off);
+                }
+                if x + 1 == w {
+                    give(x, &[[0.0; 3], off[0], off[1]]);
+                }
             }
-            let want: [f32; 4] = [0, 1, 2, 3].map(|c| {
-                if c == 3 { p[3] as f32 } else { (p[c] as f32 + now[x + 1][c].clamp(-24.0, 24.0)).clamp(0.0, 255.0) }
-            });
-            let exact = want.map(|v| v as u8);
-            let i = *known.entry(key(exact)).or_insert_with(|| nearest(&palette, want) as u8);
-            let got = palette[i as usize];
-            for c in 0..3 {
-                let off = (want[c] - got[c]) * spread / 16.0;
-                now[x + 2][c] += off * 7.0;
-                below[x][c] += off * 3.0;
-                below[x + 1][c] += off * 5.0;
-                below[x + 2][c] += off;
-            }
-            p.copy_from_slice(&got.map(|v| v as u8));
+            done[y].store(w, Release);
         }
-        std::mem::swap(&mut now, &mut below);
-        below.fill([0.0; 3]);
-    }
+    };
+    std::thread::scope(|s| shares.into_iter().for_each(|rows| drop(s.spawn(|| work(rows)))));
 }
 
 #[cfg(test)]
