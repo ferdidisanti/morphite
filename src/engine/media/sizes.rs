@@ -1,7 +1,7 @@
 //! The expected size of a new video, sound or merge.
 //! Work that ends soon is done to its end, so its size is exact. From a longer video, short pieces are encoded. The
-//! packets of the original tell how much happens at each place: a place between two pieces is expected to need a
-//! size between theirs.
+//! packets of the original tell how much happens at each place. How much larger or smaller the new video is changes
+//! from scene to scene, so every other place takes that from the pieces that are near in time and have a similar size.
 
 use super::*;
 use std::collections::BTreeMap;
@@ -12,10 +12,18 @@ use std::time::{Duration, Instant};
 /// The length of a piece in seconds.
 const PIECE: f64 = 2.0;
 /// How many pieces every estimate has, and how many a size limit needs for each quality.
-const FEW: usize = 6;
+const FEW: usize = 8;
+/// How many pieces show how the fast mode of a slow encoder differs from the real one.
+const PAIRS: usize = 4;
 /// The estimate should be there after this time. Slow encoders get the second one.
 const SOON: Duration = Duration::from_millis(1100);
-const LATER: Duration = Duration::from_millis(2400);
+const LATER: Duration = Duration::from_millis(2600);
+/// Up to this time, more pieces follow while the ones that are done do not agree with each other. Slow encoders get the
+/// second one.
+const LAST: Duration = Duration::from_millis(1600);
+const LAST_SLOW: Duration = Duration::from_millis(5200);
+/// The pieces agree if the size is probably this close to the real one.
+const CLOSE: f64 = 0.02;
 /// After this time, the search for a size limit tries no other quality.
 const SHORT: Duration = Duration::from_millis(1700);
 /// A whole file is only done to its end if that takes less than this.
@@ -24,6 +32,8 @@ const QUICK: Duration = Duration::from_secs(3);
 const LONGEST: Duration = Duration::from_secs(20);
 /// Pieces start a program each, so they take longer than the same seconds in one go.
 const SLOWER: f64 = 1.5;
+/// The real mode of a slow encoder takes this many times longer than the fast one.
+const SLOW: f64 = 5.0;
 
 pub struct Found {
     pub bytes: f64,
@@ -31,13 +41,13 @@ pub struct Found {
     pub note: Option<String>,
 }
 
-/// WebM takes much longer than the others, so its pieces are shorter.
+/// The length of a piece for this job.
 fn piece_length(job: &Job) -> f64 {
     // Many short pieces tell more than a few long ones. AV1 plans many pictures ahead, and a GIF has few of them.
     match job.to.id {
         "gif" => PIECE,
         _ if job.shrinks() && job.settings.num(Num::VideoCodec) == 3 => PIECE,
-        "webm" | "ogv" | "mpg" => PIECE / 4.0,
+        "ogv" | "mpg" => PIECE / 4.0,
         _ => PIECE / 2.0,
     }
 }
@@ -262,57 +272,80 @@ struct Place {
     weight: f64,
 }
 
-/// Places that are sorted by the size of the original. A piece can stand for its neighbors.
-struct Places(Vec<Place>);
+/// The places in their order in the video.
+struct Places {
+    all: Vec<Place>,
+    /// The mean size of the original at a place.
+    mean: f64,
+    /// The size of the original at each place on a scale where a double size is always the same step.
+    level: Vec<f64>,
+}
 
 impl Places {
-    fn new(mut places: Vec<Place>) -> Places {
-        places.sort_by(|a, b| a.weight.total_cmp(&b.weight));
-        Places(places)
+    fn new(all: Vec<Place>) -> Places {
+        let mean = (all.iter().map(|p| p.weight).sum::<f64>() / all.len().max(1) as f64).max(1.0);
+        let level = all.iter().map(|p| (p.weight / mean + 0.1).ln()).collect();
+        Places { all, mean, level }
     }
 
-    /// Places from the smallest to the largest original.
-    fn spread(&self, count: usize) -> Vec<usize> {
-        let last = self.0.len() - 1;
-        let mut all: Vec<usize> = (0..count).map(|i| i * last / (count - 1)).collect();
-        all.dedup();
-        all
+    /// The bytes that a place probably needs. A part of them does not depend on the original.
+    fn mass(&self, i: usize) -> f64 {
+        self.all[i].weight + self.mean
     }
 
-    /// Places in the middle of parts with the same length.
-    fn middles(&self, count: usize) -> Vec<usize> {
-        let mut all: Vec<usize> = (0..count).map(|i| (i * 2 + 1) * self.0.len() / (count * 2)).collect();
-        all.dedup();
-        all
-    }
-
-    /// The size of the whole video. `known` has the bytes per second at some places.
-    fn total(&self, known: &BTreeMap<usize, f64>) -> f64 {
-        self.0.iter().enumerate().map(|(i, place)| self.between(known, i) * place.long).sum()
-    }
-
-    /// The bytes per second at a place, from the known ones next to it.
-    fn between(&self, known: &BTreeMap<usize, f64>, i: usize) -> f64 {
-        let (a, b) = (known.range(..=i).next_back(), known.range(i..).next());
-        let (Some((a, low)), Some((b, high))) = (a.or(b), b.or(a)) else { return 0.0 };
-        let share = if a == b { 0.0 } else { (i - a) as f64 / (b - a) as f64 };
-        low + (high - low) * share
-    }
-
-    /// The places that make the estimate better: in the middle of long gaps between different sizes.
-    fn next(&self, known: &BTreeMap<usize, f64>, count: usize) -> Vec<usize> {
-        let pairs = known.iter().zip(known.iter().skip(1));
-        let mut gaps: Vec<(f64, usize)> = pairs
-            .filter(|(a, b)| b.0 - a.0 > 1)
-            .map(|(a, b)| ((b.0 - a.0 - 1) as f64 * ((b.1 - a.1).abs() + 0.1 * (a.1 + b.1)), (a.0 + b.0) / 2))
-            .collect();
-        // The ends have a neighbor on one side only.
-        let last = self.0.len() - 1;
-        if let (Some((a, low)), Some((b, high))) = (known.first_key_value(), known.last_key_value()) {
-            gaps.extend([(*a as f64 * low, 0), ((last - b) as f64 * high, last)].into_iter().filter(|g| g.0 > 0.0));
+    /// Places in the middle of parts that need about the same number of bytes. The first `PAIRS` of them are from all
+    /// parts of the video.
+    fn first(&self, count: usize) -> Vec<usize> {
+        let step = (0..self.all.len()).map(|i| self.mass(i)).sum::<f64>() / count as f64;
+        let (mut sum, mut found) = (0.0, vec![]);
+        for i in 0..self.all.len() {
+            sum += self.mass(i);
+            if sum >= step * (found.len() as f64 + 0.5) && found.len() < count {
+                found.push(i);
+            }
         }
-        gaps.sort_by(|a, b| b.0.total_cmp(&a.0));
-        gaps.into_iter().take(count).map(|g| g.1).collect()
+        let early = |k: usize| (0..PAIRS).any(|p| (p * 2 + 1) * found.len() / (PAIRS * 2) == k);
+        let (a, b): (Vec<_>, Vec<_>) = found.iter().enumerate().partition(|(k, _)| early(*k));
+        a.into_iter().chain(b).map(|(_, i)| *i).collect()
+    }
+
+    /// How different two places are, in time and in the size of the original.
+    fn apart(&self, i: usize, k: usize, count: usize) -> f64 {
+        let time = (i as f64 - k as f64) * count as f64 / self.all.len() as f64;
+        time.powi(2) + (3.0 * (self.level[i] - self.level[k])).powi(2)
+    }
+
+    /// The size of the original, with a part that every place needs.
+    fn base(&self, i: usize) -> f64 {
+        self.all[i].weight + self.mean * 0.1
+    }
+
+    /// The bytes per second at a place: the original there, times how much the pieces near it grew. `known` has the
+    /// bytes per second at some places. The piece `without` does not count.
+    fn rate(&self, i: usize, known: &BTreeMap<usize, f64>, without: Option<usize>) -> f64 {
+        let (sum, all) = known.iter().filter(|(k, _)| Some(**k) != without).fold((0.0, 0.0), |(sum, all), (k, rate)| {
+            let near = 1.0 / (self.apart(i, *k, known.len()) + 0.05);
+            (sum + near * rate / self.base(*k), all + near)
+        });
+        if all > 0.0 { sum / all * self.base(i) } else { 0.0 }
+    }
+
+    /// The size of the whole video.
+    fn total(&self, known: &BTreeMap<usize, f64>) -> f64 {
+        (0..self.all.len()).map(|i| self.rate(i, known, None) * self.all[i].long).sum()
+    }
+
+    /// How far the size probably is from the real one, as a part of it. Each piece is compared with what the others
+    /// say about its place.
+    fn doubt(&self, known: &BTreeMap<usize, f64>) -> f64 {
+        let square: f64 = known.iter().map(|(i, rate)| (rate - self.rate(*i, known, Some(*i))).powi(2)).sum();
+        square.sqrt() / known.values().sum::<f64>().max(1.0)
+    }
+
+    /// The place that makes the estimate better: one that needs many bytes and is not like the ones in `used`.
+    fn next(&self, used: &[usize]) -> Option<usize> {
+        let new = |i: usize| used.iter().map(|k| self.apart(i, *k, used.len())).fold(f64::MAX, f64::min) * self.mass(i);
+        (0..self.all.len()).filter(|i| !used.contains(i)).map(|i| (i, new(i))).max_by(|a, b| a.1.total_cmp(&b.1)).map(|n| n.0)
     }
 }
 
@@ -326,13 +359,13 @@ fn workers(job: &Job, (w, h): (u32, u32), fps: f64) -> (usize, usize) {
     };
     // Large pictures need much memory, and many pixels per second take long.
     let pixels = w as f64 * h as f64;
-    let most = if pixels > 2_500_000.0 { 3 } else if pixels * fps > 45_000_000.0 { 6 } else { 10 };
+    let most = if pixels > 2_500_000.0 { 3 } else if pixels * fps > 45_000_000.0 && !is_slow(job) { 6 } else { 10 };
     let all = all.clamp(1, most);
     (all, (threads * 3 / 2).div_ceil(all).max(2))
 }
 
-/// The bytes per second of a piece. An MPG is made in two ways, and the whole file keeps the smaller one. The second
-/// number is for the other way.
+/// The bytes per second of a piece. Some formats are made in two ways, and the second number is for the other way.
+/// An MPG is the smaller one of two files. WebM and AV1 pieces use a fast mode, and some also the real one.
 type Rates = (f64, Option<f64>);
 
 /// The pieces that were made in both ways, added up.
@@ -346,10 +379,29 @@ impl Other {
         }
     }
 
-    /// The size of the smaller file as a part of the first one.
-    fn share(&self) -> f64 {
-        if self.0 > 0.0 { (self.1 / self.0).min(1.0) } else { 1.0 }
+    /// The size of the new file as a part of the first way. `smaller` is true if the job keeps the smaller file.
+    fn share(&self, smaller: bool) -> f64 {
+        let share = if self.0 > 0.0 { self.1 / self.0 } else { 1.0 };
+        if smaller { share.min(1.0) } else { share }
     }
+}
+
+/// The options for the fast mode of a slow encoder. Its files are larger, by nearly the same part everywhere in a video.
+fn fast_mode(args: &[String]) -> Option<Vec<String>> {
+    let coder = args.iter().position(|a| a == "libvpx-vp9" || a == "libaom-av1")?;
+    let mut fast = args.to_vec();
+    let speed = fast.iter().position(|a| a.starts_with("-cpu-used"))?;
+    fast[speed + 1] = "8".into();
+    match fast.iter().position(|a| a.starts_with("-deadline")) {
+        Some(at) => fast[at + 1] = "realtime".into(),
+        None => drop(fast.splice(coder + 1..coder + 1, ["-usage".into(), "realtime".into()])),
+    }
+    Some(fast)
+}
+
+/// True if the pieces of this job use the fast mode.
+fn is_slow(job: &Job) -> bool {
+    job.to.id == "webm" || job.shrinks() && job.settings.num(Num::VideoCodec) == 3
 }
 
 /// Encodes pieces until the time is over. Returns nothing if the whole work would end soon, so that it is better
@@ -359,20 +411,23 @@ fn sampled(job: &Job, places: &Places, workers: usize, start: Instant, rate: &(d
         first: Vec<usize>,
         known: BTreeMap<usize, f64>,
         other: Other,
-        busy: Vec<usize>,
-        started: usize,
-        longest: Duration,
+        /// All places that are done or in work.
+        used: Vec<usize>,
+        /// The time that the pieces in one way took together, and their number.
+        took: (Duration, u32),
         whole: bool,
     }
-    let seconds: f64 = places.0.iter().map(|p| p.long).sum();
-    let soon = match job.to.id {
-        "webm" | "ogv" => LATER,
-        "mpg" => SOON * 2 / 3,
-        _ => SOON,
+    let seconds: f64 = places.all.iter().map(|p| p.long).sum();
+    let slow = is_slow(job);
+    let (soon, last) = match job.to.id {
+        _ if slow => (LATER, LAST_SLOW),
+        "ogv" => (LATER, LAST_SLOW),
+        "mpg" => (SOON * 2 / 3, LAST * 2 / 3),
+        _ => (SOON, LAST),
     };
-    let mut first = places.middles(workers.max(FEW));
+    let mut first = places.first(workers.max(6));
     first.reverse();
-    let work = Mutex::new(Work { first, known: BTreeMap::new(), other: Other::default(), busy: vec![], started: 0, longest: Duration::ZERO, whole: false });
+    let work = Mutex::new(Work { first, known: BTreeMap::new(), other: Other::default(), used: vec![], took: (Duration::ZERO, 0), whole: false });
     let lock = || work.lock().unwrap_or_else(|e| e.into_inner());
     let from = Instant::now();
     crate::engine::side_by_side(workers, workers, |_| {
@@ -380,37 +435,36 @@ fn sampled(job: &Job, places: &Places, workers: usize, start: Instant, rate: &(d
             let (i, both) = {
                 let mut w = lock();
                 let next = w.first.pop().or_else(|| {
-                    if w.whole || start.elapsed() + w.longest > soon {
+                    let end = start.elapsed() + w.took.0 / w.took.1.max(1);
+                    if w.whole || end > last || end > soon && places.doubt(&w.known) < CLOSE {
                         return None;
                     }
-                    // The pieces in work count as if they had the size between their neighbors.
-                    let mut all = w.known.clone();
-                    all.extend(w.busy.iter().map(|i| (*i, places.between(&w.known, *i))));
-                    places.next(&all, 1).first().copied()
+                    places.next(&w.used)
                 });
                 let Some(i) = next else { return Ok(()) };
-                w.busy.push(i);
-                w.started += 1;
-                (i, w.started % 3 == 1)
+                w.used.push(i);
+                (i, if slow { w.used.len() <= PAIRS } else { w.used.len() % 3 == 1 })
             };
             let begin = Instant::now();
-            let rates = rate(&places.0[i], both)?;
+            let rates = rate(&places.all[i], both)?;
             let mut w = lock();
-            w.busy.retain(|b| *b != i);
-            w.longest = w.longest.max(begin.elapsed());
+            if !(slow && both) {
+                w.took = (w.took.0 + begin.elapsed(), w.took.1 + 1);
+            }
             w.other.add(rates);
             w.known.insert(i, rates.0);
             // The seconds of video that the encoder makes in one second.
-            let speed = (w.known.len() + w.busy.len() / 2) as f64 * piece_length(job) / from.elapsed().as_secs_f64();
+            let half = (w.used.len() - w.known.len()) / 2;
+            let speed = (w.known.len() + half) as f64 * piece_length(job) / from.elapsed().as_secs_f64();
             let left = soon.as_secs_f64() - start.elapsed().as_secs_f64();
-            if seconds / speed / SLOWER < left {
+            if seconds / speed * if slow { SLOW } else { SLOWER.recip() } < left {
                 w.whole = true;
                 w.first.clear();
             }
         }
     })?;
     let w = work.into_inner().unwrap_or_else(|e| e.into_inner());
-    Ok((!w.whole).then(|| places.total(&w.known) * w.other.share()))
+    Ok((!w.whole).then(|| places.total(&w.known) * w.other.share(job.to.id == "mpg")))
 }
 
 /// The places of a video, or of the part that the user chose.
@@ -469,7 +523,9 @@ fn rate_of(job: &Job, file: &Path, log: Option<(&Path, &str)>, seconds: f64) -> 
 /// Encodes a piece of the video, at another quality if there is one, and returns its bytes per second.
 /// `both` also makes it in the other way, if there is one.
 fn piece(job: &Job, p: &Probe, at: f64, quality: Option<u32>, threads: usize, both: bool) -> Res<Rates> {
-    let seconds = piece_length(job).min(p.seconds - at).max(0.1);
+    // The real mode of a slow encoder gets a short piece, and the fast one gets the same.
+    let long = piece_length(job) * if both && is_slow(job) { 0.5 } else { 1.0 };
+    let seconds = long.min(p.seconds - at).max(0.1);
     let mut options = *job.options;
     options.range = Some((at, at + seconds));
     // The size limit counts for the whole file.
@@ -494,27 +550,40 @@ fn piece(job: &Job, p: &Probe, at: f64, quality: Option<u32>, threads: usize, bo
         let make = |args: &[String]| make_as(args, &log, &out);
         let mut args = plan(copy);
         // Both ways at the same time.
-        let (mut result, second) = std::thread::scope(|scope| {
-            let plain = plain_mpeg(&args).filter(|_| both);
-            let (log, out) = (log.with_extension("2.log"), out.with_extension("2.mpg"));
-            let second = plain.map(|p| scope.spawn({ let make_as = &make_as; move || make_as(&p, &log, &out) }));
-            (make(&args), second.and_then(|s| s.join().ok()?.ok()))
-        });
+        let ways = |args: &[String]| -> Res<Rates> {
+            let (one, other) = match fast_mode(args) {
+                Some(fast) => (fast, Some(args.to_vec())),
+                None => (args.to_vec(), plain_mpeg(args)),
+            };
+            std::thread::scope(|scope| {
+                let (log, out) = (log.with_extension("2.log"), out.with_extension(format!("2.{}", job.to.exts[0])));
+                let make_as = &make_as;
+                let second = other.clone().filter(|_| both).map(|o| scope.spawn(move || make_as(&o, &log, &out)));
+                let first = make(&one);
+                let second = second.and_then(|s| s.join().ok()?.ok());
+                // One way can fail.
+                match (first, second, other) {
+                    (Ok(a), b, _) => Ok((a, b)),
+                    (Err(_), Some(b), _) => Ok((b, Some(b))),
+                    (Err(_), None, Some(o)) => make(&o).map(|b| (b, Some(b))),
+                    (Err(e), ..) => Err(e),
+                }
+            })
+        };
+        let mut result = ways(&args);
         if result.is_err() {
             job.check()?;
             args = plan(&[]);
-            result = make(&args);
+            result = ways(&args);
         }
-        if let Some(plain) = plain_mpeg(&args) {
-            let second = second.or_else(|| result.as_ref().err().and_then(|_| make(&plain).ok()));
-            return Ok((result.or_else(|e| second.ok_or(e))?, second));
-        }
-        // Without the pictures that would follow, this encoder uses a little less, most of all at low quality.
+        // Without the pictures that would follow, this encoder uses a little less.
         let less = match wish.rate {
-            Rate::Quality(q) if coder(&args) == "h264" => 1.018 + (90.0 - q as f64).max(0.0) * 0.0009,
+            Rate::Quality(_) if coder(&args) == "h264" => 1.05,
             _ => 1.0,
         };
-        return result.map(|r| (r * less, None));
+        // The real mode of VP9 plans further ahead than the short piece is long, and also uses a little less.
+        let other = if coder(&args) == "vp9" { 1.02 } else { 1.0 };
+        return result.map(|r| (r.0 * less, r.1.map(|o| o * other)));
     } else {
         convert(&piece)?;
     }
@@ -528,13 +597,13 @@ pub fn quality_for_limit(job: &Job, most: Duration) -> Res<Option<(u32, f64)>> {
     let (p, track) = known(job, job.src, &|_| true)?;
     let limit = job.options.limit_bytes() as f64;
     let places = places(job, &p, &track);
-    let first = places.spread(FEW);
+    let first = places.first(FEW);
     let (workers, threads) = workers(job, p.size().unwrap_or((1920, 1080)), p.video().and_then(Stream::fps).unwrap_or(30.0));
     let size_at = |quality: u32| -> Res<f64> {
-        let rates = crate::engine::side_by_side(workers, first.len(), |i| piece(job, &p, places.0[first[i]].at, Some(quality), threads, i % 2 == 0))?;
+        let rates = crate::engine::side_by_side(workers, first.len(), |i| piece(job, &p, places.all[first[i]].at, Some(quality), threads, i < PAIRS))?;
         let mut other = Other::default();
         rates.iter().for_each(|r| other.add(*r));
-        Ok(places.total(&first.iter().copied().zip(rates.iter().map(|r| r.0)).collect()) * other.share())
+        Ok(places.total(&first.iter().copied().zip(rates.iter().map(|r| r.0)).collect()) * other.share(job.to.id == "mpg"))
     };
     // The pieces only estimate the size, so the file needs some room.
     let fits = |size: f64| size <= limit * 0.93;
@@ -667,25 +736,41 @@ mod tests {
     use super::*;
 
     #[test]
-    fn places_between_pieces() {
-        let place = |weight| Place { item: 0, at: 0.0, long: 2.0, weight };
-        let places = Places::new([5.0, 1.0, 3.0, 2.0, 4.0].map(place).into());
-        assert_eq!(places.0.iter().map(|p| p.weight).collect::<Vec<_>>(), [1.0, 2.0, 3.0, 4.0, 5.0]);
-        assert_eq!((places.spread(6), places.spread(3)), (vec![0, 1, 2, 3, 4], vec![0, 2, 4]));
-        let known = BTreeMap::from([(0, 10.0), (4, 50.0)]);
-        assert_eq!(places.total(&known), 2.0 * (10.0 + 20.0 + 30.0 + 40.0 + 50.0));
-        assert_eq!(places.next(&known, 4), [2]);
-        assert!(Places::new(places.0.into_iter().take(2).collect()).next(&BTreeMap::from([(0, 1.0), (1, 1.0)]), 4).is_empty());
+    fn places_take_their_size_from_similar_ones() {
+        let places = |weights: &[f64]| Places::new(weights.iter().map(|w| Place { item: 0, at: 0.0, long: 2.0, weight: *w }).collect());
+        // The new video always has half the size.
+        let same = places(&[1000.0; 10]);
+        assert_eq!(same.total(&BTreeMap::from([(2, 500.0), (7, 500.0)])).round(), 10_000.0);
+        // In the second half it has the double size.
+        let two = same.total(&BTreeMap::from([(1, 500.0), (3, 500.0), (6, 2000.0), (8, 2000.0)]));
+        assert!((two / 25_000.0 - 1.0).abs() < 0.1, "{two}");
+        // The first places are from all parts, and the next ones are far from them or have another size.
+        let mut first = same.first(5);
+        assert_eq!(first, [0, 2, 6, 8, 4]);
+        first.sort();
+        assert_eq!(same.first(20).len(), 10);
+        let loud = places(&[100.0, 100.0, 100.0, 5000.0, 100.0, 100.0]);
+        assert_eq!(loud.next(&[0, 5]), Some(3));
+        assert_eq!(loud.next(&[0, 1, 2, 3, 4, 5]), None);
+        assert_eq!(places(&[]).total(&BTreeMap::new()), 0.0);
+    }
+
+    #[test]
+    fn slow_encoders_have_a_fast_mode() {
+        let args = |t: &str| t.split(' ').map(String::from).collect::<Vec<_>>();
+        assert_eq!(fast_mode(&args("-c:v:0 libvpx-vp9 -deadline:v:0 good -cpu-used:v:0 4")), Some(args("-c:v:0 libvpx-vp9 -deadline:v:0 realtime -cpu-used:v:0 8")));
+        assert_eq!(fast_mode(&args("-c:v libaom-av1 -cpu-used 6")), Some(args("-c:v libaom-av1 -usage realtime -cpu-used 8")));
+        assert_eq!(fast_mode(&args("-c:v libx264 -preset fast")), None);
     }
 
     #[test]
     fn the_smaller_way_to_make_a_file_counts() {
         let mut other = Other::default();
-        assert_eq!(other.share(), 1.0);
+        assert_eq!(other.share(true), 1.0);
         [(100.0, Some(80.0)), (300.0, Some(200.0)), (900.0, None)].into_iter().for_each(|r| other.add(r));
-        assert_eq!(other.share(), 0.7);
+        assert_eq!(other.share(true), 0.7);
         other.add((100.0, Some(900.0)));
-        assert_eq!(other.share(), 1.0);
+        assert_eq!((other.share(true), other.share(false)), (1.0, 2.36));
     }
 
     #[test]
