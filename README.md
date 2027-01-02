@@ -36,7 +36,7 @@ The format menu opens when you add files. "Ask for the format" in Settings, Conv
 
 The drop area shows a picture of each file with its name and size. Every picture keeps its own shape. One file fills the area, and more files get smaller until you need to scroll. Click a file to select it. Press Space for a large preview.
 
-The sidebar lists the recent files under the tool that made them, Convert or Compress. A list opens with its first file, and the arrow on a tool row folds it away. The cross on a file takes it off the list, and the cross on a tool row empties that list. The files stay on your disk. The details sidebar on the right is about the selected file:
+The sidebar lists the recent files under the tool that made them. A list opens with its first file, and the arrow on a tool row folds it away. The cross on a file takes it off the list, and the cross on a tool row empties that list. The files stay on your disk. The details sidebar on the right is about the selected file:
 
 - Preview: the image, the PDF page or the video frame. Drag the line on the picture to compare before and after. For images and videos this works before you convert. For a video, Morphite converts one second at the time of the slider and shows its first frame. In the large preview, the mouse wheel zooms up to 1600%, and dragging moves the picture.
 - Play and stop: videos and sounds play in the preview of every tool, also in the large one. Merge plays the merged result with its shape, fades and volumes before you make it, with up to 30 frames per second. The sound is off until you click the loudspeaker or move its slider, and Morphite remembers the volume. A sound without a cover shows how loud it is, and a click on it goes to that moment.
@@ -124,13 +124,15 @@ A drawing belongs to the page of its file, so it moves along when you turn the f
 
 A video opens in the same editor, with the same tools and a timeline below the picture. The timeline shows each clip with small pictures and the loudness of its sound, and the drawings above them. A click or a drag on it goes to that moment.
 
-- The icons above the timeline are Split (S), Delete left (Q), Delete right (W), Duplicate (Ctrl+D) and Delete. Rest the mouse on one to see its name. Delete left removes the part of the clip before the line, and Delete right the part after it.
+- The bar under the picture has the moment, the length, play, the loudness and the zoom of the preview.
+- The icons at the left above the timeline are Undo, Redo, Split (S), Delete left (Q), Delete right (W), Delete, Duplicate (Ctrl+D), Turn and Mirror. Rest the mouse on one to see its name. Delete left removes the part of the clip before the line, and Delete right the part after it.
+- The icons at the right are Snapping (N), the whole video (Shift+Z) and the zoom of the timeline. With snapping, what you drag stops at the line and at the ends of the clips. Ctrl and the mouse wheel over the timeline zoom it too. The wheel alone scrolls it.
+- The loudspeaker before the clips mutes the whole video.
+- Click a clip to see its options in four tabs. Video has the size and the place in the picture. Audio has the volume from 0 to 200%, a fade in and a fade out. Speed goes from 0.25x to 4x with the same pitch. You can also type the length that the clip should have, and its start and end in the file. Adjust has brightness, contrast and color strength. "Use for all" gives the options of a clip to all clips, and Reset sets them back.
 - Ctrl+C, Ctrl+X and Ctrl+V copy, cut and paste a clip. It goes between the two clips nearest to the line.
-- Right-click a clip or a drawing for all of these. Paste in this menu goes where you clicked.
+- Right-click a clip or a drawing for these actions. Paste in this menu goes where you clicked.
 - With a chosen text or drawing, all of these work on it and not on the clip. A click on an empty part of the timeline lets it go.
 - Drag a clip to move it. Drag one of its ends to make it shorter or longer. The parts of a video can also go between other videos.
-- Click a clip to see its options: start, end, speed from 0.25x to 4x with the same pitch, a turn, a mirror, brightness, contrast, color strength, and volume from 0 to 200%. "Use for all" gives all clips the same speed, look and volume, and Reset sets them back.
-- The plus and minus buttons, or Ctrl and the mouse wheel over the timeline, zoom it. The wheel alone scrolls it.
 - Left and Right go one frame, with Shift one second. Home and End go to the start and the end.
 
 A text or a drawing shows for five seconds from the current moment. Change its length and its fade in the options, choose "Whole video", or drag its bar and the ends of the bar in the timeline. A drawing stays with its part of the video when you move, trim or speed up the clip. Drawings on videos start with larger letters and thicker lines than on pages.
@@ -141,13 +143,37 @@ A crossfade or a fade through black goes between different clips. The parts of a
 
 Links and bookmarks inside the PDFs keep working. The slider for pages on a sheet ends at the number of pages you have, up to 16. An odd number becomes the next even one, so 5 pages get a sheet for 6. With more than one page on a sheet the links on the pages go away. Pages that you leave out are not in the new file. Morphite keeps the options for the next merge. "Reset all options" at the bottom of the details sets them back. It is there only if an option has changed, also in Convert and Compress. It does not change the bar, the pages of a file or the metadata.
 
-"Presets" next to it saves the format and all options under a name. Click a preset to use it again. Point at one to rename it, delete it, or save the current options in it. "Bring back" undoes the last deletion while the menu is open. Convert, Compress and each kind of merge have their own presets. A preset does not start the conversion.
+"Presets" next to it saves the format and all options under a name. Click a preset to use it again. Point at one to rename it, delete it, or save the current options in it. "Bring back" undoes the last deletion while the menu is open. Convert, Compress, Bulk edit and each kind of merge have their own presets. A preset does not start the conversion.
 
 On the command line, `--part` and `--turn` belong to the file before them, and `--set` takes an option by its name in `settings.txt`:
 
 ```
 morphite --merge --to pdf --name Trip --set merge_paper=2 --set merge_margin=10 a.pdf --part 1-3 photo.jpg --turn 90
 ```
+
+### Bulk edit
+
+Bulk edit makes the same changes to many files at once. The details sidebar has five tabs, and a dot marks each tab that changes something:
+
+| Tab | Options |
+|---|---|
+| Crop | A shape from 21:9 to 9:16 and the part of the picture that stays, a cut from each edge, turn, mirror |
+| Size | The longest side, the width, the height or a percentage. Smaller files keep their size, unless you turn on "Enlarge smaller files". |
+| Mark | A watermark from a text or a picture, with its place, width, opacity and angle. It can repeat over the whole picture. |
+| Names | A new name with the old name, a number or the date in it, find and replace, small or large letters |
+| Save | The format of the pictures (the same, JPG, PNG, WebP or AVIF), the quality, and the metadata |
+
+The preview shows the changes on the selected file, and the files in the middle show their new names. The changes happen in this order: turn, mirror, crop, size, watermark. Animated GIF and WebP pictures stay animated. Pictures and videos can get all changes. Other files, such as PDFs and sounds, only get new names.
+
+The new files are copies, and your own files stay as they are. A copy next to its original with the same name gets "-edited" at the end. "Rename the original files" in Names gives the files themselves the new names and makes no copies. "Undo the new names" brings the old ones back. Morphite never replaces another file.
+
+On the command line, `--set` takes the options by their names in `settings.txt`. This makes copies that are 1920 pixels wide at most, with a watermark and numbers:
+
+```
+morphite --bulk --out C:\pictures\web --set bulk_size_by=2 --set bulk_size=1920 --set bulk_mark=1 --set "bulk_mark_text=My name" --set "bulk_name=Trip {number}" photo1.jpg photo2.jpg
+```
+
+### The window
 
 Each sidebar has its own width. Drag its inner edge to change it, and double-click the edge to reset it. Both can be hidden. Rest the mouse on an icon to see its name.
 
@@ -163,7 +189,7 @@ These are the first shortcuts. You can change all of them except the last one in
 | Ctrl+K | Open the target menu |
 | Ctrl+1 to Ctrl+9 | Pick a row in the menu |
 | Tab | Next category |
-| Enter | Convert, compress or merge |
+| Enter | Convert, compress, merge or edit |
 | Esc | Close the menu, or cancel |
 | Space | Large preview |
 | K | Play or stop the preview |
@@ -171,7 +197,7 @@ These are the first shortcuts. You can change all of them except the last one in
 | Alt+Left, Alt+Right | Move the selected file in Merge |
 | Delete | Take the selected file off the list |
 | Ctrl+N | New conversion |
-| Alt+1, Alt+2, Alt+3 | Open Convert, Compress or Merge |
+| Alt+1, Alt+2, Alt+3, Alt+4 | Open Convert, Compress, Merge or Bulk edit |
 | Ctrl+B | Show or hide the sidebar |
 | Ctrl+D | Show or hide the details sidebar |
 | Ctrl+, | Settings |
@@ -292,8 +318,8 @@ The installer is the same file as the program. It installs when its name contain
 ## Code
 
 - `src/formats.rs`: the format list and the rules for what converts to what
-- `src/engine/`: one file per group of formats, `merge.rs` for Merge, `pages.rs` for the pages of a merged PDF, `ink.rs` for the drawings on pages and videos, `draft.rs` for the preview of a merge, `options.rs` for the options, `preview.rs` for thumbnails, file details and the expected size, `parts.rs` for downloads and `setup.rs` for the installer
-- `src/ui/`: the window, drawn with Direct2D on the CPU. `gallery.rs` is the file view, `panel.rs` is the details sidebar, `editor.rs` is the editor of a merge and `film.rs` is the timeline of a video
+- `src/engine/`: one file per group of formats, `merge.rs` for Merge, `bulk.rs` for Bulk edit, `pages.rs` for the pages of a merged PDF, `ink.rs` for the drawings on pages and videos, `draft.rs` for the preview of a merge, `options.rs` for the options, `preview.rs` for thumbnails, file details and the expected size, `parts.rs` for downloads and `setup.rs` for the installer
+- `src/ui/`: the window, drawn with Direct2D on the CPU. `gallery.rs` is the file view, `panel.rs` is the details sidebar, `bulk.rs` has the options of Bulk edit, `editor.rs` is the editor of a merge and `film.rs` is the timeline of a video
 - `src/keys.rs`: the shortcuts
 
 ## Credits

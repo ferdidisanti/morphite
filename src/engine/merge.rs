@@ -16,11 +16,18 @@ pub struct Touch {
     pub contrast: i32,
     pub vivid: i32,
     pub mirror: bool,
+    /// The size of the picture in the frame in percent, and its place from -100 to 100.
+    pub zoom: i32,
+    pub x: i32,
+    pub y: i32,
+    /// How long the sound fades in and out, in tenths of a second.
+    pub rise: i32,
+    pub fall: i32,
 }
 
 impl Default for Touch {
     fn default() -> Self {
-        Touch { speed: 100, volume: 100, light: 0, contrast: 0, vivid: 0, mirror: false }
+        Touch { speed: 100, volume: 100, light: 0, contrast: 0, vivid: 0, mirror: false, zoom: 100, x: 0, y: 0, rise: 0, fall: 0 }
     }
 }
 
@@ -160,6 +167,7 @@ fn merge_here(items: &[Item], name: &str, plan: &Plan, cancel: &AtomicBool, prog
         work: work.0.clone(),
         settings,
         options: &options,
+        edits: None,
         cancel,
         progress,
     };
@@ -196,7 +204,7 @@ fn join_pages(job: &Job, items: &[Item]) -> Res<Option<String>> {
             std::fs::create_dir_all(work.join("out")).map_err(err("Cannot write to the output folder"))?;
             let options = super::Options::default();
             let report = |p: f32| (job.progress)((i as f32 + p * 0.9) / count);
-            let part = Job { src: f, from, to: pdf, stem: "part".into(), work: work.clone(), settings: job.settings, options: &options, cancel: job.cancel, progress: &report };
+            let part = Job { src: f, from, to: pdf, stem: "part".into(), work: work.clone(), settings: job.settings, options: &options, edits: None, cancel: job.cancel, progress: &report };
             super::dispatch(&part)?;
             part.out()
         };

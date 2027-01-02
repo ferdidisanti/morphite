@@ -15,7 +15,8 @@ use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
 const USAGE: &str = "Usage: morphite --to FORMAT | --compress [--under KB] [--lossless] [--codec h264|h265|av1]
        [--out FOLDER] [--strip] [--quiet] [--office] [--quality 10-100] [--size PIXELS] [--width PIXELS]
        [--height PIXELS] [--fps N] [--kbps N] [--dpi N] [--limit MB] [--range FIRST-LAST] FILE...
-       morphite --merge --to FORMAT [--name NAME] [--set OPTION=VALUE] FILE [--part 1-3,8|0:05-1:20] [--turn 90] FILE...";
+       morphite --merge --to FORMAT [--name NAME] [--set OPTION=VALUE] FILE [--part 1-3,8|0:05-1:20] [--turn 90] FILE...
+       morphite --bulk [--out FOLDER] [--strip] [--set OPTION=VALUE] FILE...";
 
 fn set_axis(options: &mut Options, axis: Axis) -> bool {
     options.axis = axis;
@@ -49,7 +50,7 @@ fn command_line(args: Vec<String>) -> ExitCode {
         let _ = AttachConsole(ATTACH_PARENT_PROCESS);
     }
     let mut settings = settings::Settings::default();
-    let (mut to, mut compress, mut merge, mut files) = (None, false, false, vec![]);
+    let (mut to, mut compress, mut merge, mut bulk, mut files) = (None, false, false, false, vec![]);
     let mut options = Options::default();
     let (mut name, mut parts) = (String::new(), vec![]);
     let mut args = args.into_iter();
@@ -75,6 +76,7 @@ fn command_line(args: Vec<String>) -> ExitCode {
             "--quality" | "--size" | "--width" | "--height" | "--fps" | "--kbps" | "--dpi" | "--limit" | "--under" => {}
             "--compress" => compress = true,
             "--merge" => merge = true,
+            "--bulk" => bulk = true,
             "--range" => {
                 let range = args.next();
                 let ends = range.as_deref().and_then(|r| r.split_once('-'));
@@ -119,8 +121,8 @@ fn command_line(args: Vec<String>) -> ExitCode {
             _ => files.push(PathBuf::from(a)),
         }
     }
-    // One of the two, not both.
-    if files.is_empty() || to.is_some() == compress || merge && compress {
+    // One of them, not two.
+    if files.is_empty() || to.is_some() as u8 + compress as u8 + bulk as u8 != 1 || merge && to.is_none() || bulk && !engine::bulk::active(&settings) {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     }
@@ -128,7 +130,22 @@ fn command_line(args: Vec<String>) -> ExitCode {
         options.quality = settings.num(settings::Num::Quality) as u32;
     }
     let failed = AtomicBool::new(false);
-    let plan = engine::Plan { to, options, settings };
+    if bulk && settings.on(settings::Flag::BulkRename) {
+        let files: Vec<PathBuf> = files.iter().map(|f| std::path::absolute(f).unwrap_or(f.clone())).collect();
+        let pairs: Vec<_> = files.iter().zip(engine::bulk::names(&files, &settings)).map(|(f, n)| (f.clone(), f.with_file_name(n.1))).collect();
+        for done in engine::bulk::rename(&pairs) {
+            match done {
+                Ok(new) => println!("{}", new.display()),
+                Err(e) => {
+                    failed.store(true, Ordering::Relaxed);
+                    eprintln!("{e}");
+                }
+            }
+        }
+        return if failed.into_inner() { ExitCode::FAILURE } else { ExitCode::SUCCESS };
+    }
+    let names = bulk.then(|| engine::bulk::names(&files, &settings).into_iter().map(|n| n.0).collect());
+    let plan = engine::Plan { to, options, settings, names };
     if merge {
         let mut items: Vec<_> = files.into_iter().map(|path| engine::merge::Item { path, ..Default::default() }).collect();
         for (after, part, turn) in parts {

@@ -1,6 +1,6 @@
 //! The editor of a merged video: its clips, the timeline below the picture, and the times of the drawings.
 
-use super::editor::{self, Dial, Do, InkTool};
+use super::editor::{self, Dial, Do, InkTool, Row};
 use super::gfx::{Align::*, Canvas, Color, Font::*, Rect, rect};
 use super::loader::Want;
 use super::panel;
@@ -10,6 +10,7 @@ use crate::engine::ink::{self, Ink};
 use crate::engine::media;
 use crate::engine::preview::clock;
 use crate::engine::merge::{Item, Kind, Touch};
+use crate::settings::Flag;
 use std::path::PathBuf;
 
 /// A part of a video in the timeline. The same file can have several.
@@ -79,6 +80,9 @@ pub struct Film {
     pub long: f64,
     pub fade: f64,
     pub always: bool,
+    /// The open tab of the options for a clip, and the one for a drawing.
+    pub tab: usize,
+    pub ink_tab: usize,
     /// The timeline without its buttons, from the last paint.
     pub area: Rect,
     /// 1 shows the whole video. `left` is the second at the left end.
@@ -89,16 +93,18 @@ pub struct Film {
 
 impl Default for Film {
     fn default() -> Self {
-        Film { cuts: vec![], clip: None, long: 5.0, fade: 0.0, always: false, area: Rect::default(), zoom: 1.0, left: 0.0, haul: None }
+        Film { cuts: vec![], clip: None, long: 5.0, fade: 0.0, always: false, tab: 0, ink_tab: 0, area: Rect::default(), zoom: 1.0, left: 0.0, haul: None }
     }
 }
 
 /// The shortest clip and the shortest drawing in seconds.
 const LEAST: f64 = 0.2;
 const HEAD: f32 = 42.0;
-const RULER: f32 = 20.0;
-const LANE: f32 = 22.0;
-const CLIP: f32 = 58.0;
+const RULER: f32 = 26.0;
+const LANE: f32 = 25.0;
+const CLIP: f32 = 84.0;
+/// The space for the button at the left of the clips.
+const SIDE: f32 = 36.0;
 /// The space at both ends of the timeline.
 const PAD: f32 = 16.0;
 const MOST_ZOOM: f64 = 60.0;
@@ -500,17 +506,28 @@ impl State {
 
     /// Runs a button of the video editor. Returns false if it is not one.
     pub fn act_film(&mut self, what: Do) -> bool {
+        let tabs_of_clip = tabs(self).0.len() == 4;
         match what {
             Do::Split => self.split(),
             Do::CutLeft => self.cut_side(false),
             Do::CutRight => self.cut_side(true),
             Do::TurnClip => self.change_clip(|c| c.turn = (c.turn + 1) % 4),
             Do::Mirror => self.change_clip(|c| c.touch.mirror = !c.touch.mirror),
-            Do::PlainClip => self.change_clip(|c| (c.turn, c.touch) = (0, Touch::default())),
+            Do::PlainClip => {
+                let tab = self.editor.film.tab;
+                self.change_clip(|c| give(tab, &Cut::whole(c.file.clone()), c));
+            }
+            Do::Tab(i) => {
+                let film = &mut self.editor.film;
+                *if tabs_of_clip { &mut film.tab } else { &mut film.ink_tab } = i;
+                self.editor.options_at = 0.0;
+            }
+            Do::WholeFilm => (self.editor.film.zoom, self.editor.film.left) = (1.0, 0.0),
             Do::AllClips => {
                 if let Some(i) = self.clip_now().filter(|_| self.cut_now()) {
                     let one = self.editor.film.cuts[i].clone();
-                    self.editor.film.cuts.iter_mut().for_each(|c| (c.turn, c.touch) = (one.turn, one.touch));
+                    let tab = self.editor.film.tab;
+                    self.editor.film.cuts.iter_mut().for_each(|c| give(tab, &one, c));
                     self.cut_done();
                 }
             }
@@ -522,6 +539,24 @@ impl State {
             _ => return false,
         }
         true
+    }
+
+    /// True if the open tab changes the clip.
+    pub fn tab_changed(&self) -> bool {
+        let Some(cut) = self.clip_now().and_then(|i| self.cuts().get(i).cloned()) else { return false };
+        let mut plain = cut.clone();
+        give(self.editor.film.tab, &Cut::whole(cut.file.clone()), &mut plain);
+        plain != cut
+    }
+
+    /// True if the picture of the clip is larger or smaller than the frame, so that it can move.
+    fn clip_moves(&self) -> bool {
+        let Some(cut) = self.clip_now().and_then(|i| self.cuts().get(i).cloned()) else { return false };
+        let t = cut.touch;
+        let turn = cut.turn + self.parts.get(&cut.file).map_or(0, |p| p.1);
+        let ratio = self.facts.get(&cut.file).map_or(0.0, |f| if turn % 2 == 0 { f.ratio } else { 1.0 / f.ratio.max(0.01) });
+        let other = self.merged_frame().is_some_and(|((w, h), _)| (ratio * h as f32 / w.max(1) as f32 - 1.0).abs() >= 0.01);
+        (t.zoom, t.x, t.y) != (100, 0, 0) || other
     }
 
     /// Changes the time of the chosen drawing as one step.
@@ -539,7 +574,7 @@ impl State {
 
     /// True if this number belongs to a clip.
     pub fn clip_dial(&self, dial: Dial) -> bool {
-        matches!(dial, Dial::Speed | Dial::Loud | Dial::Light | Dial::Contrast | Dial::Vivid | Dial::From | Dial::To)
+        matches!(dial, Dial::Speed | Dial::Loud | Dial::Light | Dial::Contrast | Dial::Vivid | Dial::From | Dial::To | Dial::Zoom | Dial::X | Dial::Y | Dial::Rise | Dial::Fall | Dial::Span)
     }
 
     pub fn save_clip(&mut self) {
@@ -557,6 +592,12 @@ impl State {
                 Dial::Light => cut.touch.light as f32,
                 Dial::Contrast => cut.touch.contrast as f32,
                 Dial::Vivid => cut.touch.vivid as f32,
+                Dial::Zoom => cut.touch.zoom as f32,
+                Dial::X => cut.touch.x as f32,
+                Dial::Y => cut.touch.y as f32,
+                Dial::Rise => cut.touch.rise as f32 / 10.0,
+                Dial::Fall => cut.touch.fall as f32 / 10.0,
+                Dial::Span => track.len as f32,
                 Dial::From => track.from as f32,
                 _ => track.to as f32,
             });
@@ -599,6 +640,13 @@ impl State {
             Dial::Light => c.touch.light = whole(-100, 100),
             Dial::Contrast => c.touch.contrast = whole(-100, 100),
             Dial::Vivid => c.touch.vivid = whole(-100, 100),
+            Dial::Zoom => c.touch.zoom = whole(10, 400),
+            Dial::X => c.touch.x = whole(-100, 100),
+            Dial::Y => c.touch.y = whole(-100, 100),
+            Dial::Rise => c.touch.rise = ((value * 10.0).round() as i32).clamp(0, 600),
+            Dial::Fall => c.touch.fall = ((value * 10.0).round() as i32).clamp(0, 600),
+            // The speed that gives the clip this length.
+            Dial::Span => c.touch.speed = (((track.to - track.from) / value.max(0.01) as f64 * 100.0).round() as i32).clamp(25, 400),
             Dial::From => c.from = second.clamp(0.0, (track.to - least).max(0.0)),
             _ => c.to = if second >= seconds - 0.05 { f64::INFINITY } else { second.max(track.from + least) },
         };
@@ -622,6 +670,10 @@ impl State {
             // Half and double the speed are at the same distance from the middle.
             Dial::Speed => (value / 25.0).log2() / 4.0,
             Dial::Loud => value / 200.0,
+            // The size as it is stands in the middle.
+            Dial::Zoom if value < 100.0 => (value - 10.0) / 180.0,
+            Dial::Zoom => 0.5 + (value - 100.0) / 600.0,
+            Dial::Rise | Dial::Fall => value / 5.0,
             Dial::Long => ((value - 0.5) / 29.5).max(0.0).sqrt(),
             Dial::Fade => value / 3.0,
             _ => (value + 100.0) / 200.0,
@@ -638,7 +690,10 @@ impl State {
                 v => near(v, if v < 100.0 { 5.0 } else { 10.0 }),
             },
             Dial::Loud => near(part * 200.0, 5.0),
-            Dial::Light | Dial::Contrast | Dial::Vivid => near(part * 200.0 - 100.0, 5.0),
+            Dial::Zoom if (part - 0.5).abs() < 0.02 => 100.0,
+            Dial::Zoom => near(if part < 0.5 { 10.0 + part * 180.0 } else { 100.0 + (part - 0.5) * 600.0 }, 5.0),
+            Dial::Rise | Dial::Fall => near(part * 5.0, 0.1),
+            Dial::Light | Dial::Contrast | Dial::Vivid | Dial::X | Dial::Y => near(part * 200.0 - 100.0, 5.0),
             Dial::Long => near(0.5 + part * part * 29.5, if part < 0.5 { 0.1 } else { 0.5 }),
             Dial::Fade => near(part * 3.0, 0.1),
             _ => return None,
@@ -668,7 +723,7 @@ impl State {
 
     /// The height of the timeline with its buttons.
     pub fn film_height(&self) -> f32 {
-        HEAD + RULER + self.lanes().clamp(1, 3) as f32 * LANE + 6.0 + CLIP + 12.0
+        HEAD + RULER + self.lanes().clamp(1, 3) as f32 * LANE + 6.0 + CLIP + 20.0
     }
 
     fn film_plan(&self) -> Option<Plan> {
@@ -775,6 +830,9 @@ impl State {
 
     /// A time close to an end of a clip or to the current place becomes the same.
     fn snap_time(&self, plan: &Plan, t: f64) -> f64 {
+        if !self.settings.on(Flag::EditorSnap) {
+            return t;
+        }
         let ends = plan.clips.iter().map(|c| c.0.start).chain([plan.end, self.place()]);
         let near = ends.min_by(|a, b| (a - t).abs().total_cmp(&(b - t).abs()));
         near.filter(|n| (n - t).abs() * plan.k < 6.0).unwrap_or(t)
@@ -789,7 +847,14 @@ impl State {
         let area = self.editor.film.area;
         let by = (x - haul.down) as f64 / plan.k;
         match haul.grab {
-            Grab::Seek => self.seek(plan.time(area, x)),
+            Grab::Seek => {
+                let t = plan.time(area, x);
+                // The line stops at the ends of clips and drawings.
+                let ends = plan.clips.iter().map(|c| c.0.start).chain(plan.bars.iter().flat_map(|b| [b.span.0, b.span.1]));
+                let near = ends.min_by(|a, b| (a - t).abs().total_cmp(&(b - t).abs()));
+                let snap = near.filter(|n| self.settings.on(Flag::EditorSnap) && (n - t).abs() * plan.k < 5.0);
+                self.seek(snap.unwrap_or(t));
+            }
             _ if !haul.moved => {}
             Grab::Clip(_) => {}
             Grab::Edge(i, end) => {
@@ -903,11 +968,31 @@ impl State {
         self.scroll_film(0.0);
     }
 
+    /// Sets how much of the video the timeline shows, from all of it (0) to the least (1).
+    pub fn show_film(&mut self, part: f32) {
+        let zoom = MOST_ZOOM.powf(part.clamp(0.0, 1.0) as f64);
+        self.zoom_film(zoom / self.editor.film.zoom, None);
+    }
+
     pub fn scroll_film(&mut self, by: f32) {
         let Some(plan) = self.film_plan() else { return };
         let film = &mut self.editor.film;
         let shown = (film.area.w - PAD * 2.0).max(1.0) as f64 / plan.k;
         film.left = (film.left + by as f64 / plan.k).clamp(0.0, (plan.end - shown).max(0.0));
+    }
+}
+
+/// Gives a clip the values that a tab of the options has for another one.
+fn give(tab: usize, from: &Cut, to: &mut Cut) {
+    let (a, b) = (from.touch, &mut to.touch);
+    match tab {
+        0 => {
+            (b.zoom, b.x, b.y, b.mirror) = (a.zoom, a.x, a.y, a.mirror);
+            to.turn = from.turn;
+        }
+        1 => (b.volume, b.rise, b.fall) = (a.volume, a.rise, a.fall),
+        2 => b.speed = a.speed,
+        _ => (b.light, b.contrast, b.vivid) = (a.light, a.contrast, a.vivid),
     }
 }
 
@@ -924,13 +1009,103 @@ fn stills(seconds: f64) -> u32 {
 /// The height of the small pictures in pixels.
 pub const STILL: u32 = 96;
 
+/// The height of the bar below the picture.
+pub const PLAYER: f32 = 42.0;
+
+/// The bar below the picture: the time, the button that plays, the sound and the zoom of the picture.
+pub fn player(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect) {
+    let y = r.y + 6.0;
+    let end = s.tracks().map_or(0.0, |t| t.1);
+    let now = panel::precise(s.place());
+    let wide = panel::number_width(c, s, &now, Knob::Place, false).max(54.0);
+    panel::number(c, hits, s, r.x + 14.0 + wide, y + 3.0, &now, Knob::Place, false);
+    let middle = r.x + r.w / 2.0;
+    let left = r.x + 14.0 + wide + 8.0;
+    if middle - 26.0 - left > 60.0 {
+        c.text(&format!("/  {}", panel::precise(end)), rect(left, y, 80.0, 30.0), Regular, 12.5, Left, c.t.ink(DIM));
+    }
+    let b = rect(middle - 20.0, y, 40.0, 30.0);
+    let hover = hits.add(b, Hit::Play);
+    if hover {
+        c.fill(b, small_radius(c), c.t.ink(0.10));
+    }
+    c.icon(if s.playing.is_some() { glyph::STOP } else { glyph::PLAY }, b, 15.0, c.t.ink(if hover { 1.0 } else { TEXT }));
+    let mut right = r.x + r.w - 12.0;
+    let room = right - middle - 34.0;
+    let fit = rect(right - 38.0, y + 1.0, 38.0, 28.0);
+    let hover = hits.add(fit, Hit::LookZoom(0));
+    if hover {
+        c.fill(fit, small_radius(c), c.t.ink(0.10));
+    }
+    c.text("Fit", fit, Regular, 12.5, Center, c.t.ink(if s.lens.zoom > 1.0 || hover { TEXT } else { DIM }));
+    right -= 42.0;
+    if room > editor::ZOOM + 90.0 {
+        editor::zoom(c, s, hits, right, y - 2.0);
+        right -= editor::ZOOM + 10.0;
+    }
+    if right - middle - 34.0 > panel::VOLUME {
+        panel::volume(c, s, hits, right, y + 1.0);
+    } else {
+        icon_button(c, hits, rect(right - 30.0, y + 1.0, 30.0, 28.0), if s.volume() == 0 { glyph::MUTE } else { glyph::VOLUME }, 14.0, Hit::Mute);
+    }
+}
+
+/// The tabs of the options for the chosen clip or drawing, and which one is open.
+pub fn tabs(s: &State) -> (&'static [&'static str], usize) {
+    let e = &s.editor;
+    match (e.target(), e.tool) {
+        (Some(_), _) | (_, InkTool::Draw(_)) => (&["Style", "Time"], e.film.ink_tab),
+        (None, InkTool::Select) if e.film.clip.is_some_and(|i| i < s.cuts().len()) => (&["Video", "Audio", "Speed", "Adjust"], e.film.tab),
+        _ => (&[], 0),
+    }
+}
+
+/// The options of the open tab of a clip.
+pub fn clip_tab(s: &State) -> Vec<Row> {
+    let slider = |name, dial| Row::Slider(name, dial);
+    let mut rows = match s.editor.film.tab {
+        0 => {
+            let mut rows = vec![slider("Size", Dial::Zoom)];
+            // A picture that fills the frame exactly has no other place.
+            if s.clip_moves() {
+                rows.extend([slider("Left and right", Dial::X), slider("Up and down", Dial::Y)]);
+            }
+            rows
+        }
+        1 => vec![slider("Volume", Dial::Loud), slider("Fade in", Dial::Rise), slider("Fade out", Dial::Fall)],
+        2 => vec![slider("Speed", Dial::Speed), Row::Ends],
+        // Turn and mirror are above the timeline.
+        _ => vec![slider("Brightness", Dial::Light), slider("Contrast", Dial::Contrast), slider("Color strength", Dial::Vivid)],
+    };
+    rows.push(Row::Acts);
+    if s.editor.film.tab == 1 {
+        rows.push(Row::Switch("Level all clips", "Every clip plays equally loud.", Flag::MergeLevel));
+    }
+    rows
+}
+
+/// What the options say about the new video while nothing is chosen.
+pub fn facts(s: &State) -> Vec<Row> {
+    let mut rows = vec![Row::Fact("Clips", s.cuts().len().to_string())];
+    if let Some((_, end)) = s.tracks() {
+        rows.push(Row::Fact("Length", panel::precise(end)));
+    }
+    if let Some(((w, h), fps)) = s.merged_frame() {
+        rows.push(Row::Fact("Size", format!("{w} x {h}")));
+        rows.push(Row::Fact("Frame rate", format!("{} fps", (fps * 100.0).round() / 100.0)));
+    }
+    rows.push(Row::Note("Click a clip to change its picture, its sound and its speed."));
+    rows
+}
+
 /// Draws the timeline with its buttons.
 pub fn timeline(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
     hits.add(area, Hit::Modal);
     c.fill(area, 0.0, editor::panel_color(c));
     c.fill(rect(area.x, area.y, area.w, 1.0), 0.0, c.t.ink(0.13));
     head(c, s, hits, rect(area.x, area.y, area.w, HEAD));
-    let body = rect(area.x, area.y + HEAD, area.w, area.h - HEAD);
+    c.fill(rect(area.x, area.y + HEAD - 1.0, area.w, 1.0), 0.0, c.t.ink(0.07));
+    let body = rect(area.x + SIDE, area.y + HEAD, area.w - SIDE, area.h - HEAD);
     s.editor.film.area = body;
     if s.editor.film.haul.is_none() {
         s.scroll_film(0.0);
@@ -945,6 +1120,16 @@ pub fn timeline(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
             s.scroll_film(x - body.x - 60.0);
         }
     }
+    // The sound of all clips.
+    if let Some((_, r)) = plan.clips.first() {
+        let mute = s.settings.on(Flag::MergeMute);
+        let b = rect(area.x + 10.0, r.y + r.h / 2.0 - 14.0, 28.0, 28.0);
+        let hover = hits.add(b, Hit::Toggle(Flag::MergeMute));
+        if hover {
+            c.fill(b, small_radius(c), c.t.ink(0.10));
+        }
+        c.icon(if mute { glyph::MUTE } else { glyph::VOLUME }, b, 13.0, if mute { c.t.accent.alpha(1.0) } else { c.t.ink(if hover { TEXT } else { DIM }) });
+    }
     let over = hits.add(body, Hit::Slide(Knob::Track));
     let (mx, my) = s.editor.mouse;
     let haul = s.editor.film.haul;
@@ -954,46 +1139,45 @@ pub fn timeline(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
         None => None,
     };
     c.clip(body);
-    // The ruler.
+    // The ruler, with four short lines between two times.
     let step = step_of(plan.k);
-    let mut n = (plan.left / step).floor().max(0.0);
-    while n * step <= plan.end + 1e-6 {
-        let x = plan.x(body, n * step);
+    let mut n = (plan.left / step * 5.0).floor().max(0.0) as i64;
+    while n as f64 * step / 5.0 <= plan.end + 1e-6 {
+        let t = n as f64 * step / 5.0;
+        let x = plan.x(body, t);
         if x > body.x + body.w {
             break;
         }
-        c.fill(rect(x, body.y + 12.0, 1.0, 6.0), 0.0, c.t.ink(0.22));
-        let text = if step < 1.0 { panel::precise(n * step + 1e-6) } else { clock(n * step) };
+        let long = n % 5 == 0;
+        c.fill(rect(x, body.y + 4.0, 1.0, if long { 10.0 } else { 4.0 }), 0.0, c.t.ink(if long { 0.26 } else { 0.16 }));
         // The last text must not be cut in half.
-        if x + 34.0 < body.x + body.w {
-            c.text(&text, rect(x + 4.0, body.y + 2.0, 60.0, 16.0), Regular, 10.5, Left, c.t.ink(FAINT));
+        if long && x + 34.0 < body.x + body.w {
+            let text = if step < 1.0 { panel::precise(t + 1e-6) } else { clock(t) };
+            c.text(&text, rect(x + 5.0, body.y + 3.0, 60.0, 16.0), Regular, 10.5, Left, c.t.ink(FAINT));
         }
-        n += 1.0;
+        n += 1;
     }
     // The drawings.
-    let accent = c.t.accent.alpha(1.0);
-    if plan.bars.is_empty() {
-        let line = rect(body.x + PAD, body.y + RULER, body.w - PAD * 2.0, LANE - 2.0);
-        c.fill(line, 4.0, c.t.ink(0.03));
-        c.text("Texts and drawings get their time here", line.inset(8.0, 0.0), Regular, 11.0, Left, c.t.ink(FAINT));
-    }
+    let frame = c.t.ink(0.95);
     for b in &plan.bars {
         let (_, one) = &s.editor.inks[b.ink];
         let on = s.editor.target() == Some(b.ink);
         let hover = matches!(under, Some(Grab::Ink(i, _) | Grab::InkEdge(i, ..)) if i == b.ink);
         let paint = Color::rgb(one.color);
-        let radius = (b.r.h / 3.0).min(5.0);
-        c.fill(b.r, radius, c.t.base.mix(paint, if hover || on { 0.62 } else { 0.48 }).alpha(1.0));
-        c.stroke(b.r, radius, if on { accent } else { c.t.ink(0.2) });
+        let radius = (b.r.h / 4.0).min(5.0);
+        let back = c.t.base.mix(paint, if hover || on { 0.62 } else { 0.48 }).alpha(1.0);
+        c.fill(b.r, radius, back);
+        if !on {
+            c.stroke(b.r, radius, c.t.ink(0.2));
+        }
         if b.r.h > 14.0 {
             let name = if one.text.trim().is_empty() || one.kind == ink::Kind::Step { editor::kind_name(one.kind).into() } else { one.text.replace('\n', " ") };
             // The name stays in view while the bar is longer than the timeline.
-            let x = b.r.x.max(body.x) + 8.0;
-            let back = c.t.base.mix(paint, 0.55).alpha(1.0);
-            c.text(&name, rect(x, b.r.y, (b.r.x + b.r.w - x - 6.0).max(0.0), b.r.h), Regular, 11.0, Left, back.contrast());
+            let x = b.r.x.max(body.x) + 10.0;
+            c.text(&name, rect(x, b.r.y, (b.r.x + b.r.w - x - 8.0).max(0.0), b.r.h), Regular, 11.0, Left, back.contrast());
         }
-        if hover || on {
-            grips(c, b.r, if on { accent } else { c.t.ink(0.5) });
+        if on {
+            chosen(c, b.r, radius, frame);
         }
     }
     // The clips.
@@ -1003,23 +1187,18 @@ pub fn timeline(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
         if r.x > body.x + body.w || r.x + r.w < body.x {
             continue;
         }
-        let on = s.editor.film.clip == Some(i);
-        let hover = matches!(under, Some(Grab::Clip(j) | Grab::Edge(j, _)) if j == i);
         clip(c, s, &cuts[i], track, *r, body);
         if slot.is_some_and(|s| s.0 == i) {
             c.fill(*r, 6.0, c.t.base.alpha(0.6));
         }
-        if on {
-            c.stroke(r.inset(0.5, 0.5), 6.0, accent);
-            c.stroke(r.inset(1.5, 1.5), 5.0, accent);
-        } else if hover {
-            c.stroke(*r, 6.0, c.t.ink(0.6));
-        }
-        if on || hover {
-            grips(c, *r, if on { accent } else { WHITE });
+        if s.editor.film.clip == Some(i) {
+            chosen(c, *r, 6.0, frame);
+        } else if matches!(under, Some(Grab::Clip(j) | Grab::Edge(j, _)) if j == i) {
+            c.stroke(*r, 6.0, c.t.ink(0.5));
         }
     }
     if let Some((i, slot)) = slot {
+        let accent = c.t.accent.alpha(1.0);
         let x = match plan.clips.get(slot) {
             Some(next) => next.1.x - 1.5,
             None => plan.clips.last().map_or(0.0, |l| l.1.x + l.1.w + 0.5),
@@ -1031,11 +1210,13 @@ pub fn timeline(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
         c.fill(ghost, 6.0, c.t.accent.alpha(0.5));
         c.text(&file_name(&cuts[i]), ghost.inset(8.0, 0.0), Medium, 11.0, Center, WHITE);
     }
-    // The current place.
+    // The current place: a thin line with an open handle on the ruler.
     let x = plan.x(body, s.place());
     let ink = c.t.ink(TEXT);
-    c.fill(rect(x - 0.75, body.y + 6.0, 1.5, body.h - 12.0), 0.0, ink);
-    c.circle(x, body.y + 7.0, 5.0, ink);
+    c.fill(rect(x - 0.5, body.y + 16.0, 1.0, body.h - 24.0), 0.0, ink);
+    let handle = [(-5.0, 2.0), (5.0, 2.0), (5.0, 11.0), (0.0, 16.0), (-5.0, 11.0)];
+    c.fill(rect(x - 5.0, body.y + 2.0, 10.0, 9.0), 1.0, editor::panel_color(c));
+    c.sketch(x, body.y, &handle, true, 1.5, ink);
     c.unclip();
 }
 
@@ -1043,24 +1224,29 @@ fn file_name(cut: &Cut) -> String {
     cut.file.file_name().unwrap_or_default().to_string_lossy().into_owned()
 }
 
-/// The two ends that the mouse can pull.
-fn grips(c: &Canvas, r: Rect, ink: Color) {
-    if r.w < 14.0 || r.h < 8.0 {
+/// The frame around the chosen thing. The mouse can pull its thick ends.
+fn chosen(c: &Canvas, r: Rect, radius: f32, ink: Color) {
+    c.stroke(r.inset(0.5, 0.5), radius, ink);
+    c.stroke(r.inset(1.2, 1.2), radius - 1.0, ink);
+    if r.w < 16.0 || r.h < 8.0 {
         return;
     }
-    let h = (r.h * 0.45).min(20.0);
-    for x in [r.x + 3.0, r.x + r.w - 5.5] {
-        c.fill(rect(x, r.y + (r.h - h) / 2.0, 2.5, h), 1.2, ink);
+    let h = (r.h * 0.4).min(22.0);
+    for x in [r.x, r.x + r.w - 6.0] {
+        c.fill(rect(x, r.y + 1.0, 6.0, r.h - 2.0), radius.min(3.0), ink);
+        c.fill(rect(x + 2.25, r.y + (r.h - h) / 2.0, 1.5, h), 0.7, ink.contrast().alpha(0.6));
     }
 }
 
-/// Small pictures along a clip, how loud it is, its name and what the user changed.
+/// The name and the length of a clip, small pictures along it, and how loud it is.
 fn clip(c: &mut Canvas, s: &mut State, cut: &Cut, track: &Track, r: Rect, view: Rect) {
-    const SOUND: f32 = 16.0;
+    const NAME: f32 = 18.0;
+    const SOUND: f32 = 20.0;
     let facts = s.facts.get(&cut.file).map_or((0.0, 0.0), |f| (f.seconds, f.ratio));
     let (seconds, ratio) = (facts.0.max(0.1), if facts.1 > 0.0 { facts.1 } else { 1.7 });
-    c.fill(r, 6.0, c.t.base.mix(c.t.ink, 0.16).alpha(1.0));
-    let film = rect(r.x, r.y, r.w, r.h - SOUND);
+    let paint = c.t.base.mix(c.t.accent, 0.34).alpha(1.0);
+    c.fill(r, 6.0, paint);
+    let film = rect(r.x, r.y + NAME, r.w, r.h - NAME - SOUND);
     let count = stills(seconds);
     let wide = (film.h * ratio).max(8.0);
     let second = |x: f32| track.from + ((x - r.x) / r.w.max(1.0)) as f64 * (track.to - track.from);
@@ -1073,62 +1259,67 @@ fn clip(c: &mut Canvas, s: &mut State, cut: &Cut, track: &Track, r: Rect, view: 
                 let place = rect(x, film.y, wide, film.h);
                 let left = x.max(view.x);
                 let part = rect(left, film.y, (x + wide).min(r.x + r.w).min(view.x + view.w) - left, film.h);
-                c.picture_part(b, place, film, part, 5.0);
+                c.picture_part(b, place, film, part, 0.0);
             }
             Some(None) => {}
             None => s.wants.push(Want::Still(cut.file.clone(), n, ((n as f64 + 0.5) / count as f64 * seconds * 1000.0) as u32)),
         }
         x += wide;
     }
-    // The loudness.
+    let t = cut.touch;
+    // The loudness, with its fades.
     match s.waves.get(&cut.file) {
         Some(all) if !all.is_empty() => {
-            let volume = cut.touch.volume as f32 / 100.0;
-            let low = r.y + r.h - 2.0;
+            let volume = if s.settings.on(Flag::MergeMute) { 0.0 } else { t.volume as f32 / 100.0 };
+            let (rise, fall) = (t.rise as f32 / 10.0, t.fall as f32 / 10.0);
+            let low = r.y + r.h - 3.0;
             let mut x = r.x.max(view.x);
             while x < (r.x + r.w - 2.0).min(view.x + view.w) {
                 let at = |x: f32| ((second(x) / seconds * all.len() as f64) as usize).min(all.len() - 1);
                 let loud = all[at(x)..=at(x + 2.0)].iter().fold(0.0f32, |a, b| a.max(*b));
-                let h = (loud * volume).min(1.0) * (SOUND - 4.0);
-                c.fill(rect(x, low - h.max(1.0), 1.5, h.max(1.0)), 0.0, c.t.ink(0.5));
+                let own = (x - r.x) / r.w.max(1.0) * track.len as f32;
+                let part = |now: f32, long: f32| if long > 0.0 { (now / long).min(1.0) } else { 1.0 };
+                let h = (loud * volume * part(own, rise) * part(track.len as f32 - own, fall)).min(1.0) * (SOUND - 6.0);
+                c.fill(rect(x, low - h.max(1.0), 1.5, h.max(1.0)), 0.0, c.t.ink(0.6));
                 x += 2.0;
             }
         }
         Some(_) => {}
         None => s.wants.push(Want::Wave(cut.file.clone())),
     }
-    let t = cut.touch;
-    let mut words = vec![];
+    let mut words = vec![file_name(cut), panel::precise(track.len + 1e-6)];
     if t.speed != 100 {
         words.push(format!("{}x", t.speed as f64 / 100.0));
     }
     if t.volume != 100 {
         words.push(if t.volume == 0 { "Muted".into() } else { format!("{}% sound", t.volume) });
     }
-    let text = std::iter::once(file_name(cut)).chain(words).collect::<Vec<_>>().join("  ");
-    let left = r.x.max(view.x) + 5.0;
-    let w = (c.measure(&text, Medium, 10.5) + 12.0).min(r.x + r.w - left - 5.0);
-    if w > 26.0 {
-        let pill = rect(left, r.y + 5.0, w, 17.0);
-        c.fill(pill, 4.0, BLACK.alpha(0.6));
-        c.text(&text, pill.inset(6.0, 0.0), Medium, 10.5, Left, WHITE.alpha(0.95));
+    let left = r.x.max(view.x) + 9.0;
+    let room = (r.x + r.w).min(view.x + view.w) - left - 9.0;
+    // Without room for everything, the name stays.
+    while words.len() > 1 && c.measure(&words.join("   "), Medium, 10.5) > room {
+        words.pop();
+    }
+    if room > 16.0 {
+        c.text(&words.join("   "), rect(left, r.y, room, NAME), Medium, 10.5, Left, c.t.ink(0.92));
     }
 }
 
-/// The buttons above the timeline.
 /// Draws the picture of an action into the middle of `r`.
 pub fn action_icon(c: &mut Canvas, what: Do, r: Rect, ink: Color) {
     let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+    let line = |points: &[(f32, f32)]| c.sketch(x, y, points, false, 1.4, ink);
     let icon = match what {
         Do::Split | Do::CutLeft | Do::CutRight => {
-            c.sketch(x, y, &[(0.0, -7.0), (0.0, 7.0)], false, 1.5, ink);
+            line(&[(0.0, -7.0), (0.0, 7.0)]);
             for (side, gone) in [(-1.0, what == Do::CutLeft), (1.0, what == Do::CutRight)] {
                 if gone {
-                    // A cross where the part goes away.
-                    c.sketch(x, y, &[(side * 3.2, -2.3), (side * 7.8, 2.3)], false, 1.4, ink);
-                    c.sketch(x, y, &[(side * 3.2, 2.3), (side * 7.8, -2.3)], false, 1.4, ink);
+                    // Dots where the part goes away.
+                    for (a, b) in [((3.2, -4.6), (4.4, -4.6)), ((7.0, -4.6), (7.0, -3.4)), ((7.0, -0.8), (7.0, 0.8)), ((7.0, 3.4), (7.0, 4.6)), ((3.2, 4.6), (4.4, 4.6))] {
+                        line(&[(side * a.0, a.1), (side * b.0, b.1)]);
+                    }
                 } else {
-                    c.sketch(x, y, &[(side * 3.0, -4.0), (side * 7.0, -4.0), (side * 7.0, 4.0), (side * 3.0, 4.0)], false, 1.4, ink);
+                    line(&[(side * 3.0, -4.6), (side * 7.0, -4.6), (side * 7.0, 4.6), (side * 3.0, 4.6)]);
                 }
             }
             return;
@@ -1136,10 +1327,30 @@ pub fn action_icon(c: &mut Canvas, what: Do, r: Rect, ink: Color) {
         Do::Double => {
             // A clip with a plus next to it.
             c.sketch(x, y, &[(-7.0, -5.0), (-1.0, -5.0), (-1.0, 5.0), (-7.0, 5.0)], true, 1.4, ink);
-            c.sketch(x, y, &[(2.0, 0.0), (8.0, 0.0)], false, 1.4, ink);
-            c.sketch(x, y, &[(5.0, -3.0), (5.0, 3.0)], false, 1.4, ink);
-            return;
+            line(&[(2.0, 0.0), (8.0, 0.0)]);
+            return line(&[(5.0, -3.0), (5.0, 3.0)]);
         }
+        Do::Mirror => {
+            line(&[(0.0, -7.0), (0.0, -4.2)]);
+            line(&[(0.0, -1.4), (0.0, 1.4)]);
+            line(&[(0.0, 4.2), (0.0, 7.0)]);
+            c.sketch(x, y, &[(-2.8, -4.5), (-2.8, 4.5), (-7.5, 4.5)], true, 1.4, ink);
+            return c.sketch(x, y, &[(2.8, -4.5), (2.8, 4.5), (7.5, 4.5)], true, 1.4, ink);
+        }
+        Do::Snap => {
+            // A magnet.
+            line(&[(-5.5, -6.0), (-5.5, 0.5), (-4.0, 4.0), (0.0, 5.8), (4.0, 4.0), (5.5, 0.5), (5.5, -6.0), (2.0, -6.0), (2.0, 0.3), (0.0, 2.2), (-2.0, 0.3), (-2.0, -6.0), (-5.5, -6.0)]);
+            line(&[(-5.5, -2.8), (-2.0, -2.8)]);
+            return line(&[(2.0, -2.8), (5.5, -2.8)]);
+        }
+        Do::WholeFilm => {
+            line(&[(-7.5, -5.0), (-7.5, 5.0)]);
+            line(&[(7.5, -5.0), (7.5, 5.0)]);
+            line(&[(-4.8, 0.0), (4.8, 0.0)]);
+            line(&[(-2.4, -2.6), (-5.0, 0.0), (-2.4, 2.6)]);
+            return line(&[(2.4, -2.6), (5.0, 0.0), (2.4, 2.6)]);
+        }
+        Do::TurnClip => '\u{E7AD}',
         Do::Cut => '\u{E8C6}',
         Do::Copy => '\u{E8C8}',
         Do::Paste => '\u{E77F}',
@@ -1148,47 +1359,69 @@ pub fn action_icon(c: &mut Canvas, what: Do, r: Rect, ink: Color) {
     c.icon(icon, r, 13.0, ink);
 }
 
+/// The tools of the timeline. The left ones change the clips, and the right ones change the view.
 fn head(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect) {
-    let y = r.y + 7.0;
-    let mut x = r.x + 12.0;
-    panel::play_button(c, s, hits, rect(x, y, 40.0, 28.0));
-    x += 50.0;
-    let end = s.tracks().map_or(0.0, |t| t.1);
-    let now = panel::precise(s.place());
-    let wide = panel::number_width(c, s, &now, Knob::Place, false).max(50.0);
-    panel::number(c, hits, s, x + wide, y + 2.0, &now, Knob::Place, false);
-    x += wide + 6.0;
-    let of = format!("of {}", panel::precise(end));
-    let of_w = c.measure(&of, Regular, 12.0) + 14.0;
-    if r.w > 430.0 {
-        c.text(&of, rect(x, y, of_w, 28.0), Regular, 12.0, Left, c.t.ink(DIM));
-        x += of_w;
-    }
+    let y = r.y + 6.0;
+    let small = r.w < 560.0;
+    let w = if small { 28.0 } else { 33.0 };
+    let idle = s.running.is_none();
     let split = s.can_split();
-    let buttons = [(Do::Split, split), (Do::CutLeft, split), (Do::CutRight, split), (Do::Double, s.running.is_none()), (Do::Delete, s.can_delete())];
-    let w = if r.w >= 430.0 { 34.0 } else { 29.0 };
-    for (what, can) in buttons {
-        let b = rect(x, y, w, 28.0);
+    let clip = idle && s.editor.target().is_none() && s.clip_now().is_some();
+    let mirror = s.clip_now().and_then(|i| s.cuts().get(i).map(|c| c.touch.mirror)).unwrap_or(false);
+    let mut x = r.x + 9.0;
+    let line = |c: &Canvas, x: &mut f32| {
+        c.fill(rect(*x + 5.0, y + 7.0, 1.0, 16.0), 0.0, c.t.ink(0.14));
+        *x += 11.0;
+    };
+    let button = |c: &mut Canvas, hits: &mut Hits, x: f32, what: Do, icon: Option<char>, can: bool, on: bool| {
+        let b = rect(x, y, w - 1.0, 30.0);
         // The name also shows while the button has nothing to do.
         let hover = hits.add(b, Hit::Do(what)) && can;
         if hover {
             c.fill(b, small_radius(c), c.t.ink(0.10));
         }
-        action_icon(c, what, b, c.t.ink(if !can { 0.25 } else if hover { TEXT } else { DIM + 0.12 }));
-        x += w + 1.0;
-    }
-    let mut right = r.x + r.w - 12.0;
-    if right - x > panel::VOLUME + 70.0 {
-        for (icon, longer) in [(glyph::ADD, true), (glyph::LESS, false)] {
-            right -= 30.0;
-            icon_button(c, hits, rect(right, y, 28.0, 28.0), icon, 11.0, Hit::Do(Do::Longer(longer)));
+        let ink = if !can { c.t.ink(0.25) } else if on { c.t.accent.mix(c.t.ink, 0.12).alpha(1.0) } else { c.t.ink(if hover { TEXT } else { DIM + 0.14 }) };
+        match icon {
+            Some(icon) => c.icon(icon, b, 13.5, ink),
+            None => action_icon(c, what, b, ink),
         }
-        right -= 12.0;
+    };
+    for (what, icon, can) in s.steps() {
+        button(c, hits, x, what, Some(icon), can && idle, false);
+        x += w;
     }
-    if right - x > panel::VOLUME {
-        panel::volume(c, s, hits, right, y);
-    } else if right - x > 34.0 {
-        icon_button(c, hits, rect(right - 30.0, y, 30.0, 28.0), if s.volume() == 0 { glyph::MUTE } else { glyph::VOLUME }, 14.0, Hit::Mute);
+    line(c, &mut x);
+    for (what, can) in [(Do::Split, split), (Do::CutLeft, split), (Do::CutRight, split), (Do::Delete, s.can_delete())] {
+        button(c, hits, x, what, None, can, false);
+        x += w;
+    }
+    line(c, &mut x);
+    for (what, can, on) in [(Do::Double, idle, false), (Do::TurnClip, clip, false), (Do::Mirror, clip, clip && mirror)] {
+        if r.x + r.w - x < w * 3.0 {
+            break;
+        }
+        button(c, hits, x, what, None, can, on);
+        x += w;
+    }
+    let mut right = r.x + r.w - 9.0;
+    // In a narrow window the mouse wheel changes the zoom.
+    let long = if right - x > w * 4.0 + 110.0 { 96.0 } else { 0.0 };
+    if right - x > w * 4.0 + 10.0 {
+        right -= w;
+        button(c, hits, right, Do::Longer(true), Some(glyph::ADD), true, false);
+        if long > 0.0 {
+            let part = (s.editor.film.zoom.ln() / MOST_ZOOM.ln()) as f32;
+            panel::slider(c, hits, s, rect(right - long + 8.0, y + 13.0, long - 16.0, 4.0), &[part], 0, Knob::TrackZoom);
+            right -= long;
+        }
+        right -= w;
+        button(c, hits, right, Do::Longer(false), Some(glyph::LESS), true, false);
+    }
+    if right - x > w * 2.0 {
+        right -= w;
+        button(c, hits, right, Do::WholeFilm, None, s.editor.film.zoom > 1.0, false);
+        right -= w;
+        button(c, hits, right, Do::Snap, None, true, s.settings.on(Flag::EditorSnap));
     }
 }
 

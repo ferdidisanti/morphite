@@ -181,6 +181,13 @@ pub enum Dial {
     Vivid,
     From,
     To,
+    /// The size of its picture in the frame and its place, how long its sound fades, and its length.
+    Zoom,
+    X,
+    Y,
+    Rise,
+    Fall,
+    Span,
     /// Of a drawing on a video: how long it stays and how long it takes to appear.
     Long,
     Fade,
@@ -233,9 +240,15 @@ pub enum Do {
     CutRight,
     TurnClip,
     Mirror,
-    /// Takes the changes of a clip back, or gives them to all clips.
+    /// Takes the changes of a clip in the open tab back, or gives them to all clips.
     PlainClip,
     AllClips,
+    /// Opens a tab of the options.
+    Tab(usize),
+    /// Turns snapping in the timeline on or off.
+    Snap,
+    /// The timeline shows the whole video.
+    WholeFilm,
     /// A drawing shows for the whole video.
     Always(bool),
     /// Shows a shorter (true) or a longer part of the video in the timeline.
@@ -842,6 +855,11 @@ impl State {
         let kept = self.editor.inks.iter().filter(|i| !self.clears(all, i)).cloned().collect();
         self.editor.inks = kept;
         self.ink_changed();
+    }
+
+    /// Undo and redo with their icons, and if they have something to do.
+    pub fn steps(&self) -> [(Do, char, bool); 2] {
+        [(Do::Undo, glyph::UNDO, !self.editor.past.is_empty()), (Do::Redo, '\u{E7A6}', !self.editor.next.is_empty())]
     }
 
     /// Runs an action for the chosen drawing or clip. Returns false if it is not one.
@@ -1577,7 +1595,7 @@ pub const BAR: f32 = 64.0;
 const HIGH: f32 = 44.0;
 /// The size of a button of the bar.
 const BUTTON: f32 = 34.0;
-const ZOOM: f32 = 104.0;
+pub const ZOOM: f32 = 104.0;
 
 /// The document with everything around it.
 pub fn editor(c: &mut Canvas, s: &mut State, hits: &mut Hits) {
@@ -1599,19 +1617,21 @@ pub fn editor(c: &mut Canvas, s: &mut State, hits: &mut Hits) {
     let title = c.measure(&panel::preview_name(s), Medium, 14.0) + super::merge::TITLE_MORE + 12.0;
     // The title needs room to be read and clicked.
     let least = title.min(150.0);
-    let tools = BarParts::new(c, s, end - start - least, true);
+    // Below a video is its timeline. A very low window keeps its room for the picture.
+    let low = if film && s.settings.on(Flag::EditorPages) && c.h >= 420.0 { s.film_height() } else { 0.0 };
+    let tools = BarParts::new(c, s, end - start - least, true, low > 0.0);
     s.editor.top = (s.settings.on(Flag::EditorTop) && tools.w + least <= end - start).then(|| {
         ((left + c.w - right - tools.w) / 2.0).max(start + title).min(end - tools.w).round()
     });
-    // Below a video is its timeline. A very low window keeps its room for the picture.
-    let low = if film && s.settings.on(Flag::EditorPages) && c.h >= 420.0 { s.film_height() } else { 0.0 };
-    let high = high - low;
+    let below = low + if film { super::film::PLAYER } else { 0.0 };
+    let high = high - below;
     if film {
-        let bar = if s.editor.top.is_some() { 14.0 } else { BAR };
+        let bar = if s.editor.top.is_some() { 4.0 } else { BAR - 8.0 };
         panel::shot(c, s, hits, rect(24.0, TITLE_HEIGHT + 14.0, c.w - right - 48.0, (high - 14.0 - bar).max(40.0)), true);
         if s.edits() {
             s.editor.pages = vec![(0, s.lens.place)];
         }
+        super::film::player(c, s, hits, rect(0.0, c.h - below, c.w - right, below - low));
         if low > 0.0 {
             super::film::timeline(c, s, hits, rect(0.0, c.h - low, c.w - right, low));
         }
@@ -1637,8 +1657,8 @@ pub fn editor(c: &mut Canvas, s: &mut State, hits: &mut Hits) {
         return tool_row(c, s, hits, &tools, x, 5.0);
     }
     // Without room at the top the bar is at the bottom, and it has no button to move it.
-    let parts = BarParts::new(c, s, c.w - right - left - 26.0, !s.settings.on(Flag::EditorTop));
-    let r = rect(((left + c.w - right - parts.w) / 2.0).round() - 5.0, c.h - low - HIGH - 10.0, parts.w + 10.0, HIGH);
+    let parts = BarParts::new(c, s, c.w - right - left - 26.0, !s.settings.on(Flag::EditorTop), low > 0.0);
+    let r = rect(((left + c.w - right - parts.w) / 2.0).round() - 5.0, c.h - below - HIGH - if film { 2.0 } else { 10.0 }, parts.w + 10.0, HIGH);
     plate(c, hits, r);
     tool_row(c, s, hits, &parts, r.x + 5.0, r.y + 5.0);
 }
@@ -1698,7 +1718,7 @@ fn tool_icon(c: &mut Canvas, tool: InkTool, r: Rect, ink: Color) {
 }
 
 /// Less, the zoom in percent and more, in the middle of a place with a fixed width.
-fn zoom(c: &mut Canvas, s: &State, hits: &mut Hits, right: f32, y: f32) {
+pub fn zoom(c: &mut Canvas, s: &State, hits: &mut Hits, right: f32, y: f32) {
     const SIDE: f32 = 24.0;
     let text = format!("{}%", s.shown_zoom().round());
     let w = panel::number_width(c, s, &text, Knob::Zoom, false);
@@ -1746,9 +1766,8 @@ pub fn short_bar(c: &mut Canvas, s: &State, hits: &mut Hits, moves: bool) {
     zoom(c, s, hits, fit.x - 4.0, y);
 }
 
-/// The width of a line between buttons, of the tools with undo and redo, without the last two.
+/// The width of a line between buttons.
 const LINE: f32 = 13.0;
-const TOOLS_WIDTH: f32 = BUTTON * 7.0 + LINE;
 
 /// What the bar for a document shows, and its width.
 struct BarParts {
@@ -1757,23 +1776,28 @@ struct BarParts {
     page_w: f32,
     page: bool,
     zoom: bool,
+    /// A video has undo and redo above its timeline, and its zoom below the picture.
+    undo: bool,
+    fit: bool,
     switch: bool,
     w: f32,
 }
 
 impl BarParts {
-    fn new(c: &mut Canvas, s: &State, room: f32, switch: bool) -> Self {
+    fn new(c: &mut Canvas, s: &State, room: f32, switch: bool, timeline: bool) -> Self {
         let pages = s.draft.as_ref().map_or(0, |d| d.pages);
         let of = format!("/ {pages}");
         let of_w = c.measure(&of, Regular, 12.5);
         let page_w = c.measure(&pages.to_string(), Regular, 12.5).max(12.0) + 18.0 + of_w;
         // Without room the page goes first, then the zoom. Ctrl and the mouse wheel still work.
-        let mut w = TOOLS_WIDTH + LINE + BUTTON + if switch { BUTTON } else { 0.0 };
+        let (undo, fit) = (!timeline, !s.film());
+        let mut w = BUTTON * 5.0 + if undo { LINE + BUTTON * 2.0 } else { 0.0 };
+        w += if fit || switch { LINE } else { 0.0 } + BUTTON * (fit as u8 + switch as u8) as f32;
         let (with_page, with_zoom) = (page_w + 14.0 + LINE, ZOOM + LINE);
-        let zoom = w + with_zoom <= room;
+        let zoom = fit && w + with_zoom <= room;
         let page = !s.film() && w + with_zoom + with_page <= room;
         w += if zoom { with_zoom } else { 0.0 } + if page { with_page } else { 0.0 };
-        BarParts { of, of_w, page_w, page, zoom, switch, w }
+        BarParts { of, of_w, page_w, page, zoom, undo, fit, switch, w }
     }
 }
 
@@ -1806,17 +1830,23 @@ fn tool_row(c: &mut Canvas, s: &mut State, hits: &mut Hits, parts: &BarParts, mu
         let ink = press(c, hits, b, s.editor.tool == one, what);
         tool_icon(c, one, b, ink);
     }
-    split(c, &mut x);
-    for (what, icon, can) in [(Do::Undo, glyph::UNDO, !s.editor.past.is_empty()), (Do::Redo, '\u{E7A6}', !s.editor.next.is_empty())] {
-        let b = slot(&mut x);
-        // A text that has just begun counts as a step too.
-        let ink = if can { press(c, hits, b, false, what) } else { c.t.ink(0.2) };
-        c.icon(icon, b, 14.0, ink);
+    if parts.undo {
+        split(c, &mut x);
+        for (what, icon, can) in s.steps() {
+            let b = slot(&mut x);
+            // A text that has just begun counts as a step too.
+            let ink = if can { press(c, hits, b, false, what) } else { c.t.ink(0.2) };
+            c.icon(icon, b, 14.0, ink);
+        }
     }
-    split(c, &mut x);
-    let b = slot(&mut x);
-    let ink = press(c, hits, b, false, Do::Fit);
-    fit_icon(c, b, !s.editor.fit_wide, ink);
+    if parts.fit || parts.switch {
+        split(c, &mut x);
+    }
+    if parts.fit {
+        let b = slot(&mut x);
+        let ink = press(c, hits, b, false, Do::Fit);
+        fit_icon(c, b, !s.editor.fit_wide, ink);
+    }
     if parts.switch {
         let b = slot(&mut x);
         let ink = press(c, hits, b, false, Do::Bar);
@@ -1889,7 +1919,7 @@ pub fn own_spot(c: &mut Canvas, hits: &mut Hits, (x, y): Point, color: u32, on: 
 
 /// A part of the options.
 #[derive(Clone, PartialEq, Debug)]
-enum Row {
+pub enum Row {
     /// The pens or the shapes next to each other.
     Kinds(&'static [Kind]),
     /// The drawing as it will look.
@@ -1907,10 +1937,11 @@ enum Row {
     /// Two buttons that remove many drawings at once.
     Clear,
     Font,
-    /// The start and the end of a clip.
+    /// The length, the start and the end of a clip.
     Ends,
-    /// Turns and mirrors a clip.
-    ClipLook,
+    /// A switch with a line about it.
+    Switch(&'static str, &'static str, Flag),
+    Fact(&'static str, String),
     /// Takes the changes of a clip back, or gives them to all clips.
     Acts,
     /// Bold, italic, underline and strikethrough, then the sides.
@@ -1930,9 +1961,11 @@ impl Row {
             Row::Colors(count) | Row::Backdrop(count) => count.div_ceil(5) as f32 * SPOT + 10.0,
             Row::Slider(..) | Row::Number(..) => 58.0,
             Row::Pair(..) | Row::Takes | Row::Clear | Row::Font => 25.0 + 30.0 + 12.0,
-            Row::Letters | Row::ClipLook | Row::Acts => 30.0 + 14.0,
-            Row::Ends => 34.0 * 2.0 + 4.0,
-            Row::Note(_) => 88.0,
+            Row::Letters | Row::Acts => 30.0 + 14.0,
+            Row::Ends => 34.0 * 3.0 + 10.0,
+            Row::Switch(..) => 76.0,
+            Row::Fact(..) => 30.0,
+            Row::Note(text) => if text.len() > 80 { 88.0 } else { 50.0 },
         }
     }
 }
@@ -1960,10 +1993,10 @@ fn dial_text(s: &State, dial: Dial) -> String {
     let value = s.dial(dial);
     match dial {
         Dial::Speed => return format!("{}x", value / 100.0),
-        Dial::Light | Dial::Contrast | Dial::Vivid if value > 0.0 => return format!("+{value}"),
-        Dial::Light | Dial::Contrast | Dial::Vivid => return format!("{value}"),
-        Dial::Long | Dial::Fade => return format!("{} s", (value * 10.0).round() / 10.0),
-        Dial::From | Dial::To => return panel::precise(value as f64 + 1e-4),
+        Dial::Light | Dial::Contrast | Dial::Vivid | Dial::X | Dial::Y if value > 0.0 => return format!("+{value}"),
+        Dial::Light | Dial::Contrast | Dial::Vivid | Dial::X | Dial::Y => return format!("{value}"),
+        Dial::Long | Dial::Fade | Dial::Rise | Dial::Fall => return format!("{} s", (value * 10.0).round() / 10.0),
+        Dial::From | Dial::To | Dial::Span => return panel::precise(value as f64 + 1e-4),
         _ => {}
     }
     if dial == Dial::Size { format!("{} pt", (value * 10.0).round() / 10.0) } else { format!("{}%", value.round()) }
@@ -1974,8 +2007,10 @@ fn option_rows(s: &State) -> (Vec<Row>, Vec<Section>) {
     let e = &s.editor;
     let Some(kind) = e.kind() else {
         if e.tool != InkTool::Eraser {
-            let clip = e.film.clip.filter(|_| s.film()).and_then(|i| s.cuts().get(i).cloned());
-            let note = Row::Note(if s.film() { "Click a clip in the timeline to change its speed, colors and sound. Drag its ends to make it shorter, or drag the clip to another place. S splits it at the line." } else { "Click a drawing or a text to change it. Drag it to another place, or pull its corners. The Delete key removes it." });
+            if s.film() && e.film.clip.is_some() {
+                return (super::film::clip_tab(s), vec![]);
+            }
+            let first = if s.film() { super::film::facts(s) } else { vec![Row::Note("Click a drawing or a text to change it. Drag it to another place, or pull its corners. The Delete key removes it.")] };
             let mut rows = vec![Row::Backdrop(PREVIEWS.len() + s.settings.backdrops.len() + 1), Row::Number("Opacity", Num::PreviewOpacity)];
             // Behind a solid color there is nothing to blur.
             if s.settings.num(Num::PreviewOpacity) < 100 {
@@ -1983,23 +2018,20 @@ fn option_rows(s: &State) -> (Vec<Row>, Vec<Section>) {
             }
             let inside = format!("{}, {}%", color_name(s.settings.paint(Paint::Preview)), s.settings.num(Num::PreviewOpacity));
             let back = Section { group: Group::Backdrop, title: "Background", inside, rows };
-            let Some(clip) = clip else { return (vec![note], vec![back]) };
-            let t = clip.touch;
-            let colors = [("Brightness", Dial::Light), ("Contrast", Dial::Contrast), ("Color strength", Dial::Vivid)];
-            let time = format!("{}, {}", dial_text(s, Dial::Speed), panel::precise((s.dial(Dial::To) - s.dial(Dial::From)) as f64 / (t.speed as f64 / 100.0) + 1e-4));
-            let changed = (t.light, t.contrast, t.vivid, t.mirror, clip.turn) != (0, 0, 0, false, 0);
-            let picture = std::iter::once(Row::ClipLook).chain(colors.map(|(name, d)| Row::Slider(name, d))).collect();
-            let sections = vec![
-                Section { group: Group::ClipTime, title: "Time", inside: time, rows: vec![Row::Ends, Row::Slider("Speed", Dial::Speed)] },
-                Section { group: Group::ClipPicture, title: "Picture", inside: if changed { "Changed" } else { "As it is" }.into(), rows: picture },
-                Section { group: Group::ClipSound, title: "Sound", inside: dial_text(s, Dial::Loud), rows: vec![Row::Slider("Volume", Dial::Loud)] },
-                back,
-            ];
-            return (vec![Row::Acts], sections);
+            return (first, vec![back]);
         }
         let pair = Row::Pair("Erases", [("Whole drawing", !e.part, Do::Part(false)), ("Only a part", e.part, Do::Part(true))]);
         return (vec![pair, Row::Slider("Size", Dial::Size), Row::Takes, Row::Clear], vec![]);
     };
+    if s.film() && e.film.ink_tab == 1 {
+        let always = e.target().map_or(e.film.always, |i| e.inks[i].1.always);
+        let mut rows = vec![Row::Pair("Shows", [("For a time", !always, Do::Always(false)), ("Whole video", always, Do::Always(true))])];
+        if !always {
+            rows.push(Row::Slider("Length", Dial::Long));
+        }
+        rows.push(Row::Slider("Fade in and out", Dial::Fade));
+        return (rows, vec![]);
+    }
     let style = &e.styles[kind as usize];
     let cut = e.target().is_some_and(|i| e.inks[i].1.cut.is_some());
     let mut first = vec![];
@@ -2034,20 +2066,10 @@ fn option_rows(s: &State) -> (Vec<Row>, Vec<Section>) {
     }
     let colors = vec![Row::Colors(COLORS.len() + s.settings.mixed.len() + 1)];
     let inside = if cut { dial_text(s, Dial::Alpha) } else { format!("{}, {}", dial_text(s, Dial::Size), dial_text(s, Dial::Alpha)) };
-    let mut sections = vec![
+    let sections = vec![
         Section { group: Group::InkColor, title: "Color", inside: color_name(style.color), rows: colors },
         Section { group: Group::InkLook, title: "Style", inside, rows: look },
     ];
-    if s.film() {
-        let always = e.target().map_or(e.film.always, |i| e.inks[i].1.always);
-        let mut rows = vec![Row::Pair("Shows", [("For a time", !always, Do::Always(false)), ("Whole video", always, Do::Always(true))])];
-        if !always {
-            rows.push(Row::Slider("Length", Dial::Long));
-        }
-        rows.push(Row::Slider("Fade in and out", Dial::Fade));
-        let inside = if always { "Whole video".into() } else { dial_text(s, Dial::Long) };
-        sections.insert(0, Section { group: Group::InkTime, title: "Time", inside, rows });
-    }
     (first, sections)
 }
 
@@ -2151,14 +2173,14 @@ fn draw_rows(c: &mut Canvas, s: &mut State, hits: &mut Hits, rows: &[Row], x: f3
             Row::Number(name, num) => {
                 label(c, name, y);
                 let (range, value) = (num.range(), s.settings.num(*num));
-                panel::number(c, hits, s, x + w, y - 1.0, &range.show(value), Knob::Num(*num), false);
+                panel::number(c, hits, s, x + w, y + 24.0, &range.show(value), Knob::Num(*num), false);
                 let part = (value - range.min) as f32 / (range.max - range.min) as f32;
-                panel::slider(c, hits, s, rect(x + 8.0, y + 32.0, w - 16.0, 4.0), &[part], 0, Knob::Num(*num));
+                panel::slider(c, hits, s, rect(x + 8.0, y + 34.0, w - 78.0, 4.0), &[part], 0, Knob::Num(*num));
             }
             Row::Slider(name, dial) => {
                 label(c, name, y);
-                panel::number(c, hits, s, x + w, y - 1.0, &dial_text(s, *dial), Knob::Dial(*dial), false);
-                panel::slider(c, hits, s, rect(x + 8.0, y + 32.0, w - 16.0, 4.0), &[s.dial_part(*dial)], 0, Knob::Dial(*dial));
+                panel::number(c, hits, s, x + w, y + 24.0, &dial_text(s, *dial), Knob::Dial(*dial), false);
+                panel::slider(c, hits, s, rect(x + 8.0, y + 34.0, w - 78.0, 4.0), &[s.dial_part(*dial)], 0, Knob::Dial(*dial));
             }
             Row::Pair(name, items) => {
                 label(c, name, y);
@@ -2223,32 +2245,42 @@ fn draw_rows(c: &mut Canvas, s: &mut State, hits: &mut Hits, rows: &[Row], x: f3
                 }
             }
             Row::Ends => {
-                for (i, (name, dial)) in [("Start", Dial::From), ("End", Dial::To)].into_iter().enumerate() {
+                for (i, (name, dial)) in [("Length", Dial::Span), ("Start in the file", Dial::From), ("End in the file", Dial::To)].into_iter().enumerate() {
                     let y = y + i as f32 * 34.0;
                     c.text(name, rect(x, y, w, 28.0), Regular, 12.5, Left, c.t.ink(DIM + 0.15));
                     panel::number(c, hits, s, x + w, y + 2.0, &dial_text(s, dial), Knob::Dial(dial), false);
                 }
             }
-            Row::ClipLook | Row::Acts => {
-                let clip = s.clip_now().and_then(|i| s.cuts().get(i).cloned());
-                let mirror = clip.is_some_and(|c| c.touch.mirror);
-                let items = match row {
-                    Row::Acts => [("Reset", false, Do::PlainClip), ("Use for all", false, Do::AllClips)],
-                    _ => [("Turn right", false, Do::TurnClip), ("Mirror", mirror, Do::Mirror)],
-                };
+            Row::Acts => {
+                let items = [("Reset", s.tab_changed(), Do::PlainClip), ("Use for all", s.cuts().len() > 1, Do::AllClips)];
                 let wide = (w - 8.0) / 2.0;
-                for (i, (text, on, what)) in items.into_iter().enumerate() {
+                for (i, (text, can, what)) in items.into_iter().enumerate() {
                     let b = rect(x + i as f32 * (wide + 8.0), y, wide, 30.0);
-                    let hover = hits.add(b, Hit::Do(what));
-                    c.fill(b, small_radius(c), if on { c.t.accent.alpha(0.42) } else { c.t.ink(if hover { 0.13 } else { 0.06 }) });
-                    c.text(text, b, Regular, 12.5, Center, c.t.ink(TEXT));
+                    let hover = can && hits.add(b, Hit::Do(what));
+                    c.fill(b, small_radius(c), c.t.ink(if hover { 0.13 } else { 0.06 }));
+                    c.text(text, b, Regular, 12.5, Center, c.t.ink(if can { TEXT } else { 0.3 }));
                 }
+            }
+            Row::Switch(name, about, flag) => {
+                c.fill(rect(x - 15.0, y, w + 31.0, 1.0), 0.0, c.t.ink(0.08));
+                c.text(name, rect(x, y + 12.0, w - 50.0, 24.0), Regular, 12.5, Left, c.t.ink(TEXT));
+                toggle(c, hits, x + w, y + 13.0, s.settings.on(*flag), Hit::Toggle(*flag));
+                c.text(about, rect(x, y + 37.0, w, 20.0), Regular, 11.5, Left, c.t.ink(FAINT + 0.06));
+            }
+            Row::Fact(name, value) => {
+                label(c, name, y);
+                c.text(value, rect(x, y, w, 22.0), Regular, 12.5, Right, c.t.ink(TEXT));
             }
             Row::Note(text) => c.paragraph(text, rect(x, y, w, 80.0), 12.5, c.t.ink(DIM)),
         }
         y += row.height();
     }
     y
+}
+
+/// The name of the chosen drawing.
+fn one_name(e: &Editor) -> &'static str {
+    e.kind().map_or("", kind_name)
 }
 
 /// The options at the right side of the document, over the whole height of the window like the details.
@@ -2263,10 +2295,36 @@ fn options_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect) {
         (_, InkTool::Draw(k)) if SHAPES.contains(&k) => ("Shapes", kind_name(k)),
         (_, tool) => (tool.name(), ""),
     };
-    c.text("Options", rect(all.x + 16.0, 8.0, 90.0, 28.0), Medium, 14.0, Left, c.t.ink(TEXT));
-    let area = rect(all.x, TITLE_HEIGHT, all.w, all.h - TITLE_HEIGHT);
+    let film = s.film();
+    // A video has its tabs right below the name of what they change.
+    let title = match () {
+        _ if !film => "Options",
+        _ if clip.is_none() && e.kind().is_none() && e.tool == InkTool::Select => "Project",
+        _ if e.target().is_some() => one_name(e),
+        _ => name,
+    };
+    c.text(title, rect(all.x + 16.0, 8.0, 100.0, 28.0), Medium, 14.0, Left, c.t.ink(TEXT));
+    let mut area = rect(all.x, TITLE_HEIGHT, all.w, all.h - TITLE_HEIGHT);
+    let top = if film { 14.0 } else { 42.0 };
+    let tabs = if film { super::film::tabs(s) } else { (&[][..], 0) };
+    if !tabs.0.is_empty() {
+        let mut x = area.x + 6.0;
+        for (i, name) in tabs.0.iter().enumerate() {
+            let on = i == tabs.1;
+            let b = rect(x, area.y, c.measure(name, Medium, 13.0) + 20.0, 40.0);
+            let hover = hits.add(b, Hit::Do(Do::Tab(i)));
+            let ink = if on { c.t.accent.mix(c.t.ink, 0.12).alpha(1.0) } else { c.t.ink(if hover { TEXT } else { DIM + 0.1 }) };
+            c.text(name, b, Medium, 13.0, Center, ink);
+            if on {
+                c.fill(rect(b.x + 10.0, b.y + 37.5, b.w - 20.0, 2.0), 1.0, c.t.accent.alpha(1.0));
+            }
+            x += b.w;
+        }
+        c.fill(rect(area.x, area.y + 39.5, area.w, 1.0), 0.0, c.t.ink(0.08));
+        (area.y, area.h) = (area.y + 40.0, area.h - 40.0);
+    }
     let (first, sections) = option_rows(s);
-    let long = 42.0 + first.iter().map(Row::height).sum::<f32>() + sections.iter().map(|p| p.height(s)).sum::<f32>() + 4.0;
+    let long = top + first.iter().map(Row::height).sum::<f32>() + sections.iter().map(|p| p.height(s)).sum::<f32>() + 4.0;
     let e = &mut s.editor;
     e.options = area;
     e.options_room = (long - area.h).max(0.0);
@@ -2276,9 +2334,11 @@ fn options_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect) {
     c.clip(area);
     hits.range = Some((area.y, area.y + area.h));
     let mut y = area.y - at;
-    c.text(name, rect(x, y + 8.0, w, 26.0), Medium, 13.5, Left, c.t.ink(TEXT));
-    c.text(one, rect(x + 70.0, y + 8.0, w - 70.0, 26.0), Regular, 12.5, Right, c.t.ink(DIM + 0.1));
-    y = draw_rows(c, s, hits, &first, x, y + 42.0, w);
+    if !film {
+        c.text(name, rect(x, y + 8.0, w, 26.0), Medium, 13.5, Left, c.t.ink(TEXT));
+        c.text(one, rect(x + 70.0, y + 8.0, w - 70.0, 26.0), Regular, 12.5, Right, c.t.ink(DIM + 0.1));
+    }
+    y = draw_rows(c, s, hits, &first, x, y + top, w);
     for part in &sections {
         if panel::head(c, s, hits, x, &mut y, w, part.group, part.title, &part.inside) {
             y = draw_rows(c, s, hits, &part.rows, x, y, w) + 4.0;
@@ -2346,8 +2406,13 @@ pub fn tip(s: &State, what: Do) -> Option<String> {
         Do::CutRight => "Delete right  (W)",
         Do::Double => "Duplicate  (Ctrl+D)",
         Do::Delete => "Delete  (Delete)",
-        Do::PlainClip => "Take back the speed, the picture and the sound",
-        Do::AllClips => "Give all clips this speed, picture and sound",
+        Do::PlainClip => "Take back the changes of this tab",
+        Do::AllClips => "Give all clips the values of this tab",
+        Do::TurnClip => "Turn right",
+        Do::Mirror => "Mirror",
+        Do::Snap if s.settings.on(Flag::EditorSnap) => "Snapping: on  (N)",
+        Do::Snap => "Snapping: off  (N)",
+        Do::WholeFilm => "Show the whole video  (Shift+Z)",
         Do::Longer(true) => "Zoom in  (Ctrl and mouse wheel)",
         Do::Longer(false) => "Zoom out  (Ctrl and mouse wheel)",
         Do::Pages if s.film() && s.settings.on(Flag::EditorPages) => "Hide the timeline",

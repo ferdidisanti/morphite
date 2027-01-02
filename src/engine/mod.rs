@@ -1,6 +1,7 @@
 //! Runs conversions. Each submodule handles one group of formats.
 
 pub mod archive;
+pub mod bulk;
 mod data;
 pub mod draft;
 mod image;
@@ -39,6 +40,15 @@ pub struct Plan {
     pub to: Option<Fmt>,
     pub options: Options,
     pub settings: Settings,
+    /// The new names without their endings. Only Bulk edit has them.
+    pub names: Option<Vec<String>>,
+}
+
+/// What Bulk edit does with one file.
+#[derive(Default)]
+pub struct Edits {
+    /// The steps for FFmpeg, or nothing.
+    pub filter: String,
 }
 
 pub struct Outcome {
@@ -57,6 +67,7 @@ pub struct Job<'a> {
     pub work: PathBuf,
     pub settings: &'a Settings,
     pub options: &'a Options,
+    pub edits: Option<&'a Edits>,
     pub cancel: &'a AtomicBool,
     pub progress: &'a (dyn Fn(f32) + Sync),
 }
@@ -69,7 +80,7 @@ impl Job<'_> {
 
     /// True if the file only has to get smaller.
     pub fn shrinks(&self) -> bool {
-        self.from == self.to
+        self.from == self.to && self.edits.is_none()
     }
 
     /// The quality for formats that lose data. 100 keeps everything that the format can keep.
@@ -236,7 +247,7 @@ fn convert(file: &Path, plan: &Plan, cancel: &AtomicBool, progress: &(dyn Fn(f32
     let options = &options;
     let out_dir = settings.out_dir.clone().unwrap_or_else(|| src.parent().unwrap_or(Path::new(".")).to_path_buf());
     let work = make_work_dir(&out_dir)?;
-    let job = Job { src, from, to, stem, work: work.0.clone(), settings, options, cancel, progress };
+    let job = Job { src, from, to, stem, work: work.0.clone(), settings, options, edits: None, cancel, progress };
     job.check()?;
     let note = if job.shrinks() && from.id == "jpg" && options.quality == 100 && options.side == 0 && lossless_method(settings, from) {
         image::optimize_jpeg(&job)?
@@ -398,7 +409,10 @@ pub fn run_batch(
                     };
                     // A bug in a decoder must not take the window down.
                     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        convert(&files[i], plan, cancel, &report)
+                        match &plan.names {
+                            Some(names) => bulk::edit(&files[i], &names[i], plan, cancel, &report),
+                            None => convert(&files[i], plan, cancel, &report),
+                        }
                     }))
                     .unwrap_or_else(|_| Err("The file is damaged or not supported".into()));
                     report(1.0);
