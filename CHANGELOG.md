@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.32.0
+
+### New
+
+- Move two fingers left or right on the touchpad to move the timeline of the video editor. In the large preview, this moves a zoomed picture or page sideways.
+
+### Changed
+
+- The marks of the speed slider (0.1x, 1x, 2x, 5x, 10x and 30x) have equal distance.
+- Playback in the video editor stops when you click or drag to another moment, or type a time. Before, it went on from the new moment.
+- Playback of videos and sound in Convert, Compress and Merge stops when you open or close the large preview.
+
+### Update from 0.31.0
+
+Your settings, your colors, your presets and your recent list stay. Close Morphite, then run the installer or replace the old `morphite.exe`.
+
+Not tested yet: real HEIC and camera RAW photos (only sample files with the same structure), PSD files from Photoshop, RAR and password-protected files.
+
 ## 0.31.0
 
 ### New in the video editor
