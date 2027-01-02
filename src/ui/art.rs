@@ -730,12 +730,10 @@ pub fn switch(c: &mut Canvas, hits: &mut Hits, x: f32, y: f32, w: f32, icon: Opt
     let ground = rect(x - 8.0, y, w + 16.0, high);
     let hover = hits.add(ground, hit);
     let warm = c.ease_on((hit, "warm"), hover);
-    // While it is on, its ground has the color of the tool.
-    let lit = c.ease_on((hit, "lit"), on);
-    c.fill(ground, small_radius(c), c.t.ink(0.045 * warm).blend(c.t.accent.alpha(0.15 + 0.05 * warm), lit));
+    c.fill(ground, small_radius(c), c.t.ink(0.045 * warm));
     let from = match icon {
         Some(icon) => {
-            c.icon(icon, rect(x - 2.0, y, 20.0, high), 14.0, c.t.ink(DIM + 0.1).blend(c.t.accent.mix(c.t.ink, 0.15).alpha(1.0), lit));
+            c.icon(icon, rect(x - 2.0, y, 20.0, high), 14.0, c.t.ink(DIM + 0.1));
             28.0
         }
         None => 0.0,
