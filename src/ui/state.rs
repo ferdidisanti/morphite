@@ -665,6 +665,8 @@ pub struct State {
     /// Set while files convert. Storing `true` in it cancels the work.
     pub running: Option<Arc<AtomicBool>>,
     pub results: Vec<PathBuf>,
+    /// The last file that each tool saved. It stays until the list is cleared, also when the options change.
+    pub saved: [Option<PathBuf>; 9],
     pub failures: Vec<String>,
     pub notes: Vec<String>,
     /// Where the two select boxes are, so that menus open next to them.
@@ -1004,6 +1006,7 @@ impl State {
             status: Status::Idle,
             running: None,
             results: vec![],
+            saved: Default::default(),
             failures: vec![],
             notes: vec![],
             anchors: Default::default(),
@@ -2429,6 +2432,11 @@ impl State {
         });
     }
 
+    /// The file that "Show in folder" shows.
+    pub fn last_saved(&self) -> Option<&PathBuf> {
+        self.results.last().or(self.saved[self.tool as usize].as_ref())
+    }
+
     pub fn finish(&mut self) {
         self.running = None;
         let (ok, bad) = (self.results.len(), self.failures.len());
@@ -2443,6 +2451,11 @@ impl State {
             let note = if self.notes.len() == 1 { format!(". {}", self.notes[0]) } else { String::new() };
             Status::Done(format!("{ok} file{} saved{note}", plural(ok)))
         };
+        // A file that is already small stays where it is, so that is the one to show.
+        let kept = || self.files.iter().zip(&self.marks).find(|f| *f.1 == Mark::Kept).map(|f| f.0);
+        if let Some(file) = self.results.last().or_else(kept).cloned() {
+            self.saved[self.tool as usize] = Some(file);
+        }
     }
 }
 
@@ -2694,6 +2707,22 @@ mod tests {
             assert_eq!((s.files.len(), s.to().map(|t| t.id), s.new_name(0).as_str()), (1, Some(to), name));
             assert!(s.can_start());
         }
+    }
+
+    #[test]
+    fn the_last_new_file_stays_in_reach() {
+        let mut s = State::new(Settings::default());
+        s.set_tool(Tool::Convert);
+        s.set_files(vec!["a.png".into()]);
+        s.results.push("a.jpg".into());
+        s.finish();
+        // A change of the options or another tool does not take it away.
+        s.results.clear();
+        assert_eq!(s.last_saved(), Some(&"a.jpg".into()));
+        s.set_tool(Tool::Photo);
+        assert_eq!(s.last_saved(), None);
+        s.set_tool(Tool::Convert);
+        assert_eq!(s.last_saved(), Some(&"a.jpg".into()));
     }
 
     #[test]

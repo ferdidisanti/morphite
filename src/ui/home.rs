@@ -134,16 +134,21 @@ pub fn foot(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, w: f32) -> f32 {
     let small = w < 560.0;
     // The button keeps its width while its text changes.
     let mut go_w = (c.measure(&go_text, Medium, 13.0) + if part.is_some() { 28.0 } else { 60.0 }).clamp(if done || small { 132.0 } else { 150.0 }, 300.0);
-    // The button left of it empties the list.
-    let again = if s.running.is_none() { list_width(c, "Clear") } else { 0.0 };
+    // The button left of it empties the list. After a change, the way to the last new file has its own button.
+    let clear = if s.running.is_none() { list_width(c, "Clear") } else { 0.0 };
+    let row_w = w - 2.0 * INSET;
+    let alone = place_chips(c, &names, f32::MAX).0.last().map_or(0.0, |p| p.x + p.w);
+    // Its words need room next to the folders and the expected size.
+    let words_w = list_width(c, "Show in folder") + 6.0;
+    let show = if tag + alone + 110.0 + words_w + clear + go_w <= row_w { "Show in folder" } else { "" };
+    let shows = if saved_before(s, hit) { list_width(c, show) + 6.0 } else { 0.0 };
+    let again = clear + shows;
     let mut words = words(s, hits);
     let mut said = words.0.as_ref().map_or(0.0, |t| c.measure(&t.0, Medium, 12.5) + if done { 28.0 } else { 0.0 });
     if let Some(time) = words.1.as_ref().filter(|_| done) {
         said += c.measure(time, Medium, 12.5) + 14.0;
     }
     // The folders leave the text some room, and the others go to the next row.
-    let row_w = w - 2.0 * INSET;
-    let alone = place_chips(c, &names, f32::MAX).0.last().map_or(0.0, |p| p.x + p.w);
     let narrow = small && alone + go_w + again + 12.0 > row_w;
     let folders = if narrow { row_w } else { row_w - go_w - again - if small { 12.0 } else { said.min(150.0) + 24.0 } };
     let (mut places, mut chips_h) = place_chips(c, &names, folders - tag);
@@ -185,7 +190,11 @@ pub fn foot(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, w: f32) -> f32 {
     let go = rect(foot.x + foot.w - go_w, line, go_w, GO);
     if again > 0.0 {
         let hit = if s.files.is_empty() { Hit::Modal } else { Hit::ClearFiles };
-        list_button(c, hits, go.x - again - 6.0, line + (GO - 30.0) / 2.0, glyph::DELETE, "Clear", hit);
+        let y = line + (GO - 30.0) / 2.0;
+        list_button(c, hits, go.x - clear - 6.0, y, glyph::DELETE, "Clear", hit);
+        if shows > 0.0 {
+            list_button(c, hits, go.x - again - 6.0, y, glyph::FOLDER, show, Hit::Reveal);
+        }
     }
     go_button(c, hits, go, &go_text, hit, part);
     foot.y
@@ -415,6 +424,11 @@ fn now(s: &State) -> (String, Hit, Option<f32>) {
     }
 }
 
+/// True if there is a new file to show and the main button does something else.
+fn saved_before(s: &State, hit: Hit) -> bool {
+    s.running.is_none() && hit != Hit::Reveal && s.last_saved().is_some()
+}
+
 /// The height that the button needs below the options of an editor, with what happened above it.
 pub fn export_height(s: &State) -> f32 {
     match s.status {
@@ -437,7 +451,14 @@ pub fn export(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect) {
         c.text(&time, rect(r.x + 14.0, r.y + 26.0, r.w - 28.0, 20.0), Regular, 12.0, Center, c.t.ink(DIM));
     }
     let (text, hit, part) = now(s);
-    let go = rect(r.x + 14.0, r.y + r.h - 54.0, r.w - 28.0, 42.0);
+    let mut go = rect(r.x + 14.0, r.y + r.h - 54.0, r.w - 28.0, 42.0);
+    if saved_before(s, hit) {
+        let b = rect(go.x + go.w - 42.0, go.y, 42.0, 42.0);
+        go.w -= 50.0;
+        let warm = c.ease_on("show", hits.add(b, Hit::Reveal));
+        c.fill(b, round(b), c.t.ink(0.075 + 0.065 * warm));
+        c.icon(glyph::FOLDER, b, 15.0, c.t.ink(TEXT));
+    }
     if hit == Hit::AddFiles && !s.files.is_empty() {
         // One file as it is would only become a copy.
         c.fill(go, round(go), c.t.ink(0.06));
