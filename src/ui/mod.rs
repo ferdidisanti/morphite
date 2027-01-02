@@ -25,7 +25,7 @@ use state::{
     Choice, Draft, Drag, Edit, Leaf, Expected, Hit, Knob, Last, MAX_LENS, Mark, MenuKind, Phase, Setup, State, Status, Task, parse_number, quality_at,
 };
 use crate::engine::ink::Kind;
-use editor::{Do, InkTool, Move, Press};
+use editor::{Do, InkTool, Way, Move, Press};
 use std::cell::RefCell;
 use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
@@ -155,6 +155,8 @@ enum Later {
     Switch(PathBuf, &'static str),
     PickImage,
     PickPaint(Paint),
+    /// A color for the drawings.
+    MixInk,
     OpenFolder(PathBuf),
     Reveal(PathBuf),
     Close,
@@ -1367,7 +1369,7 @@ impl Ui {
             Knob::Place => panel::precise(s.place()),
             Knob::Zoom => s.shown_zoom().round().to_string(),
             Knob::Dial(d) => ((s.dial(d) * 10.0).round() / 10.0).to_string(),
-            Knob::Split | Knob::Pan | Knob::Ink | Knob::Pages | Knob::Edge(_) => return,
+            Knob::Split | Knob::Pan | Knob::Ink | Knob::Pages | Knob::Options | Knob::Edge(_) => return,
         };
         s.edit = Some(Edit { knob, end, text, fresh: true });
         s.caret = true;
@@ -1446,7 +1448,7 @@ impl Ui {
             Knob::Place => s.chosen_place = Some(value.clamp(first, (last - 0.1).max(0.0))),
             Knob::Zoom => s.zoom_look(s.lens.zoom * value as f32 / s.shown_zoom().max(0.1), None),
             Knob::Dial(d) => s.set_dial(d, value as f32),
-            Knob::Split | Knob::Pan | Knob::Ink | Knob::Pages | Knob::Edge(_) | Knob::Name | Knob::Part => {}
+            Knob::Split | Knob::Pan | Knob::Ink | Knob::Pages | Knob::Options | Knob::Edge(_) | Knob::Name | Knob::Part => {}
         }
     }
 
@@ -1508,14 +1510,18 @@ impl Ui {
                 s.held = Some((knob, 0.0));
                 return s.settings.set_num(Num::PagesWidth, x.round() as i32);
             }
-            Knob::Edge(right) => {
+            Knob::Edge(_) | Knob::Options => {
                 let mut client = RECT::default();
                 unsafe {
                     let _ = GetClientRect(self.main, &mut client);
                 }
                 let w = client.right as f32 / scale(self.main);
                 s.held = Some((knob, 0.0));
-                let (num, wide) = if right { (Num::PanelWidth, w - x) } else { (Num::SideWidth, x) };
+                let (num, wide) = match knob {
+                    Knob::Options => (Num::OptionsWidth, w - x),
+                    Knob::Edge(true) => (Num::PanelWidth, w - x),
+                    _ => (Num::SideWidth, x),
+                };
                 return s.settings.set_num(num, wide.round() as i32);
             }
             _ => {}
@@ -1558,7 +1564,7 @@ impl Ui {
             Knob::Place => s.chosen_place = Some(if pages { place - 1.0 } else { place.min((last - 0.1).max(0.0)) }),
             Knob::Zoom => s.zoom_look(MAX_LENS.powf(part), None),
             Knob::Dial(d) => s.slide_dial(d, part),
-            Knob::Split | Knob::Pan | Knob::Ink | Knob::Pages | Knob::Edge(_) | Knob::Name | Knob::Part => {}
+            Knob::Split | Knob::Pan | Knob::Ink | Knob::Pages | Knob::Options | Knob::Edge(_) | Knob::Name | Knob::Part => {}
         }
     }
 
@@ -1580,9 +1586,43 @@ impl Ui {
             // A click next to the pages goes back to the files.
             Knob::Pan if std::mem::take(&mut self.state.editor.blank) => self.show_large(false),
             Knob::Dial(_) => self.state.end_dial(),
-            Knob::Edge(_) | Knob::Pages => self.save_settings(),
+            Knob::Edge(_) | Knob::Pages | Knob::Options => self.save_settings(),
             Knob::Option(_) if self.state.options != self.old_options => self.options_changed(),
             _ => {}
+        }
+    }
+
+    /// The cursor over the pages of the large preview.
+    fn ink_cursor(&self) -> Option<PCWSTR> {
+        let s = &self.state;
+        let pulls = matches!(self.drag, Some((Knob::Ink, _)));
+        if !s.edits() || !pulls && self.hover[0] != Hit::Look {
+            return None;
+        }
+        // A grip works with every tool.
+        if let Some(way) = s.pull_way() {
+            return Some(match way {
+                Way::Level => IDC_SIZEWE,
+                Way::Upright => IDC_SIZENS,
+                Way::Down => IDC_SIZENWSE,
+                Way::Up => IDC_SIZENESW,
+            });
+        }
+        match s.editor.tool {
+            InkTool::Draw(Kind::Text) => Some(IDC_IBEAM),
+            InkTool::Draw(_) | InkTool::Eraser => Some(IDC_CROSS),
+            InkTool::Select => Some(if pulls || s.over_ink() { IDC_SIZEALL } else { IDC_ARROW }),
+        }
+    }
+
+    /// Windows asks for the cursor before the mouse moves here, so its new place needs another look.
+    fn show_cursor(&self) {
+        if let Some(name) = self.ink_cursor() {
+            unsafe {
+                if let Ok(cursor) = LoadCursorW(None, name) {
+                    SetCursor(Some(cursor));
+                }
+            }
         }
     }
 
@@ -1632,6 +1672,7 @@ impl Ui {
             Knob::Edge(true) => Some(Num::PanelWidth),
             Knob::Edge(false) => Some(Num::SideWidth),
             Knob::Pages => Some(Num::PagesWidth),
+            Knob::Options => Some(Num::OptionsWidth),
             _ => None,
         } {
             let now = std::time::Instant::now();
@@ -1707,6 +1748,7 @@ impl Ui {
             }
             Hit::Turn(_) | Hit::ResetMerge => {}
             Hit::Do(Do::Font) if open == Some(MenuKind::Font) => {}
+            Hit::Do(Do::Mix) => return Some(Later::MixInk),
             Hit::Do(what) => self.edit_ink(what),
             Hit::Thumb(page) => self.state.chosen_place = Some(page as f64),
             Hit::ShowResult(on) => self.state.show_result = on,
@@ -2484,6 +2526,15 @@ fn finish(hwnd: HWND, later: Option<Option<Later>>) {
                 });
             }
         }
+        Some(Later::MixInk) => {
+            let now = with(|ui| ui.state.ink_color()).flatten();
+            if let Some(color) = now.and_then(|c| pick_color(hwnd, c)) {
+                with(|ui| {
+                    ui.state.mix_ink(color);
+                    ui.save_settings();
+                });
+            }
+        }
         Some(Later::OpenFolder(path)) => {
             let _ = std::process::Command::new("explorer.exe").arg(path).spawn();
         }
@@ -2707,14 +2758,8 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                 });
             }
             WM_SETCURSOR if lparam.0 as u16 as u32 == HTCLIENT => {
-                let edge = with(|ui| matches!(ui.hover[0], Hit::Slide(Knob::Edge(_) | Knob::Pages)));
-                let tool = with(|ui| ui.state.editor.tool).filter(|_| with(|ui| ui.hover[0] == Hit::Look && ui.state.edits()) == Some(true));
-                let own = match tool {
-                    Some(InkTool::Draw(Kind::Text)) => Some(IDC_IBEAM),
-                    Some(InkTool::Draw(_) | InkTool::Eraser) => Some(IDC_CROSS),
-                    Some(InkTool::Select) if with(|ui| ui.state.over_ink()) == Some(true) => Some(IDC_SIZEALL),
-                    _ => None,
-                };
+                let edge = with(|ui| matches!(ui.hover[0], Hit::Slide(Knob::Edge(_) | Knob::Pages | Knob::Options)));
+                let own = with(|ui| ui.ink_cursor()).flatten();
                 if let Some(Ok(cursor)) = own.map(|c| LoadCursorW(None, c)) {
                     SetCursor(Some(cursor));
                     return LRESULT(1);
@@ -2728,6 +2773,7 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                 with(|ui| {
                     if ui.drag.is_some() {
                         ui.slide(lparam);
+                        ui.show_cursor();
                     } else if ui.state.tile_drag.is_some() {
                         ui.drag_tile(lparam);
                     } else if ui.state.folder_drag.is_some() {
@@ -2740,6 +2786,7 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                             redraw(hwnd);
                         }
                         ui.mouse_move(0, hwnd, hit);
+                        ui.show_cursor();
                     }
                 });
                 return LRESULT(0);
