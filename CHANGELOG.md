@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.38.0
+
+### Video editor
+
+- **Effects.** Blur, glow, vignette, grain, old film, VHS, pixels and shake. Each one has its own sliders.
+- **Play backwards.** A button in the toolbar turns the picture and the sound of a clip around. It works for clips of up to 10 minutes.
+- **Sound.** The Audio tab now has the tone options, the sound effects and the place between left and right, as in the audio editor.
+- **Pauses.** One button takes out all parts without sound of more than 0.6 seconds, from one clip or from all.
+- The colors of a clip are now in its Video tab.
+
+### Audio editor
+
+- Each effect has sliders and a picture with points that you can drag. Echo has the delay, the strength and the number of repeats, for example.
+- A new effect, Rotate, moves the sound around the listener.
+- A transition now lies over the cut, and both sounds stay whole in the timeline. During the transition, each sound plays what its file has beyond the cut. Where a file has nothing more, the new file gets shorter by the missing part.
+
+### Fixed
+
+- Some sounds came out 5 milliseconds late.
+- A video with transitions ended with one extra picture.
+
+On the command line, `--look` adds an effect to a video, `--sound` also works for videos, and effects take options, such as `effect=echo,delay=500`.
+
+### Update from 0.37.0
+
+Your settings, your colors, your presets and your recent list stay. Close Morphite, then run the installer or replace the old `morphite.exe`.
+
+Not tested yet: real HEIC and camera RAW photos (only sample files with the same structure), PSD files from Photoshop, RAR and password-protected files.
+
 ## 0.37.0
 
 ### Audio editor
