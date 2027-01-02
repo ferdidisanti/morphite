@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.28.0
+
+### New
+
+- Merge has a video editor. Click the preview of a merged video to open it. It has the tools of the PDF editor and a timeline with small pictures and the loudness of each clip.
+- Split, copy, remove, move and trim clips. Each clip has its own speed (0.25x to 4x with the same pitch), turn, mirror, brightness, contrast, color strength and volume.
+- Texts and drawings on a video have a start, a length and a fade, or show for the whole video. They stay with their clip when you move or trim it.
+- One video is enough for Merge once you have changed it in the editor.
+- Rest the mouse on any color circle to see its hex code, also in the settings.
+
+### Changed
+
+- The pages of a PDF and the bars of a video offer white, sepia and black, and your own colors.
+- Click a paper in the drawing of the page size to choose it. The buttons below the drawing are gone, and the drawing uses the whole width. Tabloid / Ledger is now called Tabloid.
+- Enter does not start a merge while the editor is open.
+
+A change in the video editor means that Morphite encodes the videos again, at quality 100 unless you choose another one.
+
+### Update from 0.27.0
+
+Your settings, your colors, your presets and your recent list stay. Close Morphite, then run the installer or replace the old `morphite.exe`.
+
+Not tested yet: real HEIC and camera RAW photos (only sample files with the same structure), PSD files from Photoshop, RAR and password-protected files.
+
 ## 0.27.0
 
 ### New
