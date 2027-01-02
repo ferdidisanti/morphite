@@ -35,6 +35,10 @@ pub mod glyph {
     pub const UNDO: char = '\u{E7A7}';
     pub const DOWNLOAD: char = '\u{E896}';
     pub const WARNING: char = '\u{E7BA}';
+    pub const DELETE: char = '\u{E74D}';
+    pub const EDIT: char = '\u{E70F}';
+    pub const EXPORT: char = '\u{EDE1}';
+    pub const FORWARD: char = '\u{E72A}';
     pub const EXPAND: char = '\u{E740}';
     pub const TURN: char = '\u{E7AD}';
     pub const LEFT: char = '\u{E76B}';
@@ -202,6 +206,45 @@ pub fn select_box(c: &mut Canvas, hits: &mut Hits, x: f32, y: f32, label: Option
     c.text(text, rect(r.x + 12.0, r.y, r.w - 32.0, r.h), Medium, 15.0, Left, ink);
     c.icon(glyph::CHEVRON, rect(r.x + r.w - 28.0, r.y + 1.0, 18.0, r.h), 9.0, c.t.ink(DIM));
     r
+}
+
+/// A round button in one color, with a sign before its text.
+pub fn pill(c: &mut Canvas, r: Rect, icon: Option<char>, text: &str, size: f32, fill: Color, ink: Color) {
+    c.fill(r, r.h / 2.0, fill);
+    let Some(icon) = icon else { return c.text(text, r, Medium, size, Center, ink) };
+    let wide = c.measure(text, Medium, size) + 2.0;
+    let x = r.x + ((r.w - wide - 24.0) / 2.0).max(4.0);
+    c.icon(icon, rect(x, r.y, 16.0, r.h), size, ink);
+    c.text(text, rect(x + 24.0, r.y, wide, r.h), Medium, size, Left, ink);
+}
+
+/// The width of a `list_button`.
+pub fn list_width(c: &mut Canvas, text: &str) -> f32 {
+    if text.is_empty() { 34.0 } else { c.measure(text, Medium, 12.5) + 46.0 }
+}
+
+/// A button for the list of files: a sign, and words if there is room for them.
+pub fn list_button(c: &mut Canvas, hits: &mut Hits, x: f32, y: f32, icon: char, text: &str, hit: Hit) -> f32 {
+    let r = rect(x, y, list_width(c, text), 30.0);
+    let hover = hits.add(r, hit);
+    let warm = c.ease_on(("list", hit), hover);
+    // The one that takes files away warns with its color.
+    let away = hit == Hit::ClearFiles;
+    let main = hit == Hit::Options;
+    let tint = if away { c.t.status(WARM) } else { c.t.accent.alpha(1.0) };
+    c.fill(r, 15.0, if main { tint.alpha(0.24 + 0.16 * warm) } else { tint.alpha(0.18 * warm) });
+    if !main {
+        c.stroke(r, 15.0, c.t.ink(0.16).blend(tint.alpha(0.6), warm));
+    }
+    let ink = c.t.ink(if main { TEXT } else { DIM + (TEXT - DIM) * warm });
+    let sign = if main { c.t.ink(TEXT) } else { ink.blend(tint, warm) };
+    if text.is_empty() {
+        c.icon(icon, r, 13.0, sign);
+    } else {
+        c.icon(icon, rect(r.x + 12.0, r.y, 16.0, r.h), 13.0, sign);
+        c.text(text, rect(r.x + 33.0, r.y, r.w - 34.0, r.h), Medium, 12.5, Left, ink);
+    }
+    r.w
 }
 
 /// A button with text. Returns its width.
@@ -394,6 +437,10 @@ pub fn tip_text(s: &State, hit: Hit) -> Option<String> {
         Hit::Toggle(Flag::Sidebar) => ("Show the sidebar", Some(Action::Sidebar)),
         Hit::Toggle(Flag::Panel) if s.details_shown => ("Hide the details", Some(Action::Details)),
         Hit::Toggle(Flag::Panel) => ("Show the details", Some(Action::Details)),
+        Hit::AddFiles if !s.files.is_empty() => ("Add more files to the list", Some(Action::ChooseFiles)),
+        Hit::ClearFiles => ("Empty the list. The files stay on your PC", None),
+        Hit::Options if s.merge() => ("Cut, draw and change the files", None),
+        Hit::Options => ("See before and after, and change all options", None),
         Hit::AddFolder => ("Add a folder for new files", None),
         Hit::Forget(_) | Hit::RemoveFile(_) => ("Take off the list", None),
         Hit::Start if s.can_start() => (tool_verb(s.tool), Some(Action::Convert)),
@@ -516,7 +563,7 @@ fn main_button(c: &mut Canvas, hits: &mut Hits, right: f32, y: f32, text: &str, 
         (_, true) => c.t.accent.mix(c.t.ink, 0.15),
         _ => c.t.accent,
     };
-    c.fill(r, small_radius(c), fill);
+    c.fill(r, r.h / 2.0, fill);
     let ink = if ready { c.t.accent.contrast() } else { c.t.ink(FAINT) };
     c.text(text, r, Medium, 12.5, Center, ink);
     w

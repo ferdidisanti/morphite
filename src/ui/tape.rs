@@ -16,7 +16,7 @@ use crate::engine::player::{BANDS, HERTZ, Meter};
 use crate::settings::Flag;
 
 pub const CLIP_TABS: &[&str] = &["Sound", "Tone", "Effects", "Speed"];
-pub const WHOLE_TABS: &[&str] = &["Info", "Sound", "Transitions"];
+pub const WHOLE_TABS: &[&str] = &["Sound", "Transitions", "Info"];
 
 /// The height of a clip, and of the line with its name.
 pub const HIGH: f32 = 150.0;
@@ -144,7 +144,7 @@ fn effect_rows(s: &State) -> Vec<Row> {
 /// The options of the whole sound in the tabs next to its facts.
 pub fn whole_tab(s: &State) -> Vec<Row> {
     let of = |group: Group| merge::sections(s, Kind::Audio).into_iter().filter(move |p| p.0 == group).flat_map(|p| p.2).map(Row::Merge);
-    if s.editor.film.whole_tab == 1 {
+    if s.editor.film.whole_tab == 0 {
         return of(Group::Sound).chain([Row::Pauses]).collect();
     }
     let about = if s.cuts().len() > 1 {

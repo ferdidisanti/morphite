@@ -10,9 +10,8 @@ use super::loader::{FULL, LARGE, LEAF, Want};
 use super::state::{Expected, less, Full, Group, Hit, Knob, Loaded, Mark, PAGE_GAP, Scroll, State, detent, file_size};
 use super::view::*;
 use crate::engine::merge::Kind;
-use crate::engine::options::Control;
-use crate::engine::preview::{Facts, Pixels, clock};
-use crate::formats::{Family, Fmt, detect};
+use crate::engine::preview::{Pixels, clock};
+use crate::formats::detect;
 use crate::settings::{AUTO, Flag, Num, Paint};
 
 const LINE: f32 = 23.0;
@@ -690,7 +689,7 @@ pub fn details_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect, 
     if result && s.merge() {
         y = merge_rows(c, s, x, y, w);
     } else if result {
-        y = result_rows(c, s, x, y, w, format, &facts);
+        y = result_rows(c, s, x, y, w);
     } else {
         if s.merge() {
             pair(c, &mut y, "Place", &format!("{} of {}", s.selected + 1, s.files.len()), ink);
@@ -812,27 +811,6 @@ fn fact(c: &mut Canvas, x: f32, w: f32, y: &mut f32, label: &str, value: &str, c
     *y += LINE;
 }
 
-/// The change from `before` to `after` in percent, such as "(-40%)", or nothing if they are equal.
-/// `smaller_is_good` decides the color.
-fn change(c: &Canvas, before: f64, after: f64, smaller_is_good: bool) -> Option<(String, Color)> {
-    if before <= 0.0 {
-        return None;
-    }
-    let percent = ((after / before - 1.0) * 100.0).round() as i64;
-    if percent == 0 {
-        return None;
-    }
-    let good = (percent < 0) == smaller_is_good;
-    let text = if percent < 0 { format!("({percent}%)") } else { format!("(+{percent}%)") };
-    Some((text, c.t.status(if good { GREEN } else { WARM })))
-}
-
-/// The first number of "2048 x 1158".
-fn width_of(value: &str) -> Option<f64> {
-    value.split(" x ").next()?.trim().parse().ok()
-}
-
-/// The facts of the selected file as it becomes: measured from the new file, or expected from the options.
 /// The one file that Merge makes: its name, its length or pages, and how the files join.
 fn merge_rows(c: &mut Canvas, s: &State, x: f32, mut y: f32, w: f32) -> f32 {
     let ink = c.t.ink(TEXT);
@@ -866,21 +844,18 @@ fn merge_rows(c: &mut Canvas, s: &State, x: f32, mut y: f32, w: f32) -> f32 {
     y
 }
 
-fn result_rows(c: &mut Canvas, s: &State, x: f32, mut y: f32, w: f32, from: Fmt, facts: &Facts) -> f32 {
-    let ink = c.t.ink(TEXT);
-    let Some(to) = s.to() else {
+/// How the size changes, for the selected file and below it for all files.
+fn result_rows(c: &mut Canvas, s: &State, x: f32, mut y: f32, w: f32) -> f32 {
+    if s.to().is_none() {
         c.paragraph("Choose a target format to see the result.", rect(x, y, w, 40.0), 12.5, c.t.ink(FAINT));
         return y + 34.0;
-    };
+    }
+    let many = s.files.len() > 1;
+    if many {
+        c.text("Selected file", rect(x, y - 2.0, w, 20.0), Medium, 12.5, Left, c.t.ink(TEXT));
+        y += 24.0;
+    }
     let mark = s.marks.get(s.selected).copied();
-    if mark == Some(Mark::Failed) {
-        c.paragraph("This file failed. The status line says why.", rect(x, y, w, 40.0), 12.5, c.t.status(WARM));
-        return y + 34.0;
-    }
-    fact(c, x, w, &mut y, "Type", &to.kind(), ink, None);
-    if let Some((text, kept)) = s.after_quality() {
-        fact(c, x, w, &mut y, "Quality", &text, if kept { c.t.status(GREEN) } else { ink }, None);
-    }
     let before = s.sizes.get(s.selected).copied().unwrap_or(0);
     let made = s.made.get(s.selected).cloned().flatten();
     let after = match (mark, &made, &s.guess_first, s.expected) {
@@ -889,93 +864,51 @@ fn result_rows(c: &mut Canvas, s: &State, x: f32, mut y: f32, w: f32, from: Fmt,
         (_, _, Some((path, bytes)), Expected::About(_)) if s.files.get(s.selected) == Some(path) => Some(*bytes),
         _ => None,
     };
-    let waits = after.is_none() && s.expected != Expected::Working;
-    if waits {
-        fact(c, x, w, &mut y, "Size", if s.compress() { "After compressing" } else { "After converting" }, c.t.ink(FAINT), None);
-    } else {
-        y += 4.0;
-        y += art::sizes(c, x, y, w, before, after);
-        let (text, tint) = match after {
-            Some(_) if mark == Some(Mark::Kept) => ("Already small".to_string(), c.t.ink(FAINT + 0.06)),
-            Some(bytes) if bytes < before => (format!("{} smaller", less(before, bytes)), c.t.status(GREEN)),
-            Some(bytes) if bytes > before => (format!("{} larger", file_size(bytes - before)), c.t.ink(DIM)),
-            Some(_) => ("The same size".into(), c.t.ink(DIM)),
-            None => ("Calculating...".into(), c.t.ink(FAINT)),
-        };
-        c.text(&text, rect(x, y - 4.0, w, 20.0), Medium, 12.0, Right, tint);
-        y += 24.0;
-    }
-    let rows: Vec<(&str, String)> = match s.made_facts() {
-        Some(m) => m.rows.iter().map(|(l, v)| (*l, v.clone())).collect(),
-        None if mark == Some(Mark::Kept) => facts.rows.iter().map(|(l, v)| (*l, v.clone())).collect(),
-        None if made.is_none() && from.family == to.family => expected_rows(s, from, to, facts),
-        None => vec![],
+    let later = match s.expected {
+        Expected::Working => "Calculating...",
+        _ if s.compress() => "Known after compressing",
+        _ => "Known after converting",
     };
-    for (label, value) in &rows {
-        let old = facts.rows.iter().find(|r| r.0 == *label).map(|r| r.1.as_str());
-        let extra = match (*label, old) {
-            ("Resolution", Some(old)) => width_of(old).zip(width_of(value)).and_then(|(a, b)| change(c, a, b, false)),
-            _ => None,
-        };
-        fact(c, x, w, &mut y, label, value, ink, extra);
+    if mark == Some(Mark::Failed) {
+        c.paragraph("This file failed. The status line says why.", rect(x, y, w, 40.0), 12.5, c.t.status(WARM));
+        y += 34.0;
+    } else {
+        let note = if mark == Some(Mark::Kept) { "Already small" } else { later };
+        y = size_change(c, x, y, w, before, after.filter(|_| mark != Some(Mark::Kept)).ok_or((after, note)), false);
     }
-    if let Some(last) = &s.last {
-        fact(c, x, w, &mut y, "Time", &format!("{:.1} s", last.seconds), ink, None);
-    }
-    if s.files.len() > 1 {
-        let all = s.sizes.iter().sum::<u64>();
-        let total = match (&s.last, s.expected) {
-            (Some(last), _) => Some((last.before, last.after)),
-            (_, Expected::About(bytes)) => Some((all, bytes)),
-            _ => None,
+    if many {
+        c.fill(rect(x, y + 2.0, w, 1.0), 0.0, c.t.ink(0.08));
+        y += 14.0;
+        c.text(&format!("All {} files", s.files.len()), rect(x, y - 2.0, w, 20.0), Medium, 12.5, Left, c.t.ink(TEXT));
+        y += 24.0;
+        let (all, bytes) = match (&s.last, s.expected) {
+            (Some(last), _) => (last.before, Some(last.after)),
+            (_, Expected::About(bytes)) => (s.sizes.iter().sum(), Some(bytes)),
+            _ => (s.sizes.iter().sum(), None),
         };
-        if let Some((all, bytes)) = total {
-            let extra = change(c, all as f64, bytes as f64, true);
-            fact(c, x, w, &mut y, "All files", &file_size(bytes), ink, extra);
-        }
+        y = size_change(c, x, y, w, all, bytes.ok_or((None, later)), true);
     }
     y
 }
 
-/// The facts that the options let us expect before the work starts.
-fn expected_rows(s: &State, from: Fmt, to: Fmt, facts: &Facts) -> Vec<(&'static str, String)> {
-    let o = s.active_options();
-    let video = from.family == Family::Video;
-    let mut rows = vec![];
-    for (label, value) in &facts.rows {
-        let value = match *label {
-            "Resolution" if facts.size.0 > 0 => {
-                let (w, h) = o.fit(facts.size.0, facts.size.1, video);
-                if video && (w, h) != facts.size { format!("{} x {}", w / 2 * 2, h / 2 * 2) } else { format!("{w} x {h}") }
-            }
-            "Frame rate" if o.fps > 0 && (o.fps as f64) < facts.fps => format!("{} per second", o.fps),
-            "Length" => match o.range {
-                Some((a, b)) if video || from.family == Family::Audio => clock(b - a),
-                _ => value.clone(),
-            },
-            "Color" if (value.starts_with("16") || value.starts_with("32")) && !matches!(to.id, "png" | "tiff" | "exr") => {
-                "8 bits per channel".into()
-            }
-            "Audio" if s.compress() && video && s.value(Control::Kbps) > 0 => {
-                format!("{}, {} kbps", crate::engine::media::audio_codec_name(to.id), s.value(Control::Kbps))
-            }
-            "Audio" if from.family == Family::Audio && to != from => {
-                if o.kbps > 0 { format!("{}, {} kbps", to.name, o.kbps) } else { to.name.into() }
-            }
-            // The video format of the new file, unless the video is copied.
-            "Video" if s.how.as_deref() != Some("Copied") => {
-                match s.video_out(to) {
-                    Some("H.264") => "H264".into(),
-                    Some("H.265") => "HEVC".into(),
-                    Some(name) => name.to_uppercase(),
-                    None => value.clone(),
-                }
-            }
-            _ => value.clone(),
-        };
-        rows.push((*label, value));
-    }
-    rows
+/// The bars of a change with its percentage below. Without a new size, or for a file that stays, a note says why.
+/// Returns where it ends.
+fn size_change(c: &mut Canvas, x: f32, y: f32, w: f32, before: u64, after: std::result::Result<u64, (Option<u64>, &str)>, all: bool) -> f32 {
+    let bytes = after.map_or_else(|e| e.0, Some);
+    let y = y + art::sizes(c, x, y, w, before, bytes, all);
+    let (text, color) = match after {
+        Err((_, note)) => (note.to_string(), c.t.ink(FAINT + 0.06)),
+        Ok(bytes) if bytes < before => (format!("{} smaller", less(before, bytes)), c.t.status(GREEN)),
+        Ok(bytes) if bytes > before => (format!("{} larger", more(before, bytes)), c.t.status(WARM)),
+        Ok(_) => ("The same size".into(), c.t.ink(DIM)),
+    };
+    c.text(&text, rect(x, y - 4.0, w, 20.0), Medium, 13.0, Right, color);
+    y + 24.0
+}
+
+/// How much larger `after` is, as "62%".
+fn more(before: u64, after: u64) -> String {
+    format!("{}%", ((after as f64 / before.max(1) as f64 - 1.0) * 100.0).round().max(1.0))
 }
 
 /// A size in KB as the user types it: 500 for 500 KB, 2.5 for 2.5 MB.

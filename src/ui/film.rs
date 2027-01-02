@@ -1886,7 +1886,7 @@ pub fn player(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect) {
 }
 
 const CLIP_TABS: &[&str] = &["Video", "Audio", "Effects", "Speed"];
-const WHOLE_TABS: &[&str] = &["Info", "Picture", "Sound", "Transitions"];
+const WHOLE_TABS: &[&str] = &["Picture", "Sound", "Transitions", "Info"];
 
 /// The tabs of the options for the chosen clip or drawing or for the whole video, and which one is open.
 pub fn tabs(s: &State) -> (&'static [&'static str], usize) {
@@ -1976,8 +1976,8 @@ pub fn whole_tab(s: &State) -> Vec<Row> {
         return tape::whole_tab(s);
     }
     match s.editor.film.whole_tab {
-        1 => merge::sections(s, Kind::Video).into_iter().filter(|p| p.0 == Group::Picture).flat_map(|p| p.2).map(Row::Merge).collect(),
-        2 => {
+        0 => merge::sections(s, Kind::Video).into_iter().filter(|p| p.0 == Group::Picture).flat_map(|p| p.2).map(Row::Merge).collect(),
+        1 => {
             let mute = Row::Switch("Remove the sound", "The video is silent.", Flag::MergeMute);
             let level = Row::Switch("Same loudness", "All clips play equally loud.", Flag::MergeLevel);
             if s.settings.on(Flag::MergeMute) { vec![mute] } else { vec![level, mute, Row::Pauses] }
@@ -1991,6 +1991,12 @@ pub fn whole_tab(s: &State) -> Vec<Row> {
             vec![Row::Note(about), Row::Joins, Row::Number("Fade in and out", Num::MergeFade)]
         }
     }
+}
+
+/// True if the open tab has the facts of the whole video or sound. It is the last one.
+pub fn info_open(s: &State) -> bool {
+    let (names, open) = tabs(s);
+    names.get(open) == Some(&"Info")
 }
 
 /// The options of the chosen transition.
@@ -2716,6 +2722,10 @@ mod tests {
         let mut s = open();
         s.act_film(Do::Tab(2));
         assert_eq!((tabs(&s), whole_tab(&s).len()), ((WHOLE_TABS, 2), 3));
+        assert!(!info_open(&s));
+        s.act_film(Do::Tab(3));
+        assert!(info_open(&s));
+        s.act_film(Do::Tab(2));
         // A clip keeps its own open tab.
         s.editor.film.clip = Some(0);
         s.act_film(Do::Tab(1));

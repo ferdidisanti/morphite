@@ -305,7 +305,9 @@ fn stage(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect) {
 
     let y = r.y + r.h - ROW;
     let mut end = r.x + r.w;
-    end -= button(c, hits, end, y + 2.0, "Clear", Hit::ClearFiles) + 8.0;
+    end -= list_width(c, "Clear");
+    list_button(c, hits, end, y + 2.0, glyph::DELETE, "Clear", Hit::ClearFiles);
+    end -= 8.0;
     if !s.paired() {
         return;
     }
@@ -373,23 +375,6 @@ pub fn table(c: &mut Canvas, s: &State, x: f32, mut y: f32, w: f32) -> f32 {
         c.paragraph("Add two pictures, videos, PDFs or sounds to see them next to each other.", rect(x, y, w, 60.0), 12.5, c.t.ink(FAINT));
         return y + 63.0;
     }
-    if let Some(text) = sentence(s) {
-        let high = c.paragraph_height(&text, w - 24.0, 13.0).ceil();
-        let r = rect(x, y, w, high + 62.0);
-        c.fill(r, small_radius(c), c.t.accent.alpha(0.12));
-        c.paragraph(&text, rect(x + 12.0, y + 9.0, w - 24.0, high + 2.0), 13.0, c.t.ink(TEXT));
-        // Both sizes as bars.
-        let most = s.sizes.iter().take(2).max().copied().unwrap_or(1).max(1) as f32;
-        for (i, name) in ["Left", "Right"].into_iter().enumerate() {
-            let line = y + high + 17.0 + i as f32 * 19.0;
-            c.text(name, rect(x + 12.0, line, 40.0, 16.0), Regular, 11.0, Left, c.t.ink(DIM));
-            let bar = rect(x + 50.0, line + 5.0, w - 62.0, 6.0);
-            c.fill(bar, 3.0, c.t.ink(0.08));
-            let part = c.ease((i, "side size"), s.sizes[i] as f32 / most);
-            c.fill(rect(bar.x, bar.y, (bar.w * part).max(6.0), 6.0), 3.0, if i == 0 { c.t.ink(0.4) } else { c.t.accent.alpha(1.0) });
-        }
-        y += r.h + 12.0;
-    }
     let each = (w - 12.0) / 2.0;
     let left = |i: usize| x + i as f32 * (each + 12.0);
     for i in 0..2 {
@@ -421,39 +406,6 @@ pub fn table(c: &mut Canvas, s: &State, x: f32, mut y: f32, w: f32) -> f32 {
         y += high + 7.0;
     }
     y
-}
-
-/// How two numbers differ, such as "twice as large" or "15% larger". Nothing if they are nearly the same.
-fn times(more: f64, less: f64, word: &str) -> Option<String> {
-    let part = more / less.max(1e-9);
-    match part {
-        _ if less <= 0.0 || part < 1.01 => None,
-        _ if part < 1.95 => Some(format!("{}% {word}", ((part - 1.0) * 100.0).round())),
-        _ if part < 10.0 => Some(format!("{} times {word}", (part * 10.0).round() / 10.0)),
-        _ => Some(format!("{} times {word}", part.round())),
-    }
-}
-
-/// The main differences in one or two sentences.
-fn sentence(s: &State) -> Option<String> {
-    if !s.paired() {
-        return None;
-    }
-    let sizes = [s.sizes.first().copied()? as f64, s.sizes.get(1).copied()? as f64];
-    let of = |i: usize| ["Left", "Right"][i];
-    let large = (sizes[1] > sizes[0]) as usize;
-    let weight = times(sizes[large], sizes[1 - large], "larger").map(|t| format!("{} is {t}.", of(large)));
-    let mut parts = vec![weight.unwrap_or("Both files have about the same size.".into())];
-    if let Some([a, b]) = s.pair_facts() {
-        let points = [a, b].map(|f| f.size.0 as f64 * f.size.1 as f64);
-        let many = (points[1] > points[0]) as usize;
-        if points[0] > 0.0 && points[1] > 0.0 {
-            parts.push(times(points[many], points[1 - many], "more pixels").map_or("Both have the same number of pixels.".into(), |t| format!("{} has {t}.", of(many))));
-        } else if a.pages != b.pages && a.pages.min(b.pages) > 0 {
-            parts.push(format!("Left has {} pages and right has {}.", a.pages, b.pages));
-        }
-    }
-    Some(parts.join(" "))
 }
 
 /// The name of a fact, and its value for both files.
@@ -772,14 +724,6 @@ mod tests {
         let all = rows(&s);
         assert_eq!(all[2..], [("Video", ["H.264".into(), "AV1".into()]), ("Audio", [String::new(), "Opus".into()])]);
         assert_eq!((s.pair_lengths(), s.play_length()), (Some((7.0, 0)), 7.0));
-    }
-
-    #[test]
-    fn differences_in_words() {
-        assert_eq!(times(150.0, 100.0, "larger").unwrap(), "50% larger");
-        assert_eq!(times(250.0, 100.0, "larger").unwrap(), "2.5 times larger");
-        assert_eq!(times(1604.0, 100.0, "larger").unwrap(), "16 times larger");
-        assert!(times(100.5, 100.0, "larger").is_none() && times(5.0, 0.0, "larger").is_none());
     }
 
     #[test]
