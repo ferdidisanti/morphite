@@ -824,7 +824,14 @@ impl Ui {
         if self.state.studio() {
             let edits = if self.state.sketches() { self.state.photo_edits() } else { vec![] };
             let (files, order) = (self.state.files.clone(), engine::studio::Order { edits, ..self.state.studio_order() });
+            let gif = self.state.gif();
+            let Some(own) = self.state.files.get(self.state.selected).cloned() else { return };
             return guess_with(window, WM_GUESS, request, move |_| {
+                if !gif {
+                    // Each picture has its own changes, so the size is the one of the selected file.
+                    let first = engine::studio::size(&own, &order, &cancel)?;
+                    return Some(Guess { bytes: if files.len() == 1 { first } else { 0 }, first, exact: true, ..Default::default() });
+                }
                 // Some files stand for a long list.
                 let some = &files[..files.len().min(6)];
                 let bytes = some.iter().map(|f| engine::studio::guess(f, &order, &cancel)).sum::<Option<u64>>()?;
@@ -1305,7 +1312,8 @@ impl Ui {
         }
         let s = &mut self.state;
         let update = guess.as_ref().is_some_and(|g| g.more) || matches!(s.expected, Expected::About(_));
-        s.expected = guess.as_ref().map_or(Expected::Unknown, |g| Expected::About(g.bytes));
+        // Without a size for all files there can be one for the selected file.
+        s.expected = guess.as_ref().filter(|g| g.bytes > 0).map_or(Expected::Unknown, |g| Expected::About(g.bytes));
         s.exact = guess.as_ref().is_some_and(|g| g.exact);
         s.guess_first = guess.as_ref().and_then(|g| Some((s.files.get(s.selected)?.clone(), g.first)));
         s.guess_reached = guess.as_ref().and_then(|g| Some((s.files.get(s.selected)?.clone(), g.reached.clone()?)));

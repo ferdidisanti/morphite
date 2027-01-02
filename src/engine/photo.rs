@@ -286,6 +286,12 @@ mod tests {
         let img = ::image::open(&turned).unwrap();
         assert_eq!((img.width(), img.height(), img.color()), (48, 64, ::image::ColorType::Rgb16));
         assert_eq!(img.to_rgb16().get_pixel(47, 0), own.get_pixel(0, 0));
+        // The size before the job is the one of the real file, and the folder stays as it was.
+        let count = || std::fs::read_dir(&dir).unwrap().count();
+        let before = count();
+        let order = Order::new(Tool::Photo, Settings::default().with(&[(Num::PhotoTurn, 1)], &[]));
+        assert_eq!(studio::size(&path, &order, &AtomicBool::new(false)), Some(turned.metadata().unwrap().len()));
+        assert_eq!((studio::size(&path, &order, &AtomicBool::new(true)), count()), (None, before));
         // The name is taken, so the next file gets another one.
         let small = make_one(&path, &[(Num::PhotoSide, 16), (Num::PhotoFormat, 2), (Num::PhotoExposure, 30)], [0.5, 0.0, 0.5, 0.5]);
         let img = ::image::open(&small).unwrap();

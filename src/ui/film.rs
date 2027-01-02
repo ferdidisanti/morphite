@@ -1982,15 +1982,9 @@ pub fn player(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect) {
     let tape = s.tape();
     let y = r.y + (r.h - 30.0) / 2.0;
     editor::low_bar(c, hits, r);
-    let end = s.tracks().map_or(0.0, |t| t.1);
-    let now = panel::precise(s.place());
-    let wide = panel::number_width(c, s, &now, Knob::Place, false).max(54.0);
-    panel::number(c, hits, s, r.x + 14.0 + wide, y + 3.0, &now, Knob::Place, false);
     let middle = r.x + r.w / 2.0;
-    let left = r.x + 14.0 + wide + 8.0;
-    if middle - 26.0 - left > 60.0 {
-        c.text(&format!("/  {}", panel::precise(end)), rect(left, y, 80.0, 30.0), Regular, 12.5, Left, c.t.ink(DIM));
-    }
+    let from = times(c, s, hits, r.x + 10.0, middle - 26.0, y - 2.0);
+    editor::summary(c, s, r.x + 14.0, y - 2.0, from - r.x - 14.0);
     let b = rect(middle - 20.0, y + 3.0, 40.0, editor::LOW_BUTTON);
     let hover = hits.add(b, Hit::Play);
     if hover {
@@ -1998,20 +1992,46 @@ pub fn player(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect) {
     }
     c.icon(if s.playing.is_some() { glyph::STOP } else { glyph::PLAY }, b, 15.0, c.t.ink(if hover { 1.0 } else { TEXT }));
     let mut right = r.x + r.w - 12.0;
-    let room = right - middle - 34.0;
-    // A sound has no picture to enlarge.
-    if !tape {
-        if room > editor::ZOOM_FIT + 50.0 {
-            editor::zoom_fit(c, s, hits, right, y - 2.0);
-            right -= editor::ZOOM_FIT + 10.0;
-        }
-        right -= editor::pixels(c, s, right, y - 2.0, right - middle - 34.0 - panel::VOLUME);
+    // The loudness is next to the button. A sound has no picture to enlarge.
+    if !tape && right - middle - 34.0 > editor::ZOOM_FIT + 50.0 {
+        editor::zoom_fit(c, s, hits, right, y - 2.0);
+        right -= editor::ZOOM_FIT + 10.0;
     }
-    if right - middle - 34.0 > panel::VOLUME {
-        panel::volume(c, s, hits, right, y + 1.0);
+    let left = middle + 28.0;
+    if right - left > panel::VOLUME {
+        panel::volume(c, s, hits, left + panel::VOLUME, y + 1.0);
     } else {
-        icon_button(c, hits, rect(right - 30.0, y + 1.0, 30.0, 28.0), if s.volume() == 0 { glyph::MUTE } else { glyph::VOLUME }, 14.0, Hit::Mute);
+        icon_button(c, hits, rect(left, y + 1.0, 30.0, 28.0), if s.volume() == 0 { glyph::MUTE } else { glyph::VOLUME }, 14.0, Hit::Mute);
     }
+}
+
+/// The moment and the length of a timeline, which end at `right`, left of the button that plays. Without room from `left` on,
+/// only the moment. Returns where they start. The row is 34 high.
+pub fn times(c: &mut Canvas, s: &State, hits: &mut Hits, left: f32, right: f32, y: f32) -> f32 {
+    let now = panel::precise(s.place());
+    let all = panel::precise(s.tracks().map_or(0.0, |t| t.1));
+    let wide = panel::number_width(c, s, &now, Knob::Place, false).max(54.0);
+    // The length of a picture in GIF Maker is a choice, so it is a field.
+    let knob = Knob::Num(Num::StillLength);
+    let fixed = !s.gif() || s.divides();
+    let long = if fixed { c.measure(&all, Regular, 12.5) + 2.0 } else { panel::number_width(c, s, &all, knob, false) };
+    let gap = if fixed { 18.0 } else { 14.0 };
+    let mut x = right - wide - gap - long;
+    let whole = x >= left;
+    if !whole {
+        x = (right - wide).max(left);
+    }
+    panel::number(c, hits, s, x + wide, y + 5.0, &now, Knob::Place, false);
+    if whole {
+        let at = x + wide;
+        c.text("/", rect(at + 5.0, y, 8.0, 34.0), Regular, 12.5, Left, c.t.ink(DIM));
+        if fixed {
+            c.text(&all, rect(at + gap, y, long, 34.0), Regular, 12.5, Left, c.t.ink(DIM));
+        } else {
+            panel::number(c, hits, s, right, y + 5.0, &all, knob, false);
+        }
+    }
+    x
 }
 
 const CLIP_TABS: &[&str] = &["Video", "Audio", "Effects", "Speed"];

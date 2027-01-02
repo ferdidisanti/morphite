@@ -951,11 +951,41 @@ pub fn make_all(files: &[PathBuf], order: &Order, names: &HashMap<PathBuf, Strin
     end_pools();
 }
 
-/// The expected size of the new file: some pictures from all parts are made as in the real file.
-pub fn guess(path: &Path, order: &Order, cancel: &AtomicBool) -> Option<u64> {
-    if order.tool == Tool::Photo {
+/// The size of the new picture of Image Editor or ASCII Maker. Morphite makes the whole file in the folder for temporary
+/// files and deletes it. `None` is for videos, for very large pictures, and for formats that take long.
+pub fn size(path: &Path, order: &Order, cancel: &AtomicBool) -> Option<u64> {
+    const MOST: u64 = 40_000_000;
+    // The user may go on, and then this work has no use.
+    for _ in 0..30 {
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let to = if order.tool == Tool::Photo {
+        let edit = order.edits.iter().find(|e| e.0 == path);
+        let mut settings = order.settings.clone();
+        edit.iter().for_each(|e| e.1.put(&mut settings));
+        photo::to(&settings, path)
+    } else {
+        order.only(path).to(Clip::open(path).ok()?.moves())
+    };
+    if to.id == "avif" || to.family == crate::formats::Family::Video || to.id == "gif" || order.settings.on(Flag::AsciiAnimate) && order.tool == Tool::Ascii {
         return None;
     }
+    let (w, h, ..) = super::image::header(path)?;
+    if w as u64 * h as u64 > MOST {
+        return None;
+    }
+    let work = make_work_dir(&std::env::temp_dir()).ok()?;
+    let mut order = order.clone();
+    *order.settings.dir_mut(order.tool) = Some(work.0.join("out"));
+    let made = make(path, &order, None, cancel, &|_| {}).ok()?;
+    made.files.first()?.metadata().ok().map(|m| m.len())
+}
+
+/// The expected size of a new GIF: some pictures from all parts are made as in the real file.
+pub fn guess(path: &Path, order: &Order, cancel: &AtomicBool) -> Option<u64> {
     let order = &order.only(path);
     let clip = Arc::new(Clip::open(path).ok()?);
     let to = order.to(clip.moves());

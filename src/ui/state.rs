@@ -2048,28 +2048,47 @@ impl State {
         Some((media::frame_size(&sizes, self.settings.num(Num::MergeFrame), self.settings.num(Num::MergeShape)), fps))
     }
 
-    /// The width and the height in the bar below the large preview: the ones of the file, or of the new file in the tools
-    /// that make one from it.
-    pub fn pixels(&self) -> Option<String> {
-        let show = |w: usize, h: usize| (w > 0 && h > 0).then(|| format!("{w} x {h}"));
+    /// What the bar below the large preview says about the file: the format, the width and the height, and the size. The
+    /// tools that make a file from others show the new one. After a job in Convert or Compress, `both` adds the new values.
+    pub fn summary(&self, both: bool) -> [Option<String>; 3] {
+        let sides = |w: usize, h: usize| (w > 0 && h > 0).then(|| format!("{w} x {h}"));
+        let name = |path: &PathBuf| detect(path).map(|f| f.name.to_string());
+        let Some(file) = self.files.get(self.selected) else { return [None, None, None] };
+        let size = self.sizes.get(self.selected).map(|b| file_size(*b));
+        let made = self.made.get(self.selected).and_then(|m| m.as_ref());
+        let new_size = made.and_then(|_| self.new_sizes.get(self.selected)).filter(|b| **b > 0).map(|b| file_size(*b));
+        let expected = match self.expected {
+            Expected::About(bytes) => Some(self.about(bytes)),
+            Expected::Working => Some("...".into()),
+            Expected::Unknown => None,
+        };
         if self.studio() {
-            let now = self.stage()?;
-            let (w, h) = match () {
-                _ if self.studio.original => now.from,
-                // The frame changes it at once.
-                _ if self.photo() => crate::engine::photo::new_size(&self.settings, self.photos.crop.0, now.from),
-                _ => now.size,
-            };
-            return show(w, h);
+            let now = self.stage();
+            if self.studio.original {
+                return [name(file), now.and_then(|n| sides(n.from.0, n.from.1)), size];
+            }
+            let pixels = now.and_then(|n| {
+                // The frame of Image Editor changes it at once.
+                let (w, h) = if self.photo() { crate::engine::photo::new_size(&self.settings, self.photos.crop.0, n.from) } else { n.size };
+                sides(w, h)
+            });
+            // The expected size is the one of all files together.
+            let own = self.guess_first.as_ref().filter(|g| &g.0 == file && g.1 > 0 && self.expected != Expected::Working).map(|g| file_size(g.1));
+            let waits = self.files.len() == 1 || self.expected == Expected::Working;
+            return [self.studio_to().map(|f| f.name.into()), pixels, new_size.or(own).or(expected.filter(|_| waits))];
         }
         if self.merge() {
-            let ((w, h), _) = self.merged_frame().filter(|_| self.film() && !self.tape())?;
-            return show(w as usize, h as usize);
+            let frame = self.merged_frame().filter(|_| self.film() && !self.tape()).and_then(|((w, h), _)| sides(w as usize, h as usize));
+            // One file without changes is still the same file.
+            let same = size.filter(|_| self.files.len() == 1 && !self.edited());
+            return [self.target.map(|f| f.name.into()), frame, self.last.as_ref().map(|l| file_size(l.after)).or(same).or(expected)];
         }
-        let of = |f: &PathBuf| self.facts.get(f).and_then(|f| show(f.size.0 as usize, f.size.1 as usize));
-        let old = of(self.files.get(self.selected)?)?;
-        let new = self.made.get(self.selected).and_then(|m| of(m.as_ref()?)).filter(|n| *n != old);
-        Some(new.map_or(old.clone(), |new| format!("{old} to {new}")))
+        let of = |f: &PathBuf| self.facts.get(f).and_then(|f| sides(f.size.0 as usize, f.size.1 as usize));
+        let change = |old: Option<String>, new: Option<String>| {
+            let old = old?;
+            Some(new.filter(|n| both && *n != old).map_or(old.clone(), |n| format!("{old} to {n}")))
+        };
+        [change(name(file), made.and_then(name)), change(of(file), made.and_then(of)), change(size, new_size)]
     }
 
     /// The page (from 0) or the second that the preview shows.
