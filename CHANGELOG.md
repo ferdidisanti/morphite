@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.13.1
+
+### Settings for both tools
+
+The settings now treat Convert and Compress the same way.
+
+- Appearance sets both accent colors: "Convert accent" (the old "Accent") and "Compress accent", which was on the Compress page.
+- General has the settings that apply to both tools: Layout, When files are ready (Open the folder, Play a sound), Privacy (Remove metadata), Speed (Use less CPU) and Recent files.
+- The Convert and Compress pages share the Start and New files groups. Convert has Formats, Start (Ask for the format, Convert at once) and New files (Save converted files to). Compress has Compress to, Method, Start (Compress at once) and New files.
+- Restore defaults on each page follows the new groups.
+
+Your settings keep their values. Only their place changed.
+
+### Update from 0.13.0
+
+Your settings and your recent list stay. Close Morphite, then run the installer or replace the old `morphite.exe`.
+
+Not tested yet: real HEIC and camera RAW photos (only sample files with the same structure), PSD files from Photoshop, RAR and password-protected files.
+
 ## 0.13.0
 
 ### New: Max size picks a quality for videos too
