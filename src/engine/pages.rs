@@ -14,6 +14,8 @@ pub const PAPERS: [(f64, f64); 6] = [(595.276, 841.89), (612.0, 792.0), (841.89,
 /// The space between pages that share a sheet.
 const GUTTER: f64 = 10.0;
 
+const WHITE: u32 = 0xFF_FFFF;
+
 /// How the pages of the new PDF look. The settings of Merge hold it.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub struct Layout {
@@ -85,7 +87,7 @@ impl Layout {
             margin: s.num(Num::MergeMargin) as f64 * MM,
             sheet: full_sheet(num(Num::MergeSheet)),
             numbers: num(Num::MergeNumbers),
-            color: Some(s.paint(Paint::Page)).filter(|c| *c != 0xFF_FFFF),
+            color: Some(s.paint(Paint::Page)).filter(|c| *c != WHITE),
         }
     }
 
@@ -144,7 +146,12 @@ pub struct Source {
     pub turn: i32,
     /// What the user drew on the pages.
     pub inks: Vec<Ink>,
+    /// The pages, from 0 or `ALL`, whose paper has another color than the others.
+    pub papers: Vec<(usize, u32)>,
 }
+
+/// Stands for all pages of a file in `Source::papers`.
+pub const ALL: usize = usize::MAX;
 
 /// Reads a choice of pages such as "1-3, 8, 12-". Returns places from 0. "5-1" goes backwards.
 pub fn pick(text: &str, count: usize) -> Result<Vec<usize>, String> {
@@ -221,6 +228,7 @@ pub fn join(sources: Vec<Source>, layout: &Layout) -> Result<Joined, String> {
     let mut marks: Vec<Vec<Mark>> = vec![];
     // The place of each chosen page in its file, the turn of the file, and its drawings.
     let mut own: Vec<(Vec<usize>, i32, Vec<Ink>)> = vec![];
+    let mut papers = vec![];
     let failed = |name: &str| {
         let name = name.to_string();
         move |e: lopdf::Error| format!("Cannot join the pages of {name}: {e}")
@@ -244,6 +252,7 @@ pub fn join(sources: Vec<Source>, layout: &Layout) -> Result<Joined, String> {
         lists.push(picked.iter().map(|i| ids[*i]).collect());
         old.extend(ids);
         own.push((picked, src.turn, src.inks));
+        papers.push(src.papers);
         marks.push(found);
     }
 
@@ -318,17 +327,20 @@ pub fn join(sources: Vec<Source>, layout: &Layout) -> Result<Joined, String> {
         }
     }
 
+    // On a sheet for several pages, the first one with its own color decides.
+    let paper = |puts: &Vec<Put>| {
+        let own = |p: &Put| papers[p.file].iter().find(|c| c.0 == p.page || c.0 == ALL).map(|c| c.1);
+        puts.iter().find_map(own).or(layout.color).unwrap_or(WHITE)
+    };
+    let colors: Vec<u32> = puts.iter().map(paper).collect();
     if layout.numbers > 0 {
         let font = font(&mut out);
         for (i, page) in pages.iter().enumerate() {
-            number(&mut out, page.id, i + 1, layout, font).map_err(broken)?;
+            number(&mut out, page.id, i + 1, layout, colors[i], font).map_err(broken)?;
         }
     }
-
-    if let Some(color) = layout.color {
-        for page in &pages {
-            paint(&mut out, page.id, color).map_err(broken)?;
-        }
+    for (page, color) in pages.iter().zip(&colors).filter(|c| *c.1 != WHITE) {
+        paint(&mut out, page.id, *color).map_err(broken)?;
     }
 
     let tree = out.new_object_id();
@@ -841,7 +853,7 @@ fn font(doc: &mut Document) -> ObjectId {
 }
 
 /// Writes the number of a page near one of its edges.
-fn number(doc: &mut Document, id: ObjectId, n: usize, layout: &Layout, font: ObjectId) -> Res<()> {
+fn number(doc: &mut Document, id: ObjectId, n: usize, layout: &Layout, paper: u32, font: ObjectId) -> Res<()> {
     let (box_, turns, _) = shape(doc, id);
     let (x, y, w, h) = box_;
     let (vw, vh) = if turns % 2 == 1 { (h, w) } else { (w, h) };
@@ -856,7 +868,6 @@ fn number(doc: &mut Document, id: ObjectId, n: usize, layout: &Layout, font: Obj
     };
     // The edge has the color of the paper and keeps the number readable on a picture.
     let edge = size / 5.0;
-    let paper = layout.color.unwrap_or(0xFF_FFFF);
     let (paper, ink) = (tint(paper), tint(if dark(paper) { 0xEEEEEE } else { 0x333333 }));
     let after = format!(
         "\nQ q {} {} {} {} {:.4} {:.4} cm 1 J 1 j {paper} RG {ink} rg {edge:.3} w BT /MorphiteNumber {size:.3} Tf 1 0 0 1 {at:.3} {up:.3} Tm 1 Tr ({text}) Tj 1 0 0 1 {at:.3} {up:.3} Tm 0 Tr ({text}) Tj ET Q\n",
@@ -1100,7 +1111,7 @@ mod tests {
     }
 
     fn source(count: usize, part: &str) -> Source {
-        Source { doc: sample(count), name: format!("file {count}"), part: part.into(), turn: 0, inks: vec![] }
+        Source { doc: sample(count), name: format!("file {count}"), part: part.into(), turn: 0, inks: vec![], papers: vec![] }
     }
 
     fn plain() -> Layout {
@@ -1203,7 +1214,7 @@ mod tests {
 
     #[test]
     fn one_page_alone() {
-        let picture = |file, turn| Source { doc: picture_page((300.0, 200.0), file), name: "p".into(), part: String::new(), turn, inks: vec![] };
+        let picture = |file, turn| Source { doc: picture_page((300.0, 200.0), file), name: "p".into(), part: String::new(), turn, inks: vec![], papers: vec![] };
         let sources = || vec![source(3, ""), picture(1, 0), picture(2, 1)];
         let all = join(sources(), &plain()).unwrap();
         assert_eq!((all.pages, &all.starts[..]), (5, &[0, 3, 4][..]));

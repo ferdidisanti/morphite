@@ -148,7 +148,7 @@ pub fn document(c: &mut Canvas, s: &mut State, hits: &mut Hits, view: Rect, larg
         let k = c.scale();
         let whole = |v: f32| (v * k).round() / k;
         let r = rect(whole(middle - w / 2.0), whole(view.y + top - at), *w, *h);
-        c.fill(r, 3.0, s.paper_color());
+        c.fill(r, 3.0, s.paper_of(i));
         let leaf = s.leaves.get(&(i as u32));
         if large {
             let (x, y) = (r.x.max(view.x), r.y.max(view.y));
@@ -709,7 +709,7 @@ pub fn head(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: &mut f32, w: 
 }
 
 /// The switch that removes the metadata, and the metadata of the selected file.
-fn metadata(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, mut y: f32, w: f32, meta: Option<&Vec<String>>) -> f32 {
+pub fn metadata(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, mut y: f32, w: f32, meta: Option<&Vec<String>>) -> f32 {
     let strip = s.settings.on(Flag::Strip);
     c.text("Remove metadata", rect(x, y, w - 44.0, 26.0), Regular, 12.5, Left, c.t.ink(DIM + 0.15));
     toggle(c, hits, x + w, y + 3.0, strip, Hit::Toggle(Flag::Strip));

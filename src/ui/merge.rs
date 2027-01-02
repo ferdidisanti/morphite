@@ -15,7 +15,8 @@ use crate::settings::{Flag, Num, Paint, Settings};
 pub const PAPER_COLORS: &[u32] = &[0x000000, 0xF4ECD8, 0xFFFFFF];
 
 /// A choice, a slider or a switch among the options.
-enum Row {
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Row {
     Pick(&'static str, Num, &'static [&'static str]),
     Slide(&'static str, Num),
     Switch(&'static str, Flag),
@@ -33,11 +34,11 @@ enum Row {
     Cards(&'static str, Num, &'static [&'static str]),
 }
 
-/// The options that are only in the editor.
+/// The options that are only in the editor. The editor also has all the ones of the panel.
 fn in_editor(kind: Kind) -> (&'static [Num], &'static [Flag]) {
     match kind {
         Kind::Pages => (&[Num::MergeNumbers], &[]),
-        Kind::Video => (&[Num::MergeJoin, Num::MergeCross, Num::MergeFade], &[Flag::MergeLevel, Flag::MergeMute]),
+        Kind::Video => (&[Num::MergeFade], &[Flag::MergeLevel, Flag::MergeMute]),
         Kind::Audio => (&[], &[]),
     }
 }
@@ -48,7 +49,7 @@ fn rows(s: &State, kind: Kind) -> Vec<Row> {
 }
 
 /// The same options in the sections of the panel.
-fn sections(s: &State, kind: Kind) -> Vec<(Group, &'static str, Vec<Row>)> {
+pub fn sections(s: &State, kind: Kind) -> Vec<(Group, &'static str, Vec<Row>)> {
     use Row::*;
     let num = |n| s.settings.num(n);
     match kind {
@@ -99,7 +100,7 @@ fn sections(s: &State, kind: Kind) -> Vec<(Group, &'static str, Vec<Row>)> {
 }
 
 /// What a closed section says about its options.
-fn inside(s: &State, group: Group, list: &[Row]) -> String {
+pub fn inside(s: &State, group: Group, list: &[Row]) -> String {
     let mut words: Vec<String> = vec![];
     for row in list {
         match row {
@@ -369,13 +370,9 @@ fn shapes(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, w: f32, nu
 pub fn options(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, mut y: f32, w: f32, file: impl Fn(&mut Canvas, &mut Hits, f32) -> f32) -> f32 {
     let Some(kind) = s.merge_kind() else { return y };
     // Only this file.
-    let format = s.files.get(s.selected).and_then(|f| detect(f));
-    let several = s.current_facts().map_or(0, |f| f.pages) > 1 || format.is_some_and(|f| f.family != Family::Image);
     let pages = s.part(s.selected).0;
-    if kind == Kind::Pages && several && panel::head(c, s, hits, x, &mut y, w, Group::Part, "Selected file", if pages.is_empty() { "All pages" } else { pages }) {
-        c.text("Pages", rect(x, y, 60.0, 30.0), Regular, 12.5, Left, c.t.ink(DIM + 0.15));
-        field(c, s, hits, rect(x + 60.0, y, w - 60.0, 30.0), pages, "All, or 1-3, 8", Knob::Part);
-        y += 44.0;
+    if kind == Kind::Pages && several(s) && panel::head(c, s, hits, x, &mut y, w, Group::Part, "Selected file", if pages.is_empty() { "All pages" } else { pages }) {
+        y = part(c, s, hits, x, y, w);
     }
     for (group, title, list) in sections(s, kind) {
         if !panel::head(c, s, hits, x, &mut y, w, group, title, &inside(s, group, &list)) {
@@ -389,13 +386,59 @@ pub fn options(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, mut y: f32, w
     y
 }
 
+/// True if the selected file can have more than one page.
+pub fn several(s: &State) -> bool {
+    let format = s.files.get(s.selected).and_then(|f| detect(f));
+    s.current_facts().map_or(0, |f| f.pages) > 1 || format.is_some_and(|f| f.family != Family::Image)
+}
+
+/// The pages that the merge takes from the selected file. Returns the end.
+pub fn part(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, w: f32) -> f32 {
+    c.text("Pages", rect(x, y, 60.0, 30.0), Regular, 12.5, Left, c.t.ink(DIM + 0.15));
+    field(c, s, hits, rect(x + 60.0, y, w - 60.0, 30.0), s.part(s.selected).0, "All, or 1-3, 8", Knob::Part);
+    y + 44.0
+}
+
+/// Spots for a color: the ones that the row offers, the ones of the user, and the plus. `auto` is a first spot
+/// that gives the color up again. Returns the height.
+#[allow(clippy::too_many_arguments)]
+pub fn swatches(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, w: f32, colors: &[u32], auto: Option<Hit>, now: Option<u32>, hit: impl Fn(u32) -> Hit, mix: Hit) -> f32 {
+    let mut n = 0;
+    let mut next = || {
+        n += 1;
+        spot(x, y, w, n - 1)
+    };
+    if let Some(hit) = auto {
+        let at = next();
+        spot_ring(c, hits, at, now.is_none(), hit);
+        c.circle(at.0, at.1, 10.5, c.t.ink(0.14));
+        c.text("A", rect(at.0 - 10.0, at.1 - 9.0, 20.0, 18.0), Medium, 11.0, Center, c.t.ink(TEXT));
+    }
+    for color in colors {
+        let at = next();
+        spot_ring(c, hits, at, Some(*color) == now, hit(*color));
+        dot(c, at.0, at.1, 9.5, *color);
+    }
+    for color in &s.settings.backdrops {
+        own_spot(c, hits, next(), *color, Some(*color) == now, hit(*color), true);
+    }
+    // A color from a preset or from an older version may be in neither list.
+    if let Some(now) = now.filter(|n| !colors.contains(n) && !s.settings.backdrops.contains(n)) {
+        let at = next();
+        spot_ring(c, hits, at, true, hit(now));
+        dot(c, at.0, at.1, 9.5, now);
+    }
+    mix_spot(c, hits, next(), mix);
+    n.div_ceil(5) as f32 * SPOT
+}
+
 /// The value of a slider in words.
 pub fn shown(num: Num, value: i32) -> String {
     if num == Num::MergeFade && value == 0 { "Off".into() } else { num.range().show(value) }
 }
 
 /// Draws one option. Returns the end.
-fn row(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, mut y: f32, w: f32, row: Row) -> f32 {
+pub fn row(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, mut y: f32, w: f32, row: Row) -> f32 {
     let label = |c: &mut Canvas, text: &str, y: f32| c.text(text, rect(x, y, w, 22.0), Regular, 12.5, Left, c.t.ink(DIM + 0.15));
     match row {
         Row::Pick(name, num, names) => {
@@ -419,27 +462,7 @@ fn row(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, mut y: f32, w: f32, r
         Row::Color(name, paint, colors) => {
             label(c, name, y);
             y += 27.0;
-            let now = s.settings.paint(paint);
-            for (i, color) in colors.iter().copied().enumerate() {
-                let at = spot(x, y, w, i);
-                spot_ring(c, hits, at, color == now, Hit::Paint(paint, color));
-                dot(c, at.0, at.1, 9.5, color);
-            }
-            // A color from a preset or from an older version may be in neither list.
-            let mut own = s.settings.backdrops.clone();
-            let stray = !colors.contains(&now) && !own.contains(&now);
-            for (i, color) in own.iter().enumerate() {
-                own_spot(c, hits, spot(x, y, w, colors.len() + i), *color, *color == now, Some(paint));
-            }
-            if stray {
-                let at = spot(x, y, w, colors.len() + own.len());
-                spot_ring(c, hits, at, true, Hit::Paint(paint, now));
-                dot(c, at.0, at.1, 9.5, now);
-                own.push(now);
-            }
-            let count = colors.len() + own.len() + 1;
-            mix_spot(c, hits, spot(x, y, w, count - 1), Hit::PickPaint(paint));
-            y += count.div_ceil(5) as f32 * SPOT + 12.0;
+            y += swatches(c, s, hits, x, y, w, colors, None, Some(s.settings.paint(paint)), |color| Hit::Paint(paint, color), Hit::PickPaint(paint)) + 12.0;
         }
         Row::Cards(name, num, names) => {
             label(c, name, y);
