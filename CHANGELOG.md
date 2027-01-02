@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.20.0
+
+- `morphite-0.20.0-setup.exe` installs Morphite for your user account, without an administrator. It adds Morphite to the Start menu and to the list of installed apps.
+- `morphite-0.20.0-portable.zip` needs no installation. Unpack it and open `morphite.exe`.
+
+### New in the large preview of a merged PDF
+
+- New shapes: line (L), arrow (A), ellipse (O) and step (N). Each click with Step adds the next number.
+- Texts have a font, a size, bold, italic, underline, strikethrough, an alignment, a color and an opacity.
+- Pen and Highlighter draw by hand or straight. Shift also draws straight.
+- A slider sets the ends of a line from square to round.
+- The eraser removes the whole drawing, or only the part under the mouse. After a partial erase, only the color and the opacity of that drawing can change.
+- Click a drawing with the Move tool to move it, change its size or change its look. Delete removes it.
+- The bar has a redo button, and a button that changes between the whole page and its full width.
+- A button at the top right shows the options in a side panel.
+
+### Changed
+
+- A click next to the page closes the preview. If a drawing is selected, the first click only deselects it.
+- The panel with the small pages is wider. Drag its edge to change its width. The panels at the left and right can both be hidden.
+- The bar floats over the document, and its colors, shapes and thickness open as lists.
+- The key for the rectangle is now R. It was B.
+
+### Update from 0.19.0
+
+Your settings and your recent list stay. Close Morphite, then run the installer or replace the old `morphite.exe`.
+
+Not tested yet: real HEIC and camera RAW photos (only sample files with the same structure), PSD files from Photoshop, RAR and password-protected files.
+
 ## 0.19.0
 
 ### New: draw and write on the merged PDF
