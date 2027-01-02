@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.7.0
+
+### New
+
+- The details sidebar shows the metadata of more files:
+  - HEIC, AVIF and camera RAW: location, camera, date, lens, camera number, owner and author.
+  - Pictures: also title, description, copyright and program, from XMP and PNG text. If an AI tool saved its prompt in a PNG, you see that too.
+  - PDF: author, title, description, date and program.
+  - Word, Excel, PowerPoint, OpenDocument and RTF: author, who changed the file last, title, company and more.
+- HEIC and AVIF pictures keep their EXIF details when you convert them to a format that can hold them. "Remove metadata" drops them.
+
+### Fixed
+
+- The preview of an ICO file keeps the shape of the picture.
+- The facts in the format menu have equal gaps.
+- "None found in this file" appears only for formats that Morphite can read.
+
+### Update from 0.6.2
+
+Your settings stay. Close Morphite, then run the installer or replace the old `morphite.exe`.
+
+Not tested yet: real HEIC and camera RAW photos (only sample files with the same structure), PSD, RAR and password-protected files.
+
 ## 0.6.2
 
 ### Changed
