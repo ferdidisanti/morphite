@@ -1,10 +1,23 @@
 <p align="center"><img src="assets/icon.svg" width="128" alt="The Morphite icon: a picture with a before and after slider"></p>
 
-# Morphite
+<h1 align="center">Morphite</h1>
 
-Your files, your PC, nobody else's server. Morphite converts, compresses, merges, edits and compares files on Windows 11, and it works without internet.
+<p align="center"><b>Offline file converter and compressor for Windows, with a PDF editor, a video editor and an audio editor</b></p>
+
+<p align="center">
+<a href="https://github.com/ferdidisanti/morphite/releases/latest"><img src="https://img.shields.io/github/v/release/ferdidisanti/morphite?label=download&color=7c5cff" alt="Download the latest release"></a>
+<img src="https://img.shields.io/badge/Windows-11-0078d4" alt="Windows 11">
+<img src="https://img.shields.io/badge/written%20in-Rust-b7410e" alt="Written in Rust">
+<a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-14b8a6" alt="MIT license"></a>
+</p>
+
+Your files, your PC, nobody else's server. Morphite converts, compresses, merges, edits and compares images, videos, audio, PDFs and documents on Windows 11. It works without internet and uploads nothing.
 
 It is one 10 MB program, free and open source, with no account, no ads and no watermark.
+
+![Morphite converts eight JPG pictures to WebP and shows the new size before it starts](assets/convert.png)
+
+[Download](https://github.com/ferdidisanti/morphite/releases/latest) · [Features](#what-it-does) · [Formats](#formats) · [Questions](#questions) · [Guide](docs/guide.md)
 
 ## Installation
 
@@ -21,15 +34,13 @@ Video and audio need FFmpeg, and Office files need LibreOffice or Microsoft Offi
 
 ### Convert
 
-Images, video, audio, documents, tables and archives: 65 formats in all. HEIC to JPG, MKV to MP4, Word to PDF. A slider on the preview compares before and after.
-
-![Convert with eight pictures, the quality slider and the before and after preview](assets/convert.png)
+Images, video, audio, documents, tables and archives: 65 formats in all. HEIC to JPG, MKV to MP4, PDF to JPG, Word to PDF. Drop a hundred files and convert them all at once. A slider on the preview compares before and after.
 
 ### Compress
 
-Smaller files in the same format. Pick a quality, or type a limit such as 8 MB. You see the new size before you start. In Convert and Compress, all options are next to the large preview.
+Smaller images, videos and sounds in the same format. Pick a quality, or type a limit such as 8 MB. You see the new size before you start, and how long the work took when it is done. In Convert and Compress, all options are next to the large preview.
 
-![Compress with eight pictures that get 54% smaller](assets/compress.png)
+![Compress after it made eight pictures 78% smaller in 0.1 seconds](assets/compress.png)
 
 ### Merge
 
@@ -74,7 +85,28 @@ Two pictures, videos, PDFs or sounds next to each other. Drag the line across th
 
 If a file can stay lossless, it does. If it cannot, Morphite tells you before you start.
 
-The [guide](docs/guide.md) explains every option, all formats, the shortcuts and the command line.
+The [guide](docs/guide.md) explains every option, the shortcuts and the command line.
+
+## Formats
+
+| Files | Formats |
+|---|---|
+| Images | PNG, JPG, WebP, AVIF, GIF, TIFF, BMP, ICO, TGA, QOI, PPM, EXR, HDR. Read only: HEIC, SVG, camera RAW, PSD |
+| Video | MP4, MOV, MKV, WebM, AVI, M4V, WMV, TS, FLV, MPG, OGV, 3GP |
+| Audio | MP3, WAV, FLAC, M4A, AAC, OGG, Opus, AIFF, WMA |
+| Documents | PDF, DOCX, DOC, ODT, RTF, TXT, HTML, PPTX, PPT, ODP, SRT, VTT, ASS. Read only: Markdown |
+| Tables | XLSX, XLS, ODS, CSV, TSV, JSON |
+| Archives | ZIP, 7Z, TAR, TAR.GZ, TAR.XZ, TAR.ZST. Read only: RAR |
+
+## Questions
+
+**How do I convert HEIC photos from an iPhone to JPG on Windows?** Drop them on Convert and pick JPG. Morphite reads HEIC with the HEIF and HEVC extensions of Windows, or with FFmpeg.
+
+**How do I get a video under 10 MB?** Open Compress, click "Max file size" and type `10m`. Morphite picks a quality that fits under it.
+
+**Do videos lose quality when I change MKV to MP4?** Not if MP4 can hold the streams. Then Morphite copies them, which takes a few seconds.
+
+**Can I use it in scripts?** Yes. `morphite --to webp --quality 80 photo.png` converts a file without opening the window. The guide lists [all options](docs/guide.md#pages-presets-and-the-command-line).
 
 ## Privacy
 
