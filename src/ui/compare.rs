@@ -525,7 +525,7 @@ fn paint(map: &Map, strength: u32, accent: Color) -> Pixels {
             0xFF00_0000 | part(color.0) << 16 | part(color.1) << 8 | part(color.2)
         })
         .collect();
-    Pixels { w: map.w, h: map.h, pixels: map.values.iter().map(|v| table[*v as usize]).collect() }
+    Pixels { w: map.w, h: map.h, pixels: std::sync::Arc::new(map.values.iter().map(|v| table[*v as usize]).collect()) }
 }
 
 /// Shows the differences instead of the pictures. Returns false if that view is closed or not ready.

@@ -153,7 +153,7 @@ mod tests {
     use super::*;
 
     fn plain(w: u32, h: u32, color: u32) -> Pixels {
-        Pixels { w, h, pixels: vec![color; (w * h) as usize] }
+        Pixels { w, h, pixels: vec![color; (w * h) as usize].into() }
     }
 
     #[test]
@@ -161,8 +161,8 @@ mod tests {
         let a = plain(4, 2, 0xFF80_8080);
         let mut b = plain(4, 2, 0xFF80_8080);
         assert_eq!(measure(&a, &b).map(|d| (d.same, d.visible, d.largest)), Some((8, 0, 0)));
-        b.pixels[1] = 0xFF81_8080;
-        b.pixels[6] = 0xFFFF_8080;
+        std::sync::Arc::make_mut(&mut b.pixels)[1] = 0xFF81_8080;
+        std::sync::Arc::make_mut(&mut b.pixels)[6] = 0xFFFF_8080;
         let d = measure(&a, &b).unwrap();
         assert_eq!((d.same, d.visible, d.largest), (6, 1, 127));
         assert_eq!(d.map.values, [0, 1, 0, 0, 0, 0, 127, 0]);
@@ -173,8 +173,8 @@ mod tests {
     fn sizes_can_differ_but_not_shapes() {
         let mut large = plain(8, 4, 0xFF00_0000);
         // Two of four pixels make half the light.
-        large.pixels[0] = 0xFF64_6464;
-        large.pixels[1] = 0xFF64_6464;
+        std::sync::Arc::make_mut(&mut large.pixels)[0] = 0xFF64_6464;
+        std::sync::Arc::make_mut(&mut large.pixels)[1] = 0xFF64_6464;
         let d = measure(&large, &plain(4, 2, 0xFF00_0000)).unwrap();
         assert_eq!((d.w, d.h, d.same, d.largest), (4, 2, 7, 50));
         assert!(measure(&large, &plain(4, 4, 0)).is_none());

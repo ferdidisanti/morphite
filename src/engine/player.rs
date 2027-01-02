@@ -380,7 +380,7 @@ fn pictures(s: &Arc<Shared>, film: &media::Pictures, ask: &Ask, has_sound: bool,
         count += 1;
         let read = |bytes: &[u8]| {
             let pixels = bytes.as_chunks::<4>().0.iter().map(|p| u32::from_le_bytes(*p) | 0xFF00_0000).collect();
-            Pixels { w, h, pixels }
+            Pixels { w, h, pixels: std::sync::Arc::new(pixels) }
         };
         let picture = (read(&bytes[..half]), film.both.then(|| read(&bytes[half..])));
         loop {
