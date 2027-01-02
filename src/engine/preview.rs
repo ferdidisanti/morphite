@@ -5,7 +5,7 @@ pub use super::paint::Pixels;
 use super::{Job, Plan, convert, image, make_work_dir, media, meta, paint, pdf};
 use crate::formats::{self, Cat, Family, Fmt, detect};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -136,19 +136,20 @@ pub struct Guess {
     pub reached: Option<String>,
 }
 
-/// After this time, the other files of a batch are estimated from the finished ones.
-const LONG: Duration = Duration::from_secs(8);
+/// After this time, the other files of a batch are estimated from the finished ones, if there are at least three.
+const SOON: Duration = Duration::from_millis(1500);
+/// The longest work for the pages of a PDF or for an archive.
+const LONG: Duration = Duration::from_secs(3);
 
 /// Converts the files in the temporary folder and adds up their sizes. In a large batch, some files stand for the others.
 /// The first file always counts. `tell` gets the first estimates. Returns nothing if the size cannot be known.
-pub fn guess(files: &[PathBuf], plan: &Plan, look: u32, cancel: &AtomicBool, tell: &dyn Fn(Guess)) -> Option<Guess> {
+pub fn guess(files: &[PathBuf], plan: &Plan, look: u32, cancel: &AtomicBool, tell: &(dyn Fn(Guess) + Sync)) -> Option<Guess> {
     let sizes: Vec<u64> = files.iter().map(|f| f.metadata().map_or(0, |m| m.len())).collect();
     let limit = plan.options.limit_bytes() as f64;
     let kinds: Vec<_> = files.iter().map(|f| detect(f)).collect();
     // The size of a PDF counts all its pages, and the limit is for each page.
     let within = |i: usize, bytes: f64| if limit > 0.0 && kinds[i].is_some_and(|f| f.family != Family::Pdf) { bytes.min(limit) } else { bytes };
     let start = Instant::now();
-    let mut done: Vec<Option<f64>> = vec![None; files.len()];
     let total = |done: &[Option<f64>]| -> f64 {
         let ratio = |kind: Option<Fmt>| {
             let same = |i: &usize| kind.is_none() || kinds[*i] == kind;
@@ -164,15 +165,8 @@ pub fn guess(files: &[PathBuf], plan: &Plan, look: u32, cancel: &AtomicBool, tel
         done[0] = Some(bytes);
         tell(Guess { bytes: total(&done) as u64, first: bytes as u64, more: true, ..Default::default() });
     };
-    let one = sample(&files[0], plan, look, cancel, &early)?;
-    let mut exact = one.exact;
-    done[0] = Some(within(0, one.bytes));
-    let first = done[0].unwrap_or(0.0) as u64;
-    let reached = one.note.as_deref().and_then(super::reached);
-    let (how, after) = (one.how, one.after);
-
-    // One file of each kind comes first, then files from all parts of the list.
-    let mut order: Vec<usize> = (1..files.len()).filter(|i| kinds[..*i].iter().all(|k| *k != kinds[*i])).collect();
+    // The first file and one of each other kind come first, then files from all parts of the list.
+    let mut order: Vec<usize> = (0..files.len()).filter(|i| kinds[..*i].iter().all(|k| *k != kinds[*i])).collect();
     let mut step = files.len().next_power_of_two() / 2;
     while step > 0 {
         order.extend((step..files.len()).step_by(step * 2));
@@ -183,21 +177,49 @@ pub fn guess(files: &[PathBuf], plan: &Plan, look: u32, cancel: &AtomicBool, tel
     // The same number of files side by side as in the conversion.
     let light = |f: &Option<Fmt>| f.is_some_and(|f| matches!(f.family, Family::Image | Family::Table) && plan.to.unwrap_or(f).id != "avif");
     let workers = if kinds.iter().all(light) { super::threads(&plan.settings).clamp(1, 8) } else { 1 };
-    let made = super::side_by_side(workers, order.len(), |n| {
-        // Three files are the least.
-        if n > 1 && start.elapsed() > LONG {
-            return Ok(None);
-        }
-        let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sample(&files[order[n]], plan, 0, cancel, &|_| {})));
-        super::office::shutdown();
-        if cancel.load(Ordering::Relaxed) { Err(super::CANCELLED.into()) } else { Ok(made.unwrap_or(None)) }
-    });
-    super::end_pools();
-    for (n, made) in made.ok()?.into_iter().enumerate() {
-        exact &= made.as_ref().is_some_and(|m| m.exact);
-        done[order[n]] = made.map(|m| within(order[n], m.bytes));
+    let least = files.len().min(3);
+    // The size of each finished file, and what else is known about the first one.
+    let found = Mutex::new((vec![None; files.len()], Guess { exact: true, ..Default::default() }));
+    let work = |files_now: &[usize], cancel: &AtomicBool| {
+        super::side_by_side(workers, files_now.len(), |n| {
+            let i = files_now[n];
+            // One slow file is enough.
+            if cancel.load(Ordering::Relaxed) || i != 0 && start.elapsed() > SOON * 2 {
+                return Ok(());
+            }
+            let (look, early): (u32, &dyn Fn(f64)) = if i == 0 { (look, &early) } else { (0, &|_| {}) };
+            let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sample(&files[i], plan, look, cancel, early))).unwrap_or(None);
+            super::office::shutdown();
+            let Some(made) = made else { return if i == 0 { Err(String::new()) } else { Ok(()) } };
+            let mut found = lock(&found);
+            found.0[i] = Some(within(i, made.bytes));
+            let Guess { exact, first, after, how, reached, .. } = &mut found.1;
+            *exact &= made.exact;
+            if i == 0 {
+                (*first, *after, *how) = (within(0, made.bytes) as u64, made.after, made.how);
+                *reached = made.note.as_deref().and_then(super::reached);
+            }
+            Ok(())
+        })
+    };
+    // The first files have all cores for themselves, so that a size is there soon. The others make it better for a moment.
+    let made = work(&order[..least], cancel);
+    if made.is_ok() && order.len() > least && start.elapsed() < SOON {
+        let (done, one) = &mut *lock(&found);
+        let (bytes, after) = (total(done) as u64, one.after.take());
+        tell(Guess { bytes, first: one.first, more: true, after, how: one.how.clone(), reached: one.reached.clone(), ..Default::default() });
     }
-    Some(Guess { bytes: total(&done) as u64, exact, more: false, after, how, first, reached })
+    let over = || cancel.load(Ordering::Relaxed) || start.elapsed() > SOON;
+    let made = made.and_then(|_| media::sizes::until(&over, |stop| work(&order[least..], stop)));
+    super::end_pools();
+    made.ok().filter(|_| !cancel.load(Ordering::Relaxed))?;
+    let (done, guess) = found.into_inner().unwrap_or_else(|e| e.into_inner());
+    let exact = guess.exact && done.iter().all(|d| d.is_some());
+    Some(Guess { bytes: total(&done) as u64, exact, ..guess })
+}
+
+fn lock<T>(value: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    value.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// The first frame of a video part as it will look. The options hold the part, a second or so.

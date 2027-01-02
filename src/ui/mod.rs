@@ -3330,7 +3330,7 @@ fn make_guess(
 }
 
 /// Runs `work` on another thread. The window gets its result, and before it the estimates that `work` tells.
-fn guess_with(window: usize, message: u32, request: usize, work: impl FnOnce(&dyn Fn(Guess)) -> Option<Guess> + Send + 'static) {
+fn guess_with(window: usize, message: u32, request: usize, work: impl FnOnce(&(dyn Fn(Guess) + Sync)) -> Option<Guess> + Send + 'static) {
     GUESSING.fetch_add(1, Ordering::Relaxed);
     std::thread::spawn(move || {
         setup::enter_worker_thread();
