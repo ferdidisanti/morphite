@@ -40,6 +40,20 @@ pub enum Flag {
     Merge,
     /// Hides the recent files of Merge in the sidebar.
     FoldMerge,
+    /// Merge: a bookmark for each file.
+    MergeBookmarks,
+    /// Merge: a page with the list of files.
+    MergeContents,
+    /// Merge: every file starts on the front of a sheet.
+    MergeEven,
+    /// Merge: a chapter for each video or sound.
+    MergeChapters,
+    /// Merge: makes all files equally loud.
+    MergeLevel,
+    /// Merge: leaves the sound of videos out.
+    MergeMute,
+    /// Merge: cuts the silence at both ends of a sound.
+    MergeTrim,
 }
 
 /// What the main window does with the files.
@@ -52,7 +66,7 @@ pub enum Tool {
     Merge,
 }
 
-const FLAGS: [(&str, bool); 20] = [
+const FLAGS: [(&str, bool); 27] = [
     ("quiet", false),
     ("strip_metadata", false),
     ("lossless_only", false),
@@ -73,6 +87,13 @@ const FLAGS: [(&str, bool); 20] = [
     ("fold_compress", false),
     ("merge", true),
     ("fold_merge", false),
+    ("merge_bookmarks", true),
+    ("merge_contents", false),
+    ("merge_even", false),
+    ("merge_chapters", true),
+    ("merge_level", false),
+    ("merge_mute", false),
+    ("merge_trim", false),
 ];
 
 /// Settings that hold a number. Choices store the index of the option. The order matches `NUMS`.
@@ -114,6 +135,40 @@ pub enum Num {
     SideBy,
     /// Converts to a quality (0) or to a size (1).
     ConvertBy,
+    /// Merge: 0 keeps the size of each page, 1 takes the width of the first, then A4, Letter, A3, A5 and Legal.
+    MergePaper,
+    /// Merge: the paper follows each page (0), or it is portrait or landscape.
+    MergeTurn,
+    /// Merge: the margin of the pages in millimeters.
+    MergeMargin,
+    /// Merge: 1, 2 or 4 pages on a sheet.
+    MergeSheet,
+    /// Merge: no page numbers, or left, middle and right.
+    MergeNumbers,
+    /// Merge: one file after the other (0), or one page of each in turn (1).
+    MergeOrder,
+    /// Merge: the size of the first video, of the largest one, then 720p, 1080p and 4K.
+    MergeFrame,
+    /// Merge: the shape of the first video, then 16:9, 9:16, 1:1 and 4:5.
+    MergeShape,
+    /// Merge: a video of another shape gets black bars, a blurred edge, or a crop.
+    MergeFill,
+    /// Merge: the frame rate of the first video, then 24, 30 and 60.
+    MergeFps,
+    /// Merge: the quality of videos that are encoded again.
+    MergeQuality,
+    /// Merge: how videos follow each other: a cut, a crossfade, or a fade through black.
+    MergeJoin,
+    /// The length of that fade.
+    MergeCross,
+    /// Merge: how sounds follow each other: at once, with a crossfade, or after silence.
+    MergeSoundJoin,
+    /// The length of that crossfade or silence.
+    MergeSoundCross,
+    /// Merge: fades in at the start and out at the end.
+    MergeFade,
+    /// Merge: the bit rate of sounds that are encoded again: the highest, then 256, 192, 128 and 96.
+    MergeSound,
 }
 
 pub struct Range {
@@ -126,7 +181,24 @@ pub struct Range {
     pub step: i32,
 }
 
+/// The unit of a time. Its number counts tenths of a second.
+pub const SECONDS: &str = " s";
+
 impl Range {
+    /// The number without its unit, as the user reads and types it.
+    pub fn number(&self, value: i32) -> String {
+        if self.unit == SECONDS { format!("{}", value as f32 / 10.0) } else { value.to_string() }
+    }
+
+    pub fn show(&self, value: i32) -> String {
+        self.number(value) + self.unit
+    }
+
+    /// The value for a typed number.
+    pub fn read(&self, typed: f64) -> i32 {
+        (typed * if self.unit == SECONDS { 10.0 } else { 1.0 }).round().clamp(0.0, 1e6) as i32
+    }
+
     /// The number of steps of the slider.
     pub fn steps(&self) -> i32 {
         ((self.max - self.min) / self.step).max(1)
@@ -141,7 +213,7 @@ const fn stepped(step: i32, range: Range) -> Range {
     Range { step, ..range }
 }
 
-const NUMS: [Range; 24] = [
+const NUMS: [Range; 41] = [
     range("background", 0, 2, 0, ""),
     range("image_fit", 0, 2, 0, ""),
     range("image_blur", 0, 60, 0, " px"),
@@ -166,6 +238,23 @@ const NUMS: [Range; 24] = [
     range("video_codec", 0, 3, 0, ""),
     range("side_by", 0, 1, 0, ""),
     range("convert_by", 0, 1, 0, ""),
+    range("merge_paper", 0, 6, 0, ""),
+    range("merge_turn", 0, 2, 0, ""),
+    range("merge_margin", 0, 50, 0, " mm"),
+    range("merge_sheet", 0, 2, 0, ""),
+    range("merge_numbers", 0, 3, 0, ""),
+    range("merge_order", 0, 1, 0, ""),
+    range("merge_frame", 0, 4, 0, ""),
+    range("merge_shape", 0, 4, 0, ""),
+    range("merge_fill", 0, 2, 0, ""),
+    range("merge_fps", 0, 3, 0, ""),
+    stepped(5, range("merge_quality", 10, 100, 90, "")),
+    range("merge_join", 0, 2, 0, ""),
+    range("merge_cross", 1, 50, 10, SECONDS),
+    range("merge_sound_join", 0, 2, 0, ""),
+    range("merge_sound_cross", 1, 100, 20, SECONDS),
+    range("merge_fade", 0, 100, 0, SECONDS),
+    range("merge_sound", 0, 4, 0, ""),
 ];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -267,6 +356,23 @@ impl Settings {
     pub fn set_num(&mut self, num: Num, value: i32) {
         let r = num.range();
         self.nums[num as usize] = value.clamp(r.min, r.max);
+    }
+
+    /// A setting in tenths of a second, in seconds.
+    pub fn seconds(&self, num: Num) -> f64 {
+        self.num(num) as f64 / 10.0
+    }
+
+    /// Sets one line of the settings file, such as "merge_paper" and "2". Returns false for a bad name or value.
+    pub fn set_line(&mut self, key: &str, value: &str) -> bool {
+        if let Some(i) = FLAGS.iter().position(|f| f.0 == key) {
+            self.flags[i] = value == "1";
+            return matches!(value, "0" | "1");
+        }
+        let Some(i) = NUMS.iter().position(|n| n.key == key) else { return false };
+        let Some(v) = value.parse().ok().filter(|v| (NUMS[i].min..=NUMS[i].max).contains(v)) else { return false };
+        self.nums[i] = v;
+        true
     }
 
     pub fn paint(&self, paint: Paint) -> u32 {

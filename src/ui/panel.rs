@@ -308,6 +308,10 @@ pub fn details_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect, 
         y += 4.0;
     }
 
+    if s.merge() {
+        y = super::merge::options(c, s, hits, x, y, w);
+    }
+
     // The selected file as it is, or as it becomes.
     let Some(format) = file.as_ref().and_then(|f| detect(f)) else {
         if y > top {
@@ -433,22 +437,14 @@ fn merge_rows(c: &mut Canvas, s: &State, x: f32, mut y: f32, w: f32) -> f32 {
     let name = match &made {
         Some(m) => m.file_name().unwrap_or_default().to_string_lossy().into_owned(),
         None => {
-            let (stem, _) = s.files.first().map(|f| crate::formats::split_name(f)).unwrap_or_default();
-            format!("{stem}-merged.{}", to.exts[0])
+            format!("{}.{}", s.merge_name(), to.exts[0])
         }
     };
     fact(c, x, w, &mut y, "New file", &name, ink, None);
-    let all: Vec<_> = s.files.iter().filter_map(|f| s.facts.get(f)).collect();
-    if all.len() == n {
-        let seconds: f64 = all.iter().map(|f| f.seconds).sum();
-        let pages: u32 = all.iter().map(|f| f.pages.max(1)).sum();
-        match s.merge_kind() {
-            Some(crate::engine::merge::Kind::Pages) => {
-                fact(c, x, w, &mut y, "Pages", &format!("About {pages}"), ink, None)
-            }
-            Some(_) if seconds > 0.0 => fact(c, x, w, &mut y, "Length", &clock(seconds), ink, None),
-            _ => {}
-        }
+    match (s.merge_kind(), s.merged_length()) {
+        (Some(crate::engine::merge::Kind::Pages), Some(pages)) => fact(c, x, w, &mut y, "Pages", &format!("About {pages}"), ink, None),
+        (Some(_), Some(seconds)) if seconds > 0.0 => fact(c, x, w, &mut y, "Length", &clock(seconds), ink, None),
+        _ => {}
     }
     match (&made, s.new_sizes.first()) {
         (Some(_), Some(&after)) if after > 0 => fact(c, x, w, &mut y, "Size", &file_size(after), ink, None),
@@ -456,8 +452,8 @@ fn merge_rows(c: &mut Canvas, s: &State, x: f32, mut y: f32, w: f32) -> f32 {
     }
     let how = match (&made, s.merge_kind()) {
         (Some(_), _) => s.notes.first().cloned().unwrap_or_default(),
-        (None, Some(crate::engine::merge::Kind::Pages)) => "Pages stay as they are. Pictures and documents become pages first".into(),
-        (None, _) => "Copied without loss if all files match. Otherwise encoded once".into(),
+        (None, Some(crate::engine::merge::Kind::Pages)) => "Text and pictures keep their quality. Pictures and documents become pages first".into(),
+        (None, _) => "Copied without loss if all files match and no option changes them. Otherwise encoded once".into(),
     };
     if !how.is_empty() {
         y += 4.0;

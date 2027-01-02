@@ -9,6 +9,7 @@ pub mod merge;
 mod meta;
 mod office;
 pub mod options;
+pub mod pages;
 mod palette;
 pub mod parts;
 mod pdf;

@@ -4,6 +4,7 @@ use super::gfx::{Align::*, Canvas, Font::*, Rect, rect};
 use super::loader::Want;
 use super::state::{Hit, Mark, State, file_size};
 use super::view::*;
+use crate::engine::merge::Kind;
 use crate::engine::preview::clock;
 use crate::formats::{Cat, Family, Fmt, detect};
 
@@ -105,6 +106,7 @@ pub fn gallery(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
             s.files_scroll = s.files_scroll.clamp((r.y + r.h + LABEL - area.h).max(0.0), r.y.max(0.0)).min(s.files_room);
         }
     }
+    s.gallery_area = area;
     c.clip(area);
     hits.range = Some((area.y, area.y + area.h));
     let mut visible = vec![];
@@ -115,6 +117,19 @@ pub fn gallery(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
         }
         visible.push(i);
         tile(c, s, hits, i, r);
+    }
+    if let Some(drag) = s.tile_drag.as_ref().filter(|d| d.moved) {
+        // The held file is faint, and a line shows where it lands.
+        let at = |i: usize| places.get(i).map(|p| rect(area.x + 7.0 + p.x, area.y + 3.0 + p.y - s.files_scroll, p.w, p.h));
+        if let Some(r) = at(drag.index) {
+            c.fill(r, small_radius(c), c.t.base.alpha(0.6));
+        }
+        if let (Some(_), Some((i, after))) = (drag.slot(), drag.over)
+            && let Some(r) = at(i)
+        {
+            let x = if after { r.x + r.w + GAP / 2.0 } else { r.x - GAP / 2.0 };
+            c.fill(rect(x - 2.0, r.y, 4.0, r.h), 2.0, c.t.accent);
+        }
     }
     hits.range = None;
     c.unclip();
@@ -137,6 +152,24 @@ pub fn gallery(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
     }
 }
 
+/// Draws the file that the mouse holds, small and next to the mouse.
+pub fn held_tile(c: &mut Canvas, s: &State) {
+    let Some(drag) = s.tile_drag.as_ref().filter(|d| d.moved) else { return };
+    let Some(file) = s.files.get(drag.index) else { return };
+    let ratio = shape(s, drag.index);
+    let (w, h) = if ratio > 1.0 { (110.0, 110.0 / ratio) } else { (110.0 * ratio, 110.0) };
+    let r = rect(drag.at.0 + 10.0, drag.at.1 + 10.0, w, h);
+    let radius = small_radius(c);
+    c.fill(rect(r.x - 3.0, r.y - 3.0, w + 6.0, h + 6.0), radius + 3.0, c.t.accent);
+    c.fill(r, radius, c.t.base);
+    if let Some(b) = s.thumbs.get(file).and_then(|t| t.1.as_ref()) {
+        c.rounded_picture(b, r, radius);
+    } else {
+        let icon = detect(file).map_or('\u{E8A5}', |f| category_icon(f.cat));
+        c.icon(icon, r, 26.0, c.t.ink(DIM));
+    }
+}
+
 fn tile(c: &mut Canvas, s: &State, hits: &mut Hits, i: usize, r: Rect) {
     let file = &s.files[i];
     let format = detect(file);
@@ -144,7 +177,7 @@ fn tile(c: &mut Canvas, s: &State, hits: &mut Hits, i: usize, r: Rect) {
     let hover = hits.add(whole, Hit::File(i));
     let cross = rect(r.x + r.w - 28.0, r.y + 4.0, 24.0, 24.0);
     let over_cross = s.running.is_none() && hits.add(cross, Hit::RemoveFile(i));
-    // Merge joins the files in this order. The arrows move a file one place.
+    // Merge joins the files in this order. The arrows move a file one place, and the mouse can drag it.
     let movable = s.merge() && s.running.is_none() && s.files.len() > 1;
     let earlier = rect(r.x + 4.0, r.y + r.h - 28.0, 24.0, 24.0);
     let later = rect(earlier.x + 28.0, earlier.y, 24.0, 24.0);
@@ -218,6 +251,15 @@ fn tile(c: &mut Canvas, s: &State, hits: &mut Hits, i: usize, r: Rect) {
             about += &format!(", {}", clock(f.seconds));
         } else if f.pages > 0 {
             about += &format!(", {} page{}", f.pages, if f.pages == 1 { "" } else { "s" });
+        }
+    }
+    if s.merge() {
+        let (part, turn) = s.part(i);
+        if !part.is_empty() {
+            about = format!("{}: {part}", if s.merge_kind() == Some(Kind::Pages) { "Pages" } else { "Part" });
+        }
+        if turn > 0 && s.merge_kind() != Some(Kind::Audio) {
+            about += &format!(", turned {}\u{B0}", turn * 90);
         }
     }
     c.text(&about, rect(r.x - 2.0, r.y + r.h + 19.0, r.w + 4.0, 16.0), Regular, 11.0, Center, c.t.ink(FAINT + 0.05));
