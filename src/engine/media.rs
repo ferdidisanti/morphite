@@ -76,10 +76,10 @@ fn run(job: &Job, seconds: f64, args: &[String], out: &Path) -> Res<()> {
     let mut cmd = process::command(ffmpeg);
     cmd.args(["-hide_banner", "-v", "error", "-nostats", "-progress", "pipe:1", "-y"]);
     cmd.args(args);
-    if job.settings.quiet {
+    if job.settings.on(crate::settings::Flag::Quiet) {
         cmd.args(["-threads", &job.threads().to_string()]);
     }
-    if job.settings.strip_metadata {
+    if job.settings.on(crate::settings::Flag::Strip) {
         cmd.args(["-map_metadata", "-1", "-map_chapters", "-1", "-fflags", "+bitexact"]);
     }
     cmd.arg(out);
@@ -350,7 +350,7 @@ fn audio(job: &Job, p: &Probe) -> Res<Option<String>> {
     a.extend(["-map".into(), format!("0:{}", s.index)]);
     push_codec(&mut a, 0, &codec);
     let cover = p.streams.iter().find(|s| s.kind == Kind::Cover && matches!(s.codec.as_str(), "mjpeg" | "png"));
-    if let Some(c) = cover.filter(|_| matches!(to, "mp3" | "flac" | "m4a") && !job.settings.strip_metadata) {
+    if let Some(c) = cover.filter(|_| matches!(to, "mp3" | "flac" | "m4a") && !job.settings.on(crate::settings::Flag::Strip)) {
         a.extend(["-map".into(), format!("0:{}", c.index)]);
         push_codec(&mut a, 1, &["copy", "-disposition", "attached_pic"]);
     }

@@ -10,7 +10,7 @@ mod process;
 mod web;
 
 use crate::formats::{self, Engines, Family, Fmt};
-use crate::settings::Settings;
+use crate::settings::{Num, Settings};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -64,7 +64,7 @@ impl Job<'_> {
 
 pub fn threads(settings: &Settings) -> usize {
     let n = std::thread::available_parallelism().map_or(4, |n| n.get());
-    if settings.quiet { (n / 2).max(1) } else { n }
+    if settings.on(crate::settings::Flag::Quiet) { (n / 2).max(1) } else { n }
 }
 
 pub fn err<E: std::fmt::Display>(what: &str) -> impl Fn(E) -> String + '_ {
@@ -81,6 +81,11 @@ pub fn engines() -> &'static Engines {
         libreoffice: process::libreoffice().is_some(),
         edge: process::edge().is_some(),
     })
+}
+
+/// The programs to use, with the user's choice between LibreOffice and Microsoft Office.
+pub fn engines_for(settings: &Settings) -> Engines {
+    engines().prefer(settings.num(Num::Office) == 1)
 }
 
 /// Removes the work folder on every exit path.
@@ -100,7 +105,7 @@ impl Drop for WorkDir {
 
 fn make_work_dir(out_dir: &Path) -> Res<WorkDir> {
     static N: AtomicUsize = AtomicUsize::new(0);
-    let dir = out_dir.join(format!(".local-convert-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+    let dir = out_dir.join(format!(".morphite-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
     std::fs::create_dir_all(dir.join("out")).map_err(err("Cannot write to the output folder"))?;
     Ok(WorkDir(dir))
 }
@@ -143,7 +148,7 @@ pub fn convert(
     }
     let (stem, from) = formats::split_name(&src);
     let from = from.ok_or("Unknown file type")?;
-    if !formats::can_convert(from, to, engines()) {
+    if !formats::can_convert(from, to, &engines_for(settings)) {
         return Err(format!("{} cannot become {}", from.name, to.name));
     }
     let out_dir = settings.out_dir.clone().unwrap_or_else(|| src.parent().unwrap_or(Path::new(".")).to_path_buf());
@@ -167,6 +172,7 @@ pub fn convert(
 
 fn dispatch(job: &Job) -> Res<Option<String>> {
     use Family::*;
+    let e = engines_for(job.settings);
     match (job.from.family, job.to.family) {
         (Image, Image | Pdf | Video) => image::convert(job),
         (Pdf, Image) => pdf::render_pages(job, job.src),
@@ -174,7 +180,7 @@ fn dispatch(job: &Job) -> Res<Option<String>> {
             // Word refuses a file that was open during a crash or a cancel. A new name avoids that.
             let copy = job.temp("source.pdf");
             std::fs::copy(job.src, &copy).map_err(err("Cannot open the file"))?;
-            office::word(job, &copy, &job.out())
+            document(job, &copy, &job.out())
         }
         (Word | Markdown | Slides | Sheet, Pdf) => to_pdf(job, &job.out()),
         (Word | Markdown | Slides, Image) => {
@@ -186,22 +192,22 @@ fn dispatch(job: &Job) -> Res<Option<String>> {
         (Markdown, Word) => {
             let html = job.temp("page.html");
             web::markdown_file(job, &html, true)?;
-            office::word(job, &html, &job.out())
+            document(job, &html, &job.out())
         }
-        (Word, Word) if engines().word => {
+        (Word, Word) => {
             if job.from.id == "html" {
                 let html = job.temp("page.html");
                 web::offline_copy(job, &html)?;
-                office::word(job, &html, &job.out())
+                document(job, &html, &job.out())
             } else {
-                office::word(job, job.src, &job.out())
+                document(job, job.src, &job.out())
             }
         }
-        (Sheet, Sheet) if engines().excel => office::excel(job, &job.out()),
-        (Slides, Slides) if engines().powerpoint => office::powerpoint(job, &job.out()),
-        (Word, Word) | (Sheet, Sheet) | (Slides, Slides) => office::libreoffice(job, job.src, &job.out()),
+        (Sheet, Sheet) if e.excel => office::excel(job, &job.out()),
+        (Slides, Slides) if e.powerpoint => office::powerpoint(job, &job.out()),
+        (Sheet, Sheet) | (Slides, Slides) => office::libreoffice(job, job.src, &job.out()),
         (Sheet, Table) => {
-            let sheets = office::excel_to_csv(job)?;
+            let sheets = if e.excel { office::excel_to_csv(job)? } else { office::libreoffice_to_csv(job)? };
             for (name, csv) in &sheets {
                 let out = if sheets.len() == 1 { job.out() } else { job.out_part(name) };
                 data::convert(csv, "csv", job.to.id, &out)?;
@@ -215,8 +221,13 @@ fn dispatch(job: &Job) -> Res<Option<String>> {
     }
 }
 
+/// Converts a text document with the program that the user chose.
+fn document(job: &Job, src: &Path, out: &Path) -> Res<Option<String>> {
+    if engines_for(job.settings).word { office::word(job, src, out) } else { office::libreoffice(job, src, out) }
+}
+
 fn to_pdf(job: &Job, out: &Path) -> Res<Option<String>> {
-    let e = engines();
+    let e = engines_for(job.settings);
     match job.from.family {
         Family::Markdown | Family::Word if matches!(job.from.id, "md" | "html" | "txt") && e.edge => {
             web::print_pdf(job, out)
@@ -224,7 +235,7 @@ fn to_pdf(job: &Job, out: &Path) -> Res<Option<String>> {
         Family::Markdown => {
             let html = job.temp("page.html");
             web::markdown_file(job, &html, true)?;
-            office::word(job, &html, out)
+            document(job, &html, out)
         }
         Family::Word if e.word => office::word(job, job.src, out),
         Family::Slides if e.powerpoint => office::powerpoint(job, out),
@@ -232,6 +243,8 @@ fn to_pdf(job: &Job, out: &Path) -> Res<Option<String>> {
         _ => office::libreoffice(job, job.src, out),
     }
 }
+
+pub use image::backdrop;
 
 pub enum Event {
     /// Progress of the whole batch, 0 to 1.

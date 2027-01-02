@@ -20,7 +20,7 @@ fn escape(text: &str) -> String {
 }
 
 /// A `file:` address for a path, with special characters encoded.
-fn file_url(path: &Path) -> String {
+pub fn file_url(path: &Path) -> String {
     let mut url = String::from("file:///");
     for b in path.to_string_lossy().replace('\\', "/").bytes() {
         match b {
