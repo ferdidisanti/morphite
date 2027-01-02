@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.12.0
+
+### New: the quality that a size limit picks
+
+With File size, Result shows the quality that the limit leads to. For a picture you see it before you start: PNG to JPG under 300 KB shows "Lossy (83)". For a video, the limit sets a bit rate, and Result shows it after the work, such as "Lossy (1.1 Mbps)". The line under the files says it too, such as "Quality 83".
+
+### New: before and after for videos
+
+The preview of a video has the before and after line before you start, as pictures do. Morphite converts one second at the time of the slider and shows its first frame. Move the time slider for another frame. With File size, that second gets its share of the limit. A video whose streams are only copied has no line, because nothing changes.
+
+### Changes
+
+- The video method shows only the choices that the format can use. OGV, AVI, WMV, MPG, FLV and 3GP have one encoder each, so they have no Method section. WebM has Auto (VP9) and AV1. MOV and TS have no AV1.
+
+OGV always uses Theora. Theora at quality 100 makes a file larger than most OGV files, so Morphite keeps the original. A lower quality or a file size makes it smaller.
+
+### Update from 0.11.1
+
+Your settings and your recent list stay. Close Morphite, then run the installer or replace the old `morphite.exe`.
+
+Not tested yet: real HEIC and camera RAW photos (only sample files with the same structure), PSD files from Photoshop, RAR and password-protected files.
+
 ## 0.11.1
 
 ### Fixes
