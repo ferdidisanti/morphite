@@ -1,0 +1,22 @@
+[package]
+name = "morphite-pixels"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "The parts of Morphite that work on every pixel or table cell. They are built for speed, and the rest of the program for size"
+publish = false
+
+[dependencies]
+csv = "1"
+gif = "0.14"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "tiff", "bmp", "gif", "ico", "qoi", "tga", "pnm", "hdr", "exr"] }
+libdeflater = "1"
+rayon = "1"
+rustc-hash = "2"
+serde_core = "1"
+serde_json = { version = "1", features = ["preserve_order", "arbitrary_precision"] }
+windows = { version = "0.62", features = ["Win32_Globalization"] }
+
+[dev-dependencies]
+jpeg-encoder = "0.7"
+miniz_oxide = "0.8"

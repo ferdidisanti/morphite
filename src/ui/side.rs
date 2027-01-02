@@ -3,7 +3,7 @@
 use super::gfx::{Align::*, Canvas, Font::*, Rect, rect};
 use super::home;
 use super::panel::{head, number, precise};
-use super::state::{Expected, Group, Hit, Knob, MenuKind, QUALITY_STEPS, State, quality_place};
+use super::state::{Expected, Group, Hit, Knob, MenuKind, State, quality_place};
 use super::view::*;
 use super::{art, editor};
 use crate::engine::options::{Axis, Control, place_of};
@@ -259,7 +259,7 @@ fn option(c: &mut Canvas, s: &State, hits: &mut Hits, control: Control, x: f32, 
     }
     let stops = s.stops(control);
     let (part, steps) = match stops.len() {
-        0 => (quality_place(if now > 0 { now } else { 100 }), if control == Control::Quality { QUALITY_STEPS } else { 0 }),
+        0 => (quality_place(if now > 0 { now } else { 100 }), 0),
         n => (place_of(&stops, now), n as i32 - 1),
     };
     let high = art::tall(s, knob, art::DRAWN);

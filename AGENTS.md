@@ -4,12 +4,12 @@
 
 - It is a Windows app that converts files offline. It uploads nothing.
 - It is written in Rust with the GNU toolchain. The build needs `windres` or `rc.exe`. Build it with `cargo build --release`.
-- `src/` has the code. `docs/guide.md` is the guide for users.
+- `src/` has the code, and `app/` is the package file of the program. `pixels/` is a library for the work on pictures. `docs/guide.md` is the guide for users.
 - For work on the code, run `scripts/get-ffmpeg.ps1` once to put FFmpeg in `dist`.
 - Run the tests with `cargo test --workspace`. `dist` must be in `PATH`, or the tests that need FFmpeg fail.
 - `scripts/package.ps1` builds the portable ZIP and the installer in `target\package`. Both contain the same program. It installs itself when its file name contains "setup".
 - If a change affects what the user sees, update `docs/guide.md` in the same PR.
-- The version is in `Cargo.toml` under `[package]`. To make a release, change it there and in `Cargo.lock`, and add a `## 1.2.3` part with its notes to `CHANGELOG.md`. After the merge, `.github/workflows/release.yml` runs `scripts/release.sh`, which builds and publishes the installer and the portable ZIP. To build the files and the notes without publishing, run `bash scripts/release.sh --dry-run`.
+- The version is in `Cargo.toml` under `[workspace.package]`. To make a release, change it there and in `Cargo.lock`, and add a `## 1.2.3` part with its notes to `CHANGELOG.md`. After the merge, `.github/workflows/release.yml` runs `scripts/release.sh`, which builds and publishes the installer and the portable ZIP. To build the files and the notes without publishing, run `bash scripts/release.sh --dry-run`.
 
 ## Workflow
 

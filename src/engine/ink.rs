@@ -236,11 +236,7 @@ pub fn raster(inks: &[(&Ink, f32)], m: Matrix, (w, h): (u32, u32)) -> Result<Vec
         if done.is_ok() {
             // Direct2D multiplied the colors with their alpha, and a PNG wants them as they are.
             let from = std::slice::from_raw_parts(bits.cast::<u8>(), pixels.len());
-            for (to, p) in pixels.as_chunks_mut::<4>().0.iter_mut().zip(from.as_chunks::<4>().0) {
-                let a = p[3] as u32;
-                let color = |v: u8| if a == 0 { 0 } else { ((v as u32 * 255 + a / 2) / a).min(255) as u8 };
-                *to = [color(p[2]), color(p[1]), color(p[0]), p[3]];
-            }
+            super::paint::undo_alpha(from, &mut pixels);
         }
         SelectObject(memory, old);
         let _ = DeleteDC(memory);

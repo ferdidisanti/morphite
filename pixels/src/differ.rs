@@ -1,9 +1,7 @@
 //! Measures how much two pictures differ.
 
-use super::image;
-use super::preview::{Pixels, pixels};
+use crate::paint::Pixels;
 use rayon::prelude::*;
-use std::path::Path;
 use std::sync::LazyLock;
 
 /// What the comparison of two pictures found.
@@ -37,13 +35,6 @@ const MAP: u32 = 3200;
 pub fn same_shape(a: (u32, u32), b: (u32, u32)) -> bool {
     let ratio = |s: (u32, u32)| s.0 as f32 / s.1.max(1) as f32;
     (ratio(b) / ratio(a) - 1.0).abs() <= 0.012
-}
-
-/// Compares two files at a page or a second.
-pub fn files(a: (&Path, f64), b: (&Path, f64), limit: u32) -> Option<Diff> {
-    let read = |f: (&Path, f64)| image::look(f.0, limit, f.1).map(pixels);
-    let (a, b) = rayon::join(|| read(a), || read(b));
-    measure(&a?, &b?)
 }
 
 pub fn measure(a: &Pixels, b: &Pixels) -> Option<Diff> {

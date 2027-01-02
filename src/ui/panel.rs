@@ -828,6 +828,8 @@ fn merge_rows(c: &mut Canvas, s: &State, x: f32, mut y: f32, w: f32) -> f32 {
     }
     match (&made, s.new_sizes.first()) {
         (Some(_), Some(&after)) if after > 0 => fact(c, x, w, &mut y, "Size", &file_size(after), ink, None),
+        _ if let Expected::About(bytes) = s.expected => fact(c, x, w, &mut y, "Size", &s.about(bytes), ink, None),
+        _ if s.expected == Expected::Working => fact(c, x, w, &mut y, "Size", "Calculating...", faint, None),
         _ => fact(c, x, w, &mut y, "Size", "After merging", faint, None),
     }
     let how = match (&made, s.merge_kind()) {

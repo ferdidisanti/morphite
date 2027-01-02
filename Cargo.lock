@@ -661,23 +661,43 @@ dependencies = [
 name = "morphite"
 version = "0.47.1"
 dependencies = [
+ "morphite-app",
+ "winresource",
+]
+
+[[package]]
+name = "morphite-app"
+version = "0.47.1"
+dependencies = [
+ "image",
+ "libdeflater",
+ "lopdf",
+ "miniz_oxide 0.8.9",
+ "morphite-pixels",
+ "pulldown-cmark",
+ "rayon",
+ "resvg",
+ "rustc-hash",
+ "windows",
+ "windows-core",
+ "windows-numerics",
+]
+
+[[package]]
+name = "morphite-pixels"
+version = "0.1.0"
+dependencies = [
  "csv",
  "gif 0.14.2",
  "image",
  "jpeg-encoder",
  "libdeflater",
- "lopdf",
  "miniz_oxide 0.8.9",
- "pulldown-cmark",
  "rayon",
- "resvg",
  "rustc-hash",
  "serde_core",
  "serde_json",
  "windows",
- "windows-core",
- "windows-numerics",
- "winresource",
 ]
 
 [[package]]

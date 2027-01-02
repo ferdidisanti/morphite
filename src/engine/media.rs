@@ -1,6 +1,7 @@
 //! Video, audio, subtitles and animations. FFmpeg runs as a separate program.
 
 mod rewind;
+pub mod sizes;
 pub mod tape;
 
 use super::draft::At;
@@ -251,6 +252,11 @@ fn run(job: &Job, seconds: f64, args: &[String], out: &Path) -> Res<()> {
             progress((us / 1e6 / seconds) as f32);
         }
     })?;
+    // FFmpeg leaves some space in a GIF. Very large ones stay as they are.
+    if out.extension().is_some_and(|e| e == "gif") && std::fs::metadata(out).is_ok_and(|m| m.len() < 1 << 28) {
+        let small = std::fs::read(out).ok().and_then(|gif| super::pool(job.settings).install(|| super::lzw::smaller_gif(&gif)));
+        small.map_or(Ok(()), |s| std::fs::write(out, s)).map_err(super::err("Cannot write the image"))?;
+    }
     Ok(())
 }
 
@@ -297,11 +303,6 @@ pub fn copies(job: &Job) -> bool {
         wish.plain() && !wish.sound && video_plan(job, &p, &[Kind::Video, Kind::Audio], &wish).1.is_empty()
     };
     job.to.family == Family::Video && probe(job).is_ok_and(plan)
-}
-
-/// The length of a file in seconds.
-pub fn length(path: &Path) -> Option<f64> {
-    probe_file(path).ok().map(|p| p.seconds)
 }
 
 pub fn convert(job: &Job) -> Res<Option<String>> {
@@ -410,7 +411,8 @@ fn rate_options(encoder: &str, rate: Rate) -> Vec<String> {
         "libvpx-vp9" => [scaled("-crf", 12.0, 0.4), strings(&["-b", "0"])].concat(),
         "libaom-av1" => [scaled("-crf", 14.0, 0.45), strings(&["-b", "0"])].concat(),
         "wmv2" => scaled("-q", 2.0, 0.25),
-        "mpeg2video" => [scaled("-q", 2.0, 0.25), strings(&["-maxrate", "80M", "-bufsize", "16M"])].concat(),
+        // The work on each block takes away some detail, so the steps are finer.
+        "mpeg2video" => [vec!["-q".into(), format!("{:.2}", (2.0 + q * 0.25) * 0.82)], strings(&["-maxrate", "80M", "-bufsize", "16M"])].concat(),
         "libtheora" => scaled("-q", 10.0, -0.1),
         _ => scaled("-crf", 12.0, 0.3),
     }
@@ -446,19 +448,20 @@ fn video_default(container: &str, line: &str, deep: bool, hevc: bool) -> Vec<&'s
             };
             vec![
                 "libvpx-vp9", "-deadline", "good", "-cpu-used", "4", "-row-mt", "1",
-                "-tile-columns", "2", "-pix_fmt", pix,
+                "-tile-columns", "2", "-frame-parallel", "0", "-pix_fmt", pix,
             ]
         }
         "wmv" => vec!["wmv2", "-pix_fmt", "yuv420p"],
         "mpg" => {
             let standard = ["23.98", "24", "25", "29.97", "30", "50", "59.94", "60"];
-            let mut v = vec!["mpeg2video", "-pix_fmt", "yuv420p"];
+            let mut v = vec!["mpeg2video", "-mbd", "rd", "-trellis", "2", "-pix_fmt", "yuv420p"];
             if !standard.iter().any(|s| line.contains(&format!(" {s} fps"))) {
                 v.extend(["-r", "30"]);
             }
             v
         }
-        "ogv" => vec!["libtheora", "-pix_fmt", "yuv420p"],
+        // Without the number, every twelfth picture is a whole one.
+        "ogv" => vec!["libtheora", "-g", "250", "-pix_fmt", "yuv420p"],
         "avi" => vec!["libx264", "-preset", "fast", "-bf", "0", "-pix_fmt", "yuv420p"],
         "mp4" | "mov" | "m4v" | "ts" | "mkv" if hevc => {
             let pixels = if deep { "yuv420p10le" } else { "yuv420p" };
@@ -676,56 +679,6 @@ fn quality_rate(job: &Job, quality: u32) -> Rate {
     Rate::Quality(if job.shrinks() && !old { smaller(quality) } else { quality })
 }
 
-/// The highest quality of the slider, from 10 to 100, whose file fits the size limit, and the size it is expected to have.
-/// Two short pieces stand for a long video. Nothing if quality 10 is still too large.
-pub fn quality_for_limit(job: &Job) -> Res<Option<(u32, f64)>> {
-    let p = probe(job)?;
-    let limit = job.options.limit_bytes() as f64;
-    let (start, seconds) = p.part(job);
-    let pieces: Vec<(f64, f64)> = if seconds <= 12.0 { vec![(start, seconds)] } else { vec![(start + seconds * 0.25, 3.0), (start + seconds * 0.7, 3.0)] };
-    let measured: f64 = pieces.iter().map(|x| x.1).sum();
-    let quiet = |_: f32| {};
-    let size_at = |quality: u32| -> Res<f64> {
-        let mut total = 0.0;
-        for (at, length) in &pieces {
-            job.check()?;
-            let mut options = *job.options;
-            options.range = Some((*at, at + length));
-            let piece = Job { stem: "piece".into(), work: job.work.clone(), options: &options, progress: &quiet, ..*job };
-            let mut wish = Wish::new(&piece, &p);
-            wish.rate = quality_rate(job, quality);
-            let out = piece.out();
-            let copy: &[Kind] = if wish.kbps == 0 { &[Kind::Audio] } else { &[] };
-            let (args, _, _) = video_plan(&piece, &p, copy, &wish);
-            if run(&piece, *length, &args, &out).is_err() {
-                let (args, _, _) = video_plan(&piece, &p, &[], &wish);
-                run(&piece, *length, &args, &out)?;
-            }
-            total += std::fs::metadata(&out).map_or(0, |m| m.len()) as f64;
-            let _ = std::fs::remove_file(&out);
-        }
-        Ok(total * seconds / measured)
-    };
-    // The pieces only estimate the size, so the file needs some room.
-    let fits = |size: f64| size <= limit * 0.93;
-    let best = job.quality().clamp(10, 100);
-    let top = size_at(best)?;
-    if fits(top) {
-        return Ok(Some((best, top)));
-    }
-    let bottom = size_at(10)?;
-    if !fits(bottom) {
-        return Ok(None);
-    }
-    let (mut low, mut high, mut size) = (10, best, bottom);
-    while high - low > 4 {
-        let middle = (low + high) / 2;
-        let s = size_at(middle)?;
-        if fits(s) { (low, size) = (middle, s) } else { high = middle }
-    }
-    Ok(Some((low, size)))
-}
-
 fn video(job: &Job, p: &Probe) -> Res<Option<String>> {
     let Some(v) = p.video() else { return Err("The file has no video".into()) };
     let seconds = p.part(job).1;
@@ -766,7 +719,7 @@ fn video(job: &Job, p: &Probe) -> Res<Option<String>> {
         }
     }
     // A size limit picks the highest quality that fits, so the user learns the number of the slider.
-    if let Some((quality, _)) = quality_for_limit(job)? {
+    if let Some((quality, _)) = sizes::quality_for_limit(job, &|_| {})? {
         let mut tried = vec![];
         for q in [quality, quality.saturating_sub(10).max(10), 10] {
             if tried.contains(&q) {
@@ -1000,15 +953,16 @@ pub fn animation(job: &Job) -> Res<Option<String>> {
             a.extend(["-vf".into(), longest(side)]);
         }
         a.extend(match job.to.id {
-            "png" => strings(&["-f", "apng", "-plays", "0"]),
+            // The frames get their real compression below.
+            "png" => strings(&["-f", "apng", "-plays", "0", "-pred", "none", "-compression_level", "1"]),
             "webp" if quality < 100 => {
                 let q = quality.to_string();
-                strings(&["-c:v", "libwebp_anim", "-quality", &q, "-loop", "0", "-pix_fmt", "yuva420p"])
+                strings(&["-c:v", "libwebp_anim", "-quality", &q, "-compression_level", "5", "-loop", "0", "-pix_fmt", "yuva420p"])
             }
-            "webp" => strings(&["-c:v", "libwebp_anim", "-lossless", "1", "-loop", "0", "-pix_fmt", "bgra"]),
+            "webp" => strings(&["-c:v", "libwebp_anim", "-lossless", "1", "-compression_level", "3", "-loop", "0", "-pix_fmt", "bgra"]),
             "gif" if job.shrinks() => {
                 let colors = color_count(quality);
-                let palette = format!("split[a][b];[a]palettegen=max_colors={colors}:stats_mode=full[p];[b][p]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle");
+                let palette = format!("split[a][b];[a]palettegen=max_colors={colors}:stats_mode=full[p];[b][p]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle");
                 strings(&["-filter_complex", &format!("{scale}{palette}"), "-loop", "0"])
             }
             "gif" => {
@@ -1017,11 +971,16 @@ pub fn animation(job: &Job) -> Res<Option<String>> {
             }
             _ => {
                 let split = avif_split(quality).replace("[0:v]", &format!("[0:v]{scale}"));
-                [strings(&["-filter_complex", &split, "-map", "[c]", "-map", "[a]"]), avif_options(quality)].concat()
+                [strings(&["-filter_complex", &split, "-map", "[c]", "-map", "[a]"]), avif_options(quality, "6", "1x2")].concat()
             }
         });
         a.extend(strings(&["-fps_mode", "passthrough"]));
-        run(job, p.seconds, &a, &job.out())
+        run(job, p.seconds, &a, &job.out())?;
+        if job.to.id == "png" {
+            let small = std::fs::read(job.out()).ok().and_then(|png| super::pool(job.settings).install(|| super::pack::animated_png(&png)));
+            small.map_or(Ok(()), |s| std::fs::write(job.out(), s)).map_err(super::err("Cannot write the image"))?;
+        }
+        Ok(())
     };
     let (w, h) = job.options.fit(w, h, false);
     shrink_to_fit(job, w.max(h).min(full), &write)?;
@@ -1063,8 +1022,9 @@ fn avif_split(quality: u32) -> String {
 }
 
 /// Quality 100 is lossless.
-fn avif_options(quality: u32) -> Vec<String> {
-    let mut v = strings(&["-c:v", "libaom-av1", "-cpu-used", "6", "-row-mt", "1"]);
+/// `tiles` are the parts that are made at the same time.
+fn avif_options(quality: u32, speed: &str, tiles: &str) -> Vec<String> {
+    let mut v = strings(&["-c:v", "libaom-av1", "-cpu-used", speed, "-tiles", tiles, "-row-mt", "1"]);
     if quality >= 100 {
         v.extend(strings(&["-aom-params", "lossless=1"]));
     } else {
@@ -1073,26 +1033,22 @@ fn avif_options(quality: u32) -> Vec<String> {
     v
 }
 
-/// Encodes one picture as WebP. Quality 100 is lossless.
+/// Encodes one picture as WebP with a quality below 100.
 pub fn still_webp(job: &Job, mut a: Vec<String>, has_alpha: bool, quality: u32, out: &Path) -> Res<()> {
     let (q, pixels) = (quality.to_string(), if has_alpha { "yuva420p" } else { "yuv420p" });
-    if quality >= 100 {
-        // More work than this makes no smaller file for photos, and less than 1% for drawings.
-        a.extend(strings(&["-c:v", "libwebp", "-lossless", "1", "-compression_level", "3", "-quality", "50", "-pix_fmt", "bgra", "-frames:v", "1"]));
-        return run(job, 0.0, &a, out);
-    }
     a.extend(strings(&["-c:v", "libwebp", "-quality", &q, "-compression_level", "5", "-pix_fmt", pixels, "-frames:v", "1"]));
     run(job, 0.0, &a, out)
 }
 
-/// Encodes one picture as AVIF.
-pub fn still_avif(job: &Job, mut a: Vec<String>, has_alpha: bool, quality: u32, out: &Path) -> Res<()> {
+/// Encodes one picture as AVIF. `more` is for large pictures and drawings. They get more work, in more parts at the same time.
+pub fn still_avif(job: &Job, mut a: Vec<String>, has_alpha: bool, quality: u32, more: bool, out: &Path) -> Res<()> {
     if has_alpha {
         a.extend(strings(&["-filter_complex", &avif_split(quality), "-map", "[c]", "-map", "[a]"]));
     } else {
         a.extend(strings(&["-vf", &format!("format={}", avif_colors(quality))]));
     }
-    a.extend(avif_options(quality));
+    let (speed, tiles) = if more { ("5", "4x4") } else { ("6", "2x2") };
+    a.extend(avif_options(quality, speed, tiles));
     a.extend(strings(&["-still-picture", "1", "-frames:v", "1"]));
     if has_alpha {
         a.extend(strings(&["-frames:v:1", "1"]));
@@ -2449,8 +2405,46 @@ fn peaks(path: &Path) -> Option<Vec<f32>> {
     (!bytes.is_empty()).then(|| bytes.chunks(RATE / PEAKS * 2).map(part).collect())
 }
 
+/// How videos fit together.
+struct Joins {
+    /// They have the same formats and sizes.
+    alike: bool,
+    /// No option changes them.
+    plain: bool,
+    /// Their streams go into the new file as they are.
+    copies: bool,
+}
+
+/// The format of the sound, if the merge uses it.
+fn joined_sound(p: &Probe, s: &Settings) -> Option<(String, u32, String)> {
+    let sound = p.streams.iter().find(|s| s.kind == Kind::Audio).filter(|_| !s.on(Flag::MergeMute));
+    sound.map(|s| (s.codec.clone(), sample_rate(&s.line), channels(&s.line).to_string()))
+}
+
+fn joins(job: &Job, items: &[Item], probes: &[Probe], clips: &[Clip]) -> Joins {
+    let (s, first) = (job.settings, &probes[0]);
+    let (Some(v0), a0) = (first.video(), joined_sound(first, s)) else { return Joins { alike: false, plain: false, copies: false } };
+    let same_video = probes.iter().filter_map(|p| Some((p, p.video()?))).all(|(p, v)| {
+        v.codec == v0.codec && v.size() == v0.size() && v.fps() == v0.fps() && pixel_format(&v.line) == pixel_format(&v0.line) && p.turned == first.turned
+    });
+    let alike = same_video && probes.iter().all(|p| joined_sound(p, s) == a0);
+    let sizes: Vec<_> = items.iter().zip(probes).map(|(i, p)| upright(i, p)).collect();
+    let all: Vec<&Probe> = probes.iter().collect();
+    let round = |(w, h): (u32, u32)| (w + w % 2, h + h % 2);
+    let plain = items[..items.len() - 1].iter().all(|i| i.join.is_none())
+        && s.num(Num::MergeFade) == 0
+        && (!s.on(Flag::MergeLevel) || s.on(Flag::MergeMute))
+        && merged_fps(&all, s.num(Num::MergeFps)) == merged_fps(&all, 0)
+        && frame_size(&sizes, s.num(Num::MergeFrame), s.num(Num::MergeShape)) == round(sizes[0])
+        && clips.iter().all(|c| !c.cut)
+        && items.iter().all(|i| i.turn == 0 && i.touch == Touch::default() && i.inks.is_empty());
+    let copies = alike && plain && can_copy(Kind::Video, &v0.codec, job.to.id) && a0.is_none_or(|a| can_copy(Kind::Audio, &a.0, job.to.id));
+    Joins { alike, plain, copies }
+}
+
 /// Joins videos in the order given. The streams are copied if all files match and no option changes them.
-pub fn merge_video(job: &Job, items: &[Item]) -> Res<Option<String>> {
+/// With `only`, it encodes a short piece of one item as it would be in the whole video.
+pub fn merge_video(job: &Job, mut items: &[Item], only: Option<(usize, f64)>) -> Res<Option<String>> {
     let s = job.settings;
     let probes = probe_all(items)?;
     let to = job.to.id;
@@ -2461,35 +2455,17 @@ pub fn merge_video(job: &Job, items: &[Item]) -> Res<Option<String>> {
     }
     let mut clips = clips(items, &probes)?;
     let mute = s.on(Flag::MergeMute);
-    let audio = |p: &Probe| {
-        let sound = p.streams.iter().find(|s| s.kind == Kind::Audio).filter(|_| !mute);
-        sound.map(|s| (s.codec.clone(), sample_rate(&s.line), channels(&s.line).to_string()))
-    };
-    let first = &probes[0];
-    let v0 = first.video().unwrap();
-    let sizes: Vec<_> = items.iter().zip(&probes).map(|(i, p)| upright(i, p)).collect();
+    let audio = |p: &Probe| joined_sound(p, s);
+    let v0 = probes[0].video().unwrap();
+    let mut sizes: Vec<_> = items.iter().zip(&probes).map(|(i, p)| upright(i, p)).collect();
     let (w, h) = frame_size(&sizes, s.num(Num::MergeFrame), s.num(Num::MergeShape));
     let all: Vec<&Probe> = probes.iter().collect();
     let (own_fps, fps) = (merged_fps(&all, 0), merged_fps(&all, s.num(Num::MergeFps)));
-    let fade = s.seconds(Num::MergeFade);
-    let level = s.on(Flag::MergeLevel) && !mute;
-
-    let same_video = probes.iter().all(|p| {
-        let v = p.video().unwrap();
-        v.codec == v0.codec && v.size() == v0.size() && v.fps() == v0.fps() && pixel_format(&v.line) == pixel_format(&v0.line) && p.turned == first.turned
-    });
-    let a0 = audio(first);
-    let alike = same_video && probes.iter().all(|p| audio(p) == a0);
-    let round = |(w, h): (u32, u32)| (w + w % 2, h + h % 2);
-    let plain = items[..items.len() - 1].iter().all(|i| i.join.is_none())
-        && fade == 0.0
-        && !level
-        && fps == own_fps
-        && (w, h) == round(sizes[0])
-        && clips.iter().all(|c| !c.cut)
-        && items.iter().all(|i| i.turn == 0 && i.touch == Touch::default() && i.inks.is_empty());
+    let mut fade = s.seconds(Num::MergeFade);
+    let mut level = s.on(Flag::MergeLevel) && !mute;
+    let Joins { alike, plain, copies } = joins(job, items, &probes, &clips);
     let out = job.out();
-    if alike && plain && can_copy(Kind::Video, &v0.codec, to) && a0.as_ref().is_none_or(|a| can_copy(Kind::Audio, &a.0, to)) {
+    if copies {
         let (starts, end) = timeline(&clips, &[]);
         let mut a = concat_input(job, items)?;
         let marks = chapters(job, Flag::MergeChapters, &mut a, 1, items, &starts, end)?;
@@ -2508,8 +2484,15 @@ pub fn merge_video(job: &Job, items: &[Item]) -> Res<Option<String>> {
     }
 
     let any_audio = probes.iter().any(|p| audio(p).is_some());
+    let deep = probes.iter().all(|p| depth(&p.video().unwrap().line) > 8 || pixel_format(&p.video().unwrap().line).contains("p10"));
+    let mut probes = &probes[..];
+    if let Some((i, at)) = only {
+        (items, probes, sizes) = (&items[i..=i], &probes[i..=i], vec![sizes[i]]);
+        clips = vec![sizes::part_of(&clips[i], at)];
+        (fade, level) = (0.0, false);
+    }
     if level {
-        for ((item, p), clip) in items.iter().zip(&probes).zip(&mut clips).filter(|((_, p), _)| audio(p).is_some()) {
+        for ((item, p), clip) in items.iter().zip(probes).zip(&mut clips).filter(|((_, p), _)| audio(p).is_some()) {
             // The picture decides the length here.
             let mut ear = level_part(clip, item, p.seconds);
             listen(job, &item.path, &mut ear, true, false)?;
@@ -2522,7 +2505,6 @@ pub fn merge_video(job: &Job, items: &[Item]) -> Res<Option<String>> {
     let all = blocks(items, &clips, &over);
     let over: Vec<f64> = all.iter().filter_map(|b| over.get(b.last).copied()).collect();
     let starts: Vec<f64> = all.iter().map(|b| starts[b.first]).collect();
-    let deep = probes.iter().all(|p| depth(&p.video().unwrap().line) > 8 || pixel_format(&p.video().unwrap().line).contains("p10"));
     let pixels = if deep { "yuv420p10le" } else { "yuv420p" };
     let (mut a, mut graph, mut rewinds) = (vec![], String::new(), vec![]);
     let mut count = 0;
@@ -2600,7 +2582,7 @@ pub fn merge_video(job: &Job, items: &[Item]) -> Res<Option<String>> {
         graph += &format!("[a{0}]anull{soft}[as{0}];", if d > 0.0 { "f" } else { "" });
     }
     let label = |l: &str| format!("[{l}{}{}]", if l == "a" && !soft.is_empty() { "s" } else { "" }, if d > 0.0 { "f" } else { "" });
-    let inks: Vec<Ink> = items.iter().flat_map(|i| i.inks.iter().cloned()).collect();
+    let inks: Vec<Ink> = items.iter().filter(|_| only.is_none()).flat_map(|i| i.inks.iter().cloned()).collect();
     let mut picture = label("v");
     if !inks.is_empty() {
         let list = write_inks(job, &inks, (w, h), fps, end)?;

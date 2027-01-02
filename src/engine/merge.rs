@@ -4,6 +4,7 @@ use super::effects::{Chosen, EFFECTS};
 use super::{Job, Outcome, Plan, Res, err, make_work_dir, media, pages, pdf, place};
 use crate::formats::{self, Engines, Family, Fmt};
 use lopdf::Document;
+use rayon::prelude::*;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -316,7 +317,50 @@ pub fn merge(items: &[Item], name: &str, plan: &Plan, cancel: &AtomicBool, progr
     made
 }
 
+/// The expected size of the merge, and true if it is exact. `tell` gets the first estimates.
+/// Nothing if other programs have to turn the files into pages first.
+pub fn size(items: &[Item], plan: &Plan, cancel: &AtomicBool, tell: &dyn Fn(f64)) -> Option<(u64, bool)> {
+    let most = std::time::Duration::from_secs(20);
+    let light = |i: &Item| formats::detect(&i.path).is_some_and(|f| f.family == Family::Image || f.family == Family::Pdf);
+    let found = prepared(items, "", plan, &std::env::temp_dir(), cancel, &|_| {}, |job, items, want| match want {
+        Kind::Pages if !items.iter().all(light) => Err("Known after the merge".into()),
+        Kind::Pages => media::sizes::whole(job, most, &|one| join_pages(one, items)),
+        Kind::Video => media::sizes::of_merge(job, items, tell),
+        Kind::Audio => media::sizes::whole(job, most, &|one| media::tape::merge(one, items)),
+    });
+    super::end_pools();
+    found.ok().map(|f| (f.bytes as u64, f.exact))
+}
+
 fn merge_here(items: &[Item], name: &str, plan: &Plan, cancel: &AtomicBool, progress: &(dyn Fn(f32) + Sync)) -> Res<Outcome> {
+    let first = &items.first().ok_or("Add at least two files")?.path;
+    let out_dir = plan.settings.out_dir.clone().unwrap_or_else(|| first.parent().unwrap_or(Path::new(".")).to_path_buf());
+    let out_dir = std::path::absolute(out_dir).map_err(err("Bad path"))?;
+    prepared(items, name, plan, &out_dir, cancel, progress, |job, items, want| {
+        let note = match want {
+            Kind::Pages => join_pages(job, items)?,
+            Kind::Video => media::merge_video(job, items, None)?,
+            Kind::Audio => media::tape::merge(job, items)?,
+        };
+        job.check()?;
+        let out = job.out();
+        if std::fs::metadata(&out).map_or(true, |m| m.len() == 0) {
+            return Err("The merge wrote no data".into());
+        }
+        Ok(Outcome { files: vec![place(&out, &out_dir)?], note })
+    })
+}
+
+/// Checks the files and calls `work` with a job that has a folder for temporary files in `dir`.
+fn prepared<T>(
+    items: &[Item],
+    name: &str,
+    plan: &Plan,
+    dir: &Path,
+    cancel: &AtomicBool,
+    progress: &(dyn Fn(f32) + Sync),
+    work: impl FnOnce(&Job, &[Item], Kind) -> Res<T>,
+) -> Res<T> {
     let to = plan.to.ok_or("Choose the format of the new file")?;
     // One file is enough if the user changed something on it.
     if items.is_empty() || items.len() == 1 && items[0] == (Item { path: items[0].path.clone(), ..Default::default() }) {
@@ -338,31 +382,20 @@ fn merge_here(items: &[Item], name: &str, plan: &Plan, cancel: &AtomicBool, prog
             return Err(format!("{} cannot join {}", file_name(&i.path), want.name()));
         }
     }
-    let out_dir = settings.out_dir.clone().unwrap_or_else(|| first.parent().unwrap_or(Path::new(".")).to_path_buf());
-    let work = make_work_dir(&out_dir)?;
+    let folder = make_work_dir(dir)?;
     let options = super::Options::default();
     let job = Job {
         src: first,
         from,
         to,
         stem: stem(name, first, to),
-        work: work.0.clone(),
+        work: folder.0.clone(),
         settings,
         options: &options,
         cancel,
         progress,
     };
-    let note = match want {
-        Kind::Pages => join_pages(&job, &items)?,
-        Kind::Video => media::merge_video(&job, &items)?,
-        Kind::Audio => media::tape::merge(&job, &items)?,
-    };
-    job.check()?;
-    let out = job.out();
-    if std::fs::metadata(&out).map_or(true, |m| m.len() == 0) {
-        return Err("The merge wrote no data".into());
-    }
-    Ok(Outcome { files: vec![place(&out, &out_dir)?], note })
+    work(&job, &items, want)
 }
 
 fn file_name(f: &Path) -> String {
@@ -377,20 +410,32 @@ fn join_pages(job: &Job, items: &[Item]) -> Res<Option<String>> {
         job.check()?;
         let (item, f) = (&items[i], &items[i].path);
         let from = formats::detect(f).ok_or("Unknown file type")?;
-        let path = if from == to {
-            f.clone()
+        let doc = if from == to {
+            Document::load(f)
         } else {
             let work = job.work.join(format!("part{i}"));
             std::fs::create_dir_all(work.join("out")).map_err(err("Cannot write to the output folder"))?;
             let options = super::Options::default();
             let report = |p: f32| if items.len() == 1 { (job.progress)(p * 0.8) };
             let part = Job { src: f, from, to, stem: "part".into(), work: work.clone(), settings: job.settings, options: &options, cancel: job.cancel, progress: &report };
-            super::dispatch(&part)?;
-            part.out()
+            if from.family == Family::Image {
+                let mut made = vec![];
+                super::image::to_pdf(&part, &mut made)?;
+                Document::load_mem(&made)
+            } else {
+                super::dispatch(&part)?;
+                Document::load(part.out())
+            }
         };
-        let doc = Document::load(&path).map_err(|e| format!("Cannot read {}: {e}", file_name(f)))?;
+        let mut doc = doc.map_err(|e| format!("Cannot read {}: {e}", file_name(f)))?;
         if doc.is_encrypted() {
             return Err(format!("{} is protected with a password", file_name(f)));
+        }
+        if from.family == Family::Image {
+            // The page that was just made is already as small as it gets.
+            doc.objects.values_mut().filter_map(|o| o.as_stream_mut().ok()).for_each(|s| s.allows_compression = false);
+        } else if item.part.is_empty() {
+            super::pool(job.settings).install(|| pdf::pack_streams(&mut doc));
         }
         (job.progress)((done.fetch_add(1, Ordering::Relaxed) + 1) as f32 / items.len() as f32 * 0.9);
         Ok(pages::Source { doc, name: item.name(), part: item.part.clone(), turn: item.turn, inks: item.inks.clone(), papers: item.papers.clone(), turns: item.turns.clone() })
@@ -398,7 +443,13 @@ fn join_pages(job: &Job, items: &[Item]) -> Res<Option<String>> {
     // Only pictures and PDFs go side by side. The programs that turn other files into PDFs use the whole computer.
     let light = |i: &usize| formats::detect(&items[*i].path).is_some_and(|f| f == to || f.family == Family::Image);
     let (mut order, rest): (Vec<usize>, Vec<usize>) = (0..items.len()).partition(light);
-    let mut sources = super::side_by_side(job.threads().min(6), order.len(), |i| source(order[i]))?;
+    // A decoded picture needs much memory, but a JPG mostly goes in as it is.
+    let small = order.iter().all(|i| formats::detect(&items[*i].path).is_some_and(|f| f == to || f.id == "jpg"));
+    let mut sources = if small {
+        super::pool(job.settings).install(|| order.par_iter().map(|i| source(*i)).collect::<Res<Vec<_>>>())?
+    } else {
+        super::side_by_side(job.threads().min(6), order.len(), |i| source(order[i]))?
+    };
     for i in rest {
         sources.push(source(i)?);
         order.push(i);
@@ -407,8 +458,12 @@ fn join_pages(job: &Job, items: &[Item]) -> Res<Option<String>> {
     sources.sort_by_key(|(i, _)| *i);
     let sources = sources.into_iter().map(|(_, s)| s).collect();
     let pages::Joined { mut doc, pages: total, .. } = pages::join(sources, &pages::Layout::new(job.settings))?;
-    super::pool(job.settings).install(|| pdf::pack_streams(&mut doc));
-    doc.save(job.out()).map_err(err("Cannot save the PDF"))?;
+    super::pool(job.settings).install(|| {
+        pdf::merge_twins(&mut doc);
+        pdf::pack_streams(&mut doc);
+    });
+    let mut save = || pdf::save(&mut doc, std::io::BufWriter::new(std::fs::File::create(job.out())?));
+    save().map_err(err::<std::io::Error>("Cannot save the PDF"))?;
     (job.progress)(1.0);
     let plural = |n: usize| if n == 1 { "" } else { "s" };
     Ok(Some(format!("{total} page{} from {} file{}", plural(total), items.len(), plural(items.len()))))

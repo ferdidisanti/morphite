@@ -153,6 +153,8 @@ struct Ui {
     drafted_ok: bool,
     /// The number of the last request for an expected size, and how to stop it.
     guess: (usize, Arc<AtomicBool>),
+    /// The merge that the expected size belongs to: the files, the options and the format.
+    sized: Option<(Vec<engine::merge::Item>, Vec<i32>, Option<Fmt>)>,
     glass: Option<Glass>,
     /// The picture file and the blur that were loaded last.
     picture: Option<(PathBuf, i32)>,
@@ -334,6 +336,7 @@ pub fn run(mode: Mode) -> Result<()> {
             leaf_from: 0,
             drafted_ok: false,
             guess: Default::default(),
+            sized: None,
             glass: None,
             picture: None,
             picture_request: 0,
@@ -685,8 +688,7 @@ impl Ui {
         let s = &mut self.state;
         s.same_sound = false;
         // Compress shows the size in the middle too.
-        // Merge makes one file, and its size is about the sum.
-        let ready = s.can_start() && s.setup.is_none() && !s.merge() && (s.compress() || s.large || s.settings.on(Flag::Panel));
+        let ready = s.can_start() && s.setup.is_none() && (s.compress() || s.large || s.settings.on(Flag::Panel));
         // After a conversion the real size is known.
         if !ready || s.last.is_some() {
             s.expected = Expected::Unknown;
@@ -710,6 +712,13 @@ impl Ui {
         let cancel = Arc::new(AtomicBool::new(false));
         self.guess.1 = cancel.clone();
         let (window, request) = (self.main.0 as usize, self.guess.0);
+        if self.state.merge() {
+            let items = self.state.drawn_items();
+            let guess = |(bytes, exact), more| Guess { bytes, exact, more, ..Default::default() };
+            return guess_with(window, WM_GUESS, request, move |tell| {
+                engine::merge::size(&items, &plan, &cancel, &|bytes| tell(guess((bytes as u64, false), true))).map(|g| guess(g, false))
+            });
+        }
         let mut files = self.state.files.clone();
         // The right sidebar shows how the selected file will look.
         let last = files.len() - 1;
@@ -739,6 +748,14 @@ impl Ui {
         let nums = MERGE_NUMS.iter().map(|n| s.settings.num(*n));
         let options = nums.chain(MERGE_FLAGS.iter().map(|f| s.settings.on(*f) as i32)).chain([s.settings.num(Num::Office)]);
         let options: Vec<i32> = options.chain(MERGE_PAINTS.iter().map(|p| s.settings.paint(*p) as i32)).collect();
+        if self.drag.is_none() && s.last.is_none() {
+            let key = (s.drawn_items(), options.clone(), s.target);
+            if self.sized.as_ref() != Some(&key) {
+                self.sized = Some(key);
+                self.guess_soon();
+            }
+        }
+        let s = &self.state;
         // More pixels for the zoom of a video.
         let mut limit = if s.large && s.lens.zoom > 1.0 { loader::FULL } else { loader::LARGE };
         let items = s.merge_items();
@@ -1152,11 +1169,17 @@ impl Ui {
             return;
         }
         let s = &mut self.state;
+        let update = guess.as_ref().is_some_and(|g| g.more) || matches!(s.expected, Expected::About(_));
         s.expected = guess.as_ref().map_or(Expected::Unknown, |g| Expected::About(g.bytes));
+        s.exact = guess.as_ref().is_some_and(|g| g.exact);
         s.guess_first = guess.as_ref().and_then(|g| Some((s.files.get(s.selected)?.clone(), g.first)));
         s.guess_reached = guess.as_ref().and_then(|g| Some((s.files.get(s.selected)?.clone(), g.reached.clone()?)));
         s.how = guess.as_ref().and_then(|g| g.how.clone());
-        s.after = guess.and_then(|g| g.after).map(|after| (PathBuf::new(), 0.0, Some(Shot::new(after))));
+        let after = guess.and_then(|g| g.after).map(|after| (PathBuf::new(), 0.0, Some(Shot::new(after))));
+        // A better estimate comes without a picture, and the frame of a video stays.
+        if after.is_some() || !update {
+            s.after = after;
+        }
         redraw(self.main);
     }
 
@@ -3160,14 +3183,7 @@ impl Ui {
         state.after = None;
         state.full[1] = None;
         let before = state.batch.iter().filter_map(|i| state.sizes.get(*i)).sum();
-        let (mut items, name) = (state.merge_items(), state.name.clone());
-        if state.film() {
-            items[0].inks = state.film_inks();
-        } else {
-            for item in &mut items {
-                item.inks = state.editor.inks.iter().filter(|i| i.0 == item.path).map(|i| i.1.clone()).collect();
-            }
-        }
+        let (items, name) = (if merge { state.drawn_items() } else { vec![] }, state.name.clone());
         self.drafts.stop();
         // After the merge the preview is drawn again, in case this stopped it.
         self.drafted = None;
@@ -3308,16 +3324,25 @@ fn make_guess(
     cancel: Arc<AtomicBool>,
     frame: bool,
 ) {
+    guess_with(window, message, request, move |tell| {
+        if frame { preview::video_frame(&files[0], &plan, look, &cancel) } else { preview::guess(&files, &plan, look, &cancel, tell) }
+    });
+}
+
+/// Runs `work` on another thread. The window gets its result, and before it the estimates that `work` tells.
+fn guess_with(window: usize, message: u32, request: usize, work: impl FnOnce(&dyn Fn(Guess)) -> Option<Guess> + Send + 'static) {
     GUESSING.fetch_add(1, Ordering::Relaxed);
-    std::thread::spawn(move || unsafe {
+    std::thread::spawn(move || {
         setup::enter_worker_thread();
-        let work = || if frame { preview::video_frame(&files[0], &plan, look, &cancel) } else { preview::guess(&files, &plan, look, &cancel) };
-        let guess = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or(None);
+        let send = |guess: Option<Guess>| unsafe {
+            let raw = Box::into_raw(Box::new(guess));
+            if PostMessageW(Some(HWND(window as _)), message, WPARAM(request), LPARAM(raw as isize)).is_err() {
+                drop(Box::from_raw(raw));
+            }
+        };
+        let guess = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&|guess| send(Some(guess))))).unwrap_or(None);
         GUESSING.fetch_sub(1, Ordering::Relaxed);
-        let raw = Box::into_raw(Box::new(guess));
-        if PostMessageW(Some(HWND(window as _)), message, WPARAM(request), LPARAM(raw as isize)).is_err() {
-            drop(Box::from_raw(raw));
-        }
+        send(guess);
     });
 }
 
