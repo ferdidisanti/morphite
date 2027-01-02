@@ -83,7 +83,7 @@ fn paper(s: &State, i: usize) -> Option<((f32, f32), (f32, f32))> {
     }
     let size = |i: usize| {
         let (w, h) = s.facts.get(s.files.get(i)?)?.page;
-        (w > 0.0 && h > 0.0).then_some(if s.file_turn(i) % 2 == 1 { (h, w) } else { (w, h) })
+        (w > 0.0 && h > 0.0).then_some(if s.part(i).1 % 2 == 1 { (h, w) } else { (w, h) })
     };
     let (w, h) = size(i)?;
     let (pw, ph, k) = layout.paper_for((w, h), size(0).map_or(w, |f| f.0));
@@ -100,7 +100,7 @@ fn leaf(s: &State, i: usize) -> Option<(u32, usize)> {
     let several = s.facts.get(file).is_some_and(|f| f.page.0 <= 0.0);
     // The own picture of a PDF has white paper.
     let white = format.family != Family::Pdf || s.file_paper(i) == 0xFF_FFFF;
-    if white && s.sheet() <= 1 && has_picture(format) && s.part(i).0.is_empty() && !several {
+    if white && s.sheet() <= 1 && has_picture(format) && s.part(i).0.is_empty() && !several && s.first_turn(i) == 0 {
         return None;
     }
     // The order can be new while the preview still has the old one.
@@ -110,6 +110,7 @@ fn leaf(s: &State, i: usize) -> Option<(u32, usize)> {
 }
 
 /// Draws the number that the first page of a file gets. The real one is too small to read here.
+/// It turns with the page, so its place is the one on the page before the turn.
 fn page_number(c: &mut Canvas, s: &State, i: usize, page: Rect, pw: f32, ph: f32) {
     let layout = Layout::new(&s.settings);
     if layout.numbers == 0 {
@@ -117,14 +118,20 @@ fn page_number(c: &mut Canvas, s: &State, i: usize, page: Rect, pw: f32, ph: f32
     }
     let start = s.draft.as_ref().and_then(|d| d.starts.get(d.order.iter().position(|f| *f == s.files[i])?)).copied();
     let text = format!("{}", start.unwrap_or(i as f64) as usize + 1);
-    let spot = layout.number_spot((pw as f64, ph as f64), text.len());
+    let turn = s.first_turn(i);
+    let (fw, fh) = if turn % 2 == 1 { (ph, pw) } else { (pw, ph) };
+    let spot = layout.number_spot((fw as f64, fh as f64), text.len());
     let k = page.w / pw;
     let size = (spot.size as f32 * k).max(9.5);
     let w = c.measure(&text, Medium, size) + 6.0;
     let h = size + 5.0;
     let wide = text.len() as f32 * spot.size as f32 * 0.556;
-    let x = page.x + (spot.x as f32 + wide / 2.0) * k - w / 2.0;
-    let y = page.y + page.h - (spot.up as f32 + spot.size as f32 * 0.35) * k - h / 2.0;
+    let mut at = ((spot.x as f32 + wide / 2.0) / fw, 1.0 - (spot.up as f32 + spot.size as f32 * 0.35) / fh);
+    for _ in 0..turn {
+        at = (1.0 - at.1, at.0);
+    }
+    let x = page.x + at.0 * page.w - w / 2.0;
+    let y = page.y + at.1 * page.h - h / 2.0;
     let r = rect(x.clamp(page.x + 4.0, page.x + page.w - w - 4.0), y.clamp(page.y + 4.0, page.y + page.h - h - 4.0), w, h);
     let paper = super::gfx::Color::rgb(s.file_paper(i));
     c.fill(r, 3.0, paper.alpha(0.85));
@@ -149,7 +156,7 @@ fn sheet(c: &Canvas, s: &State, own: usize, b: &Backdrop, r: Rect, radius: f32) 
 
 /// The quarter turns of a file, which only Merge has.
 fn turn(s: &State, i: usize) -> i32 {
-    if s.merge() && s.merge_kind() != Some(Kind::Audio) { s.file_turn(i) } else { 0 }
+    if s.merge() && s.merge_kind() != Some(Kind::Audio) { s.part(i).1 } else { 0 }
 }
 
 /// Draws the picture of a file as it goes into the new file: turned, and on its paper. Returns its place.

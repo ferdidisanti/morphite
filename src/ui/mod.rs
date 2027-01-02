@@ -27,7 +27,7 @@ use presets::PresetDo;
 use state::{MERGE_FLAGS, MERGE_NUMS, MERGE_PAINTS, TileDrag};
 use state::{
     Find,
-    Choice, Draft, Drag, Edit, Leaf, Expected, Hit, Knob, Last, MAX_LENS, Mark, MenuKind, Phase, Setup, State, Status, Task, parse_number, quality_at,
+    Choice, Confirm, Draft, Drag, Edit, Leaf, Expected, Hit, Knob, Last, MAX_LENS, Mark, MenuKind, Phase, Setup, State, Status, Task, parse_number, quality_at,
 };
 use crate::engine::ink::Kind;
 use editor::{Dial, Do, InkTool, Way, Move, Press};
@@ -2104,6 +2104,8 @@ impl Ui {
         if window == 0 {
             self.hide_menu();
         }
+        // Only two clicks in a row on the same button count.
+        let sure = self.state.confirm.take();
         match hit {
             Hit::None => {}
             Hit::Close => return Some(Later::Close),
@@ -2301,11 +2303,10 @@ impl Ui {
             Hit::RemovePart(part) => {
                 if self.state.running.is_some() {
                     self.state.status = Status::Failed("Wait for the conversion to end first".into());
-                } else if self.state.confirm == Some(part) {
-                    self.state.confirm = None;
+                } else if sure == Some(Confirm::Part(part)) {
                     self.start_part(part, true);
                 } else {
-                    self.state.confirm = Some(part);
+                    self.state.confirm = Some(Confirm::Part(part));
                 }
             }
             Hit::HideNote => {
@@ -2336,17 +2337,50 @@ impl Ui {
                 self.state.recent.clear();
                 save_recent(&[]);
             }
+            Hit::ResetAll => {
+                if self.state.running.is_some() {
+                    self.state.status = Status::Failed("Wait for the conversion to end first".into());
+                } else if sure == Some(Confirm::Reset) {
+                    self.state.reset_all();
+                    self.restored();
+                    // This also saves the settings and applies them.
+                    self.set_zoom(100);
+                } else {
+                    self.state.confirm = Some(Confirm::Reset);
+                }
+            }
+            Hit::DeletePresets => {
+                if sure == Some(Confirm::Presets) {
+                    self.state.delete_presets();
+                    self.save_settings();
+                } else {
+                    self.state.confirm = Some(Confirm::Presets);
+                }
+            }
             Hit::Restore => {
                 self.state.restore(self.state.page.unwrap_or(0));
-                if !self.state.settings.on(Flag::Remember) {
-                    save_recent(&[]);
-                }
+                self.restored();
                 self.save_settings();
-                self.number_changed(Num::Quality);
             }
         }
         self.redraw();
         None
+    }
+
+    /// Does what the settings with their first values need: the saved recent list goes, and the results are old.
+    fn restored(&mut self) {
+        if !self.state.settings.on(Flag::Remember) {
+            save_recent(&[]);
+        }
+        if self.state.running.is_none() {
+            if self.state.target.is_some_and(|t| !self.state.fits(t)) {
+                self.state.target = None;
+            }
+            if self.state.merge() {
+                self.state.outdate();
+            }
+        }
+        self.number_changed(Num::Quality);
     }
 
     fn save_settings(&mut self) {
