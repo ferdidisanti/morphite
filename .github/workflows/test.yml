@@ -1,0 +1,21 @@
+name: Test
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Use the GNU toolchain
+        shell: bash
+        run: rustup default stable-x86_64-pc-windows-gnu
+      - name: Get FFmpeg
+        run: .\scripts\get-ffmpeg.ps1
+      - name: Run the tests
+        shell: bash
+        run: PATH="$PWD/dist:$PATH" cargo test --workspace --locked --profile fast
