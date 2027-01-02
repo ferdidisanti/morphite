@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.39.0
+
+### Effects for a part of a clip
+
+Each effect of a video or a sound has two new sliders, "Starts at" and "Length". An effect covers the whole clip at first. If it covers only a part, a line in the timeline shows which one. A split divides the effect too, and an echo dies away after its end.
+
+On the command line, effects take `from` and `length` in seconds, such as `effect=echo,from=2,length=3`.
+
+### Changed
+
+- The speed slider gives the usual speeds the most room again.
+
+### Fixed
+
+- A transition no longer shows parts of a video that you cut away, such as a logo at its end. The last picture before the cut and the first one after it stand still during the transition. The parts of a split video go on playing.
+
+### Update from 0.38.0
+
+Your settings, your colors, your presets and your recent list stay. Close Morphite, then run the installer or replace the old `morphite.exe`.
+
+Not tested yet: real HEIC and camera RAW photos (only sample files with the same structure), PSD files from Photoshop, RAR and password-protected files.
+
 ## 0.38.0
 
 ### Video editor
