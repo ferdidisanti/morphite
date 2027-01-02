@@ -791,9 +791,15 @@ impl State {
         }
     }
 
-    /// True if Convert shows the quality and the size in a second line of the bar.
+    /// True if Convert shows the quality and the size in a second line of the bar. Before the files and the
+    /// format are known, the line is there so that the user can set it first.
     pub fn bar_options(&self) -> bool {
-        !self.compress() && self.sliders().iter().any(|s| matches!(s.0, Control::Quality | Control::Limit))
+        !self.compress() && (self.convert_open() || self.sliders().iter().any(|s| matches!(s.0, Control::Quality | Control::Limit)))
+    }
+
+    /// True if Convert has no files or no format yet.
+    pub fn convert_open(&self) -> bool {
+        self.files.is_empty() || self.target.is_none()
     }
 
     /// The format of the new file for the selected file.
