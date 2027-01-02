@@ -259,16 +259,16 @@ pub fn convert(job: &Job) -> Res<Option<String>> {
         Family::Video => video(job, &p),
         Family::Audio => audio(job, &p),
         Family::Image => {
-            let recommended = job.recommended();
+            let balanced = job.options.balanced;
             let fps = match job.options.fps {
-                0 if recommended => super::options::GIF_FPS,
+                0 if balanced => super::options::GIF_FPS,
                 0 => 25,
                 n => n,
             };
             let (w, h) = p.size().ok_or("The file has no video")?;
             let full = w.min(h);
             let side = match job.options.side {
-                0 if recommended => super::options::GIF_SIDE.min(full),
+                0 if balanced => super::options::GIF_SIDE.min(full),
                 0 => full,
                 n => n.min(full),
             };
@@ -344,23 +344,38 @@ const PAD_EVEN: &str = "pad=ceil(iw/2)*2:ceil(ih/2)*2";
 enum Rate {
     /// The advice of the guides for a picture with this height. `most` is the largest number of bits per second, so
     /// that the file does not grow, or 0.
-    Recommended { height: u32, most: u64 },
+    Balanced { height: u32, most: u64 },
     /// 10 to 100. At 100 there is no visible difference.
     Quality(u32),
     /// Bits per second.
     Bits(u64),
 }
 
+/// The CRF value that the guides advise for a picture with this height. For VP9 it comes from Google, for the others
+/// from HandBrake, at the high quality side of its ranges.
+fn balanced_crf(vp9: bool, height: u32) -> u32 {
+    let google = [(240, 37), (360, 36), (480, 33), (720, 32), (1080, 31), (1440, 24), (u32::MAX, 15)];
+    let handbrake = [(576, 19), (720, 20), (1080, 21), (u32::MAX, 23)];
+    let table = if vp9 { &google[..] } else { &handbrake[..] };
+    table.iter().find(|t| height <= t.0).map_or(20, |t| t.1)
+}
+
+/// The place of the balanced choice on the quality slider for videos. It is the reverse of `rate_options`.
+pub fn balanced_quality(to: &str, height: u32) -> u32 {
+    let step = match to {
+        "webm" => 0.4,
+        "wmv" | "mpg" | "ogv" => return 90,
+        _ => 0.3,
+    };
+    100 - ((balanced_crf(to == "webm", height) - 12) as f32 / step).round() as u32
+}
+
 /// The rate options for an encoder, as `option, value, option, value`.
 fn rate_options(encoder: &str, rate: Rate) -> Vec<String> {
     let q = match rate {
         Rate::Quality(q) => (100 - q.min(100)) as f32,
-        Rate::Recommended { height, most } => {
-            // For VP9 from Google, for the others from HandBrake, at the high quality side of its ranges.
-            let vp9 = [(240, 37), (360, 36), (480, 33), (720, 32), (1080, 31), (1440, 24), (u32::MAX, 15)];
-            let others = [(576, 19), (720, 20), (1080, 21), (u32::MAX, 23)];
-            let table = if encoder == "libvpx-vp9" { &vp9[..] } else { &others[..] };
-            let crf = table.iter().find(|t| height <= t.0).map_or(20, |t| t.1).to_string();
+        Rate::Balanced { height, most } => {
+            let crf = balanced_crf(encoder == "libvpx-vp9", height).to_string();
             return match encoder {
                 "libx264" | "libx265" if most == 0 => vec!["-crf".into(), crf],
                 "libx264" | "libx265" => {
@@ -446,7 +461,7 @@ fn fitting_kbps(container: &str, codec: &str, line: &str) -> u32 {
 }
 
 /// The bit rate where most people hear no difference, in kbps. From the guides for Opus (Xiph), MP3 (LAME) and AAC.
-fn usual_kbps(container: &str, line: &str) -> u32 {
+pub fn usual_kbps(container: &str, line: &str) -> u32 {
     let place = if line.contains(" mono") { 0 } else if line.contains("7.1") { 3 } else if line.contains("5.1") { 2 } else { 1 };
     let table = match container {
         "webm" | "opus" => [64, 128, 256, 448],
@@ -457,7 +472,7 @@ fn usual_kbps(container: &str, line: &str) -> u32 {
     table[place]
 }
 
-/// `kbps` is 0 if the preset decides.
+/// `kbps` is 0 if no number was chosen.
 fn audio_encoder(container: &str, codec: &str, line: &str, kbps: u32, best: bool) -> Vec<String> {
     let mut v = strings(&best_audio_encoder(container, if kbps > 0 || !best { "" } else { codec }));
     let mut kbps = kbps;
@@ -534,16 +549,16 @@ impl Wish {
             _ => 1080,
         };
         let rate = match job.options.quality {
-            0 if !job.recommended() => Rate::Quality(100),
+            0 if !job.options.balanced => Rate::Quality(100),
             0 if job.from.family == Family::Video => {
                 let file = std::fs::metadata(job.src).map_or(0.0, |m| m.len() as f64) * 8.0 / p.seconds.max(0.1);
                 let known = p.video().and_then(|v| bit_rate(&v.line)).map(|k| k as f64 * 1000.0);
                 let modern = p.video().is_some_and(|v| matches!(v.codec.as_str(), "hevc" | "vp9" | "av1"));
                 // H.264 needs more data than the newer codecs.
                 let factor = if modern && job.to.id != "webm" { 1.5 } else { 1.0 };
-                Rate::Recommended { height, most: (known.unwrap_or(file) * factor).max(200_000.0) as u64 }
+                Rate::Balanced { height, most: (known.unwrap_or(file) * factor).max(200_000.0) as u64 }
             }
-            0 => Rate::Recommended { height, most: 0 },
+            0 => Rate::Balanced { height, most: 0 },
             q => Rate::Quality(q),
         };
         Wish { rate, filter, kbps: 0, inside: job.options.range.is_some_and(|r| r.0 > 0.0) }
@@ -551,7 +566,7 @@ impl Wish {
 
     /// True if the streams can stay as they are.
     fn plain(&self) -> bool {
-        matches!(self.rate, Rate::Quality(100) | Rate::Recommended { .. }) && self.filter.is_empty() && !self.inside
+        matches!(self.rate, Rate::Quality(100) | Rate::Balanced { .. }) && self.filter.is_empty() && !self.inside
     }
 
     /// Divides the size limit between picture and sound. `factor` makes room after a file that was too large.
@@ -582,7 +597,7 @@ impl Wish {
 fn encoded_note(encoded: &[&str], wish: &Wish) -> String {
     match (encoded, wish.rate) {
         ([], _) => "Streams copied, no quality loss".to_string(),
-        (list, Rate::Quality(100) | Rate::Recommended { .. }) => format!("Re-encoded {}, high quality", list.join(" and ")),
+        (list, Rate::Quality(100) | Rate::Balanced { .. }) => format!("Re-encoded {}, high quality", list.join(" and ")),
         (list, _) => format!("Re-encoded {}", list.join(" and ")),
     }
 }
@@ -665,9 +680,9 @@ fn video_plan(job: &Job, p: &Probe, copy: &[Kind], wish: &Wish) -> (Vec<String>,
 fn stream_plan(to: &str, p: &Probe, copy: &[Kind], wish: &Wish, cut: bool) -> (Vec<String>, Vec<&'static str>, bool) {
     let (mut a, mut n, mut encoded, mut dropped) = (vec![], 0, vec![], p.other > 0);
     let mp4_like = matches!(to, "mp4" | "mov" | "m4v");
-    let recommended = matches!(wish.rate, Rate::Recommended { .. });
+    let balanced = matches!(wish.rate, Rate::Balanced { .. });
     for s in &p.streams {
-        let copies = copy.contains(&s.kind) && can_copy(s.kind, &s.codec, to) && !(recommended && is_for_editing(&s.codec));
+        let copies = copy.contains(&s.kind) && can_copy(s.kind, &s.codec, to) && !(balanced && is_for_editing(&s.codec));
         let text = matches!(s.codec.as_str(), "subrip" | "srt" | "ass" | "ssa" | "mov_text" | "webvtt" | "text");
         let codec = match s.kind {
             Kind::Video | Kind::Audio if copies => strings(&["copy"]),
@@ -741,7 +756,7 @@ fn audio(job: &Job, p: &Probe) -> Res<Option<String>> {
     let o = job.options;
     let seconds = p.part(job).1;
     let mut kbps = o.kbps;
-    let best = !job.recommended();
+    let best = !job.options.balanced;
     let float_pcm = matches!(from, "pcm_f32le" | "pcm_f64le" | "pcm_f32be" | "pcm_f64be");
     let copy = match to {
         "m4a" => from == "aac" || (from == "alac" && best),
@@ -815,9 +830,8 @@ pub fn animation(job: &Job) -> Res<Option<String>> {
     let (w, h) = p.size().ok_or("The file has no pictures")?;
     let full = w.max(h);
     let quality = match (job.options.quality, job.to.id) {
-        (0, _) if !job.recommended() => 100,
-        (0, "avif") => 75,
-        (0, _) => 85,
+        (0, _) if !job.options.balanced => 100,
+        (0, to) => super::options::usual_quality(to),
         (q, _) => q,
     };
     let write = |side: u32| {
