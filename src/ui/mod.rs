@@ -642,6 +642,7 @@ impl Ui {
         let mut hits = view::Hits::new(self.hover[0]);
         let maximized = unsafe { IsZoomed(self.main).as_bool() };
         let state = &mut self.state;
+        state.place_cards();
         let moves = self.gfx.paint(self.main, scale(self.main), theme, |c| {
             // Another tool brings its color in smoothly.
             let to = c.t.accent;
@@ -2738,12 +2739,7 @@ impl Ui {
             Hit::Do(what) => self.edit_ink(what),
             Hit::Thumb(page) => self.state.chosen_place = Some(page as f64),
             Hit::ShowResult(on) => self.state.show_result = on,
-            Hit::Group(group) => {
-                let set = &mut self.state.settings;
-                let (num, bit) = group.fold()?;
-                set.set_num(num, set.num(num) ^ 1 << bit);
-                self.save_settings();
-            }
+            Hit::Group(group) => self.state.fold_card(group),
             Hit::Fold(tool) => {
                 let flag = state::fold_flag(tool)?;
                 let on = self.state.settings.on(flag);

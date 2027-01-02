@@ -57,11 +57,12 @@ pub fn options(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect) {
 
 /// Notes how far the options of a panel can scroll, and draws their bar.
 /// Only now the height is known. If less is left than before, the window paints again.
-pub fn end_options(c: &mut Canvas, s: &mut State, hits: &Hits, area: Rect, y: f32, at: f32) {
+pub fn end_options(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect, y: f32, at: f32) {
+    cards::settle(s, hits);
     let long = y + at - area.y + 4.0;
     let e = &mut s.editor;
     e.options_room = (long - area.h).max(0.0);
-    e.options_at = at.min(e.options_room);
+    e.options_at = (at - hits.lift).clamp(0.0, e.options_room);
     s.panel_changed = e.options_at != at || hits.again;
     scroll_bar(c, area.inset(0.0, 4.0), long, at);
 }

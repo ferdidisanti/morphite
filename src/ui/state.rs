@@ -162,7 +162,7 @@ pub enum Confirm {
     Presets,
 }
 
-/// A section of the details. The number is its bit in `Num::Folded`.
+/// A section of the options, on its own card.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Group {
     /// How Compress makes a file smaller.
@@ -175,23 +175,22 @@ pub enum Group {
     Pages,
     /// The sheets of a merged PDF.
     Layout,
-    /// Closed at first: what happens between the files of a video or a sound.
+    /// What happens between the files of a video or a sound.
     Transitions,
-    /// Closed at first: chapters and metadata.
+    /// Chapters and metadata.
     File,
     /// The options of the drawings: their color and their look.
     InkColor,
     InkLook,
-    /// The page numbers of a merged PDF, in its editor. Its bit stays the one from earlier versions.
-    Numbers = 11,
-    /// Of a clip in Video Editor: the colors of its picture. The next two are closed at first: the tone of its
-    /// sound, and the effect of its sound.
+    /// The page numbers of a merged PDF, in its editor.
+    Numbers,
+    /// Of a clip in Video Editor: the colors of its picture. The next two are the tone and the effect of its
+    /// sound.
     ClipColors,
     ClipTone,
     ClipVoice,
-    /// The sections of GIF Maker, ASCII Maker and Image Editor. They are closed at first, and their bits are in
-    /// `Num::StudioFolded`.
-    Repeat = 32,
+    /// The sections of GIF Maker, ASCII Maker and Image Editor.
+    Repeat,
     Key,
     Colors,
     Smaller,
@@ -199,7 +198,7 @@ pub enum Group {
     Trace,
     Below,
     /// The sections with the options that most people need.
-    Motion = 40,
+    Motion,
     Frame,
     Light,
     Color,
@@ -216,6 +215,8 @@ pub enum Group {
     Cut,
     Clean,
     Between,
+    /// The hidden info in the details, which are drawn behind the full preview too.
+    Hidden,
     /// These always stay open.
     Goal = 64,
     Save,
@@ -229,13 +230,9 @@ pub enum Group {
 }
 
 impl Group {
-    /// The setting and the bit that say if the section is closed. The others always stay open.
-    pub fn fold(self) -> Option<(Num, i32)> {
-        match self as i32 {
-            bit @ 0..32 => Some((Num::Folded, bit)),
-            bit @ 32..64 => Some((Num::StudioFolded, bit - 32)),
-            _ => None,
-        }
+    /// False for the sections that always stay open.
+    pub fn folds(self) -> bool {
+        (self as i32) < 64
     }
 }
 
@@ -763,6 +760,12 @@ pub struct State {
     pub panel_room: f32,
     /// The panel has another height now and needs a new paint.
     pub panel_changed: bool,
+    /// The card that the user clicked last, and whether it is open now.
+    pub card: Option<(Group, bool)>,
+    /// The first card of the panel that can fold.
+    pub first_card: Option<Group>,
+    /// The panel that `card` belongs to: the tool, whether the preview is large, and the tab.
+    pub card_place: Option<(Tool, bool, usize)>,
     /// The page or the second that the user chose for the preview.
     pub chosen_place: Option<f64>,
     pub playing: Option<Playing>,
@@ -1063,6 +1066,9 @@ impl State {
             panel_scroll: 0.0,
             panel_room: 0.0,
             panel_changed: false,
+            card: None,
+            first_card: None,
+            card_place: None,
             chosen_place: None,
             playing: None,
             hear_after: true,
@@ -1875,8 +1881,23 @@ impl State {
         self.last.is_none() && from.is_some() && to.is_some() && self.how.as_deref() != Some("Copied") && (self.compress() || from != to)
     }
 
+    /// Opens a card and closes the others, or closes it.
+    pub fn fold_card(&mut self, group: Group) {
+        self.card = Some((group, !self.open(group)));
+    }
+
+    /// Another panel starts with its first card.
+    pub fn place_cards(&mut self) {
+        let tab = if self.studio() { self.studio_tabs().1 } else { self.editor.film.tab };
+        let place = (self.tool, self.large, tab);
+        if self.card_place != Some(place) {
+            (self.card_place, self.card) = (Some(place), None);
+        }
+    }
+
+    /// One card of a panel is open at a time, and the first one is until the user clicks another.
     pub fn open(&self, group: Group) -> bool {
-        group.fold().is_none_or(|(num, bit)| self.settings.num(num) >> bit & 1 == 0)
+        !group.folds() || self.card.map_or(self.first_card == Some(group), |(one, open)| open && one == group)
     }
 
     /// The options in a section.

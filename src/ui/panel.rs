@@ -714,7 +714,7 @@ pub fn details_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect, 
 
     let meta = facts.as_ref().and_then(|f| f.meta.clone());
     if file.is_some() {
-        y = hidden_card(c, s, hits, rect(x, y, w, 0.0), meta.as_ref(), &metadata_note(s, meta.as_ref()), "This file has none");
+        y = hidden_card(c, s, hits, Group::Hidden, rect(x, y, w, 0.0), meta.as_ref(), &metadata_note(s, meta.as_ref()), "This file has none");
     }
 
     // The selected file as it is, or as it becomes.
@@ -766,7 +766,7 @@ fn no_file(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, w: f32) -
         c.stroke(r, small_radius(c), c.t.accent.alpha(1.0));
     }
     y += r.h + 12.0;
-    y = hidden_card(c, s, hits, rect(x, y, w, 0.0), None, "", "");
+    y = hidden_card(c, s, hits, Group::Hidden, rect(x, y, w, 0.0), None, "", "");
     let result = s.show_result;
     choices(c, hits, x, y + 6.0, w, &[(if s.merge_tool() { "Selected file" } else { "Original" }, !result, Hit::ShowResult(false)), ("Result", result, Hit::ShowResult(true))]);
     y += 50.0;
@@ -786,7 +786,7 @@ fn no_file(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, w: f32) -
 /// The switch that removes the metadata, and the metadata of the selected file. What goes away is crossed out.
 pub fn metadata(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, mut y: f32, w: f32, meta: Option<&Vec<String>>, none: &str) -> f32 {
     let strip = s.settings.on(Flag::Strip);
-    y += art::switch(c, hits, x, y, w, super::merge::sign(Flag::Strip), "Remove hidden info", "Place, camera, author and tags", strip, Hit::Toggle(Flag::Strip)) + 12.0;
+    y += art::switch(c, hits, x, y, w, None, "Remove hidden info", "Place, camera, author and tags", strip, Hit::Toggle(Flag::Strip)) + 12.0;
     let gone = c.ease_on("gone", strip);
     let mut at = x;
     for line in meta.into_iter().flatten() {
@@ -816,11 +816,12 @@ pub fn hidden_info(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, w
         Some(list) if many && !list.is_empty() && !s.settings.on(Flag::Strip) => format!("In {} of {} files", list.len(), s.files.len()),
         _ => metadata_note(s, all.as_ref()),
     };
-    hidden_card(c, s, hits, rect(x, y, w, 0.0), all.as_ref(), &inside, if many { "These files have none" } else { "This file has none" })
+    hidden_card(c, s, hits, Group::File, rect(x, y, w, 0.0), all.as_ref(), &inside, if many { "These files have none" } else { "This file has none" })
 }
 
-fn hidden_card(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect, meta: Option<&Vec<String>>, inside: &str, none: &str) -> f32 {
-    let head = cards::about(s, Group::File, "Hidden info", inside);
+#[allow(clippy::too_many_arguments)]
+fn hidden_card(c: &mut Canvas, s: &State, hits: &mut Hits, group: Group, r: Rect, meta: Option<&Vec<String>>, inside: &str, none: &str) -> f32 {
+    let head = cards::about(s, group, "Hidden info", inside);
     cards::card(c, hits, r.x, r.y, r.w, head, |c, hits, x, y, w| metadata(c, s, hits, x, y, w, meta, none))
 }
 
@@ -867,6 +868,12 @@ pub fn finish_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect, 
     let content = (y - top).round();
     s.panel_room = (content - area.h).max(0.0);
     let scroll = s.panel_scroll.min(s.panel_room);
+    // Behind the full preview the details have no say about its cards.
+    if s.large {
+        hits.cards.clear();
+    } else {
+        cards::settle(s, hits);
+    }
     s.panel_changed = scroll != s.panel_scroll || hits.again;
     s.panel_scroll = scroll;
     scroll_bar(c, area, content, scroll);

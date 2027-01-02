@@ -869,16 +869,16 @@ impl State {
     fn pick_effect(&mut self, i: usize, look: bool) {
         self.pick_tool(InkTool::Select);
         let tab = if self.tape() || look { 2 } else { 1 };
-        if tab == 1 {
-            // The card of the effect opens.
-            let open = self.settings.num(Num::Folded) & !(1 << Group::ClipVoice as i32);
-            self.settings.set_num(Num::Folded, open);
-        }
         let film = &mut self.editor.film;
         (film.clip, film.joint, film.effect) = (Some(i), None, Some((i, look)));
         if film.tab != tab {
             film.tab = tab;
             self.editor.options_at = 0.0;
+        }
+        if tab == 1 {
+            // The card of the effect opens.
+            self.place_cards();
+            self.card = Some((Group::ClipVoice, true));
         }
     }
 

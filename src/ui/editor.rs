@@ -2744,7 +2744,7 @@ fn draw_rows(c: &mut Canvas, s: &mut State, hits: &mut Hits, rows: &[Row], x: f3
                 }
             }
             Row::Switch(name, about, flag) => {
-                art::switch(c, hits, x, y, w, super::merge::sign(*flag), name, about, s.settings.on(*flag), Hit::Toggle(*flag));
+                art::switch(c, hits, x, y, w, Some(super::merge::sign(*flag)), name, about, s.settings.on(*flag), Hit::Toggle(*flag));
             }
             Row::Fact(name, value) => {
                 label(c, name, y);
