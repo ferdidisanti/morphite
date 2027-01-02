@@ -1100,7 +1100,7 @@ pub fn extra_picture(c: &mut Canvas, num: Num, r: Rect, ink: Color) {
     let soft = |k: f32| ink.alpha(ink.3 * k);
     let f = rect(x - 18.0, y - 12.0, 36.0, 24.0);
     match num {
-        Num::AsciiBloom => {
+        Num::AsciiBloom | Num::PhotoGlow => {
             for (size, k) in [(13.0, 0.16), (9.5, 0.3), (6.0, 1.0)] {
                 c.circle(x, y, size, soft(k));
             }

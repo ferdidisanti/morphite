@@ -1392,8 +1392,8 @@ impl Ui {
         let s = &self.state;
         if s.studio() && s.large && s.menu.is_none() && s.page.is_none() {
             return match () {
-                // Inside the frame of a crop the wheel changes the frame. With Ctrl or next to it, the picture.
-                _ if !ctrl && s.on_crop((x, y)) => self.drag.is_none().then_some((Roll::Crop, delta * 1.1f32.ln())),
+                // Inside the frame of a crop the wheel changes the frame: forward makes it smaller, as if the picture came closer. With Ctrl or next to it, the picture.
+                _ if !ctrl && s.on_crop((x, y)) => self.drag.is_none().then_some((Roll::Crop, -delta * 1.1f32.ln())),
                 _ if s.lens.view.inset(-16.0, -16.0).contains(x, y) => self.drag.is_none().then_some((Roll::Zoom(x, y), delta * 1.2f32.ln())),
                 _ if s.editor.options.contains(x, y) => Some((Roll::Options, -delta * 70.0)),
                 _ => None,
@@ -2122,6 +2122,7 @@ impl Ui {
             Knob::Place if s.in_pages() => (s.place() + 1.0).to_string(),
             Knob::Place => panel::precise(s.place()),
             Knob::Zoom => s.shown_zoom().round().to_string(),
+            Knob::Extent(cut) => s.cut(cut).map_or(String::new(), |v| ((v * 10.0).round() / 10.0).to_string()),
             Knob::Dial(d @ (Dial::From | Dial::To | Dial::Span)) => panel::precise(s.dial(d) as f64 + 1e-4),
             Knob::Dial(Dial::Loud) if s.dial(Dial::Loud) < -60.0 => "-\u{221E}".into(),
             Knob::Dial(Dial::Speed) => (s.dial(Dial::Speed) / 100.0).to_string(),
@@ -2249,6 +2250,10 @@ impl Ui {
             }
             Knob::Place => s.chosen_place = Some(value.clamp(first, (last - 0.1).max(0.0))),
             Knob::Zoom => s.zoom_look(s.lens.zoom * value as f32 / s.shown_zoom().max(0.1), None),
+            Knob::Extent(cut) => {
+                s.set_cut(cut, value);
+                self.options_changed();
+            }
             // 2 is twice the speed, and so is 200.
             Knob::Dial(Dial::Speed) if value <= 30.0 => s.set_dial(Dial::Speed, value as f32 * 100.0),
             Knob::Dial(d) => s.set_dial(d, value as f32),
@@ -2427,6 +2432,7 @@ impl Ui {
             Knob::Place if s.studio() => s.studio.go_to(f64::from(part)),
             Knob::Place => s.chosen_place = Some(if pages { place - 1.0 } else { place.min((last - 0.1).max(0.0)) }),
             Knob::Zoom => s.zoom_look(MAX_LENS.powf(part), None),
+            Knob::Extent(_) => s.slide_cut(part),
             Knob::Dial(d) => s.slide_dial(d, part),
             Knob::TrackZoom => s.show_film(part),
             Knob::Split | Knob::Pan | Knob::Ink | Knob::Pages | Knob::Options | Knob::Edge(_) | Knob::Name | Knob::Part | Knob::Preset(_) | Knob::Letters | Knob::Paper | Knob::Crop | Knob::Both(..) | Knob::Lift(_) | Knob::Join(_) | Knob::Effect(..) | Knob::Pad | Knob::Tones | Knob::Spot | Knob::Track => {}
@@ -2462,7 +2468,7 @@ impl Ui {
                 self.number_changed(num);
             }
             Knob::Ink => self.state.drop_ink(),
-            Knob::Crop => {
+            Knob::Crop | Knob::Extent(_) => {
                 self.state.drop_crop();
                 self.options_changed();
             }
@@ -2490,6 +2496,7 @@ impl Ui {
         let (num, other) = match knob {
             Knob::Num(num) | Knob::Lift(num) => (num, None),
             Knob::Both(num, other) => (num, Some(other)),
+            Knob::Extent(_) => (Num::PhotoShape, None),
             _ => return false,
         };
         if !studio::owns(num) || self.state.page.is_some() {
@@ -2501,6 +2508,11 @@ impl Ui {
             return false;
         }
         self.slide_click = None;
+        if let Knob::Extent(cut) = knob {
+            self.state.set_cut(cut, 100.0);
+            self.options_changed();
+            return true;
+        }
         for num in [Some(num), other].into_iter().flatten() {
             self.state.settings.set_num(num, Settings::default().num(num));
         }
@@ -3176,7 +3188,7 @@ impl Ui {
             match key {
                 VK_Z if ctrl => return self.click(0, Hit::Photo(PhotoDo::Undo(pressed.shift))),
                 VK_Y if ctrl => return self.click(0, Hit::Photo(PhotoDo::Undo(true))),
-                VK_RETURN if self.state.crops() => return self.click(0, Hit::StudioTab(1)),
+                VK_RETURN if self.state.crops() => return self.click(0, Hit::StudioTab(0)),
                 _ => {}
             }
         }

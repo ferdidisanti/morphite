@@ -233,8 +233,11 @@ pub fn color_button(c: &mut Canvas, r: Rect, icon: Option<char>, text: &str, siz
 
 /// The width of a `list_button`.
 pub fn list_width(c: &mut Canvas, text: &str) -> f32 {
-    if text.is_empty() { 34.0 } else { c.measure(text, Medium, 12.5) + 46.0 }
+    if text.is_empty() { 34.0 } else { c.measure(text, Medium, 12.5) + 33.0 + LIST_END }
 }
+
+/// The space between the words of such a button and its right end.
+pub const LIST_END: f32 = 13.0;
 
 /// A button for the list of files: a sign, and words if there is room for them.
 pub fn list_button(c: &mut Canvas, hits: &mut Hits, x: f32, y: f32, icon: char, text: &str, hit: Hit) -> f32 {
@@ -1842,7 +1845,7 @@ fn setting(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect, item: &Row) 
             let steps = if range.step > 1 { range.steps() } else { 0 };
             let knob = Knob::Num(*num);
             art::drawn(c, hits, s, track, part, steps, knob);
-            panel::number(c, hits, s, right + 6.0, y + 3.0, &range.show(value), Knob::Num(*num), false);
+            panel::number(c, hits, s, right, y + 3.0, &range.show(value), Knob::Num(*num), false);
             edge = track.x - 8.0;
         }
         Control::Key(action) => {
