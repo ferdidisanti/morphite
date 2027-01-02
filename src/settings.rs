@@ -170,6 +170,8 @@ pub enum Num {
     PreviewOpacity,
     /// Blurs the window behind the large preview.
     PreviewBlur,
+    /// The width of the options next to the large preview.
+    OptionsWidth,
 }
 
 pub struct Range {
@@ -214,7 +216,7 @@ const fn stepped(step: i32, range: Range) -> Range {
     Range { step, ..range }
 }
 
-const NUMS: [Range; 43] = [
+const NUMS: [Range; 44] = [
     range("background", 0, 2, 0, ""),
     range("image_fit", 0, 2, 0, ""),
     range("image_blur", 0, 60, 0, " px"),
@@ -258,6 +260,7 @@ const NUMS: [Range; 43] = [
     range("pages_width", 110, 320, 176, " px"),
     range("preview_opacity", 0, 100, 100, "%"),
     range("preview_blur", 0, 60, 20, " px"),
+    range("options_width", 248, 420, 264, " px"),
 ];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -282,6 +285,9 @@ const PAINTS: [(&str, u32); 6] = [
     ("preview_color", AUTO),
 ];
 
+/// How many mixed colors stay.
+const MIXED: usize = 4;
+
 /// A color that follows the background.
 pub const AUTO: u32 = 0xFF00_0000;
 
@@ -303,6 +309,8 @@ pub struct Settings {
     /// Empty for the Windows font.
     pub font: String,
     pub favorites: Vec<String>,
+    /// The last colors that the user mixed for drawings, the newest first.
+    pub mixed: Vec<u32>,
     pub keys: Keys,
 }
 
@@ -319,6 +327,7 @@ impl Default for Settings {
             image: None,
             font: String::new(),
             favorites: ["png", "jpg", "pdf", "mp4", "mp3", "docx"].map(String::from).to_vec(),
+            mixed: vec![],
             keys: Keys::default(),
         }
     }
@@ -389,6 +398,14 @@ impl Settings {
         self.paints[paint as usize] = color;
     }
 
+    /// Keeps a color that the user mixed.
+    pub fn add_mixed(&mut self, color: u32) {
+        if !self.mixed.contains(&color) {
+            self.mixed.insert(0, color);
+            self.mixed.truncate(MIXED);
+        }
+    }
+
     pub fn load() -> Self {
         // Morphite was called Local Convert before its first release.
         if let Some(new) = file("").filter(|d| !d.exists()) {
@@ -410,6 +427,10 @@ impl Settings {
                 // Until 0.16.0 this was a choice between 1, 2 and 4.
                 "merge_sheet" => s.set_num(Num::MergeSheet, match value { "1" => 2, "2" => 4, _ => 1 }),
                 "font" => s.font = value.into(),
+                "mixed_colors" => {
+                    let colors = value.split(',').filter_map(|v| u32::from_str_radix(v, 16).ok());
+                    s.mixed = colors.filter(|c| *c <= 0xFF_FFFF).take(MIXED).collect();
+                }
                 "favorites" => s.favorites = value.split(',').filter(|v| !v.is_empty()).map(String::from).collect(),
                 _ => s.keys.parse_line(key, value),
             }
@@ -482,13 +503,14 @@ impl Settings {
 
     fn format(&self) -> String {
         let mut text = format!(
-            "out_dir={}\ncompress_dir={}\nmerge_dir={}\nimage={}\nfont={}\nfavorites={}\n",
+            "out_dir={}\ncompress_dir={}\nmerge_dir={}\nimage={}\nfont={}\nfavorites={}\nmixed_colors={}\n",
             path_text(&self.out_dir),
             path_text(&self.compress_dir),
             path_text(&self.merge_dir),
             path_text(&self.image),
             self.font,
-            self.favorites.join(",")
+            self.favorites.join(","),
+            self.mixed.iter().map(|c| format!("{c:06X}")).collect::<Vec<_>>().join(",")
         );
         for folder in &self.folders {
             text += &format!("folder={}\n", folder.display());
@@ -575,7 +597,7 @@ mod tests {
 
     #[test]
     fn round_trips() {
-        let mut s = Settings { out_dir: Some("C:/a=b".into()), folders: vec!["C:/a=b".into()], font: "Arial".into(), favorites: vec![], ..Default::default() };
+        let mut s = Settings { out_dir: Some("C:/a=b".into()), folders: vec!["C:/a=b".into()], font: "Arial".into(), favorites: vec![], mixed: vec![0x00FF10, 0xABCDEF], ..Default::default() };
         s.set_flag(Flag::Quiet, true);
         s.set_num(Num::Zoom, 125);
         s.set_paint(Paint::Text, 0x00FF10);
