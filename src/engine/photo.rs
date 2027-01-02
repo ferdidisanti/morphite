@@ -156,8 +156,8 @@ fn changed(img: DynamicImage, s: &Settings, crop: [f32; 4]) -> DynamicImage {
     morphite_pixels::files::drop_opaque_alpha(img)
 }
 
-/// Paints the drawings on the finished picture. Only the parts that they touch cost time.
-fn draw(img: DynamicImage, inks: &[Ink], turned: (f32, f32), crop: [f32; 4]) -> Res<DynamicImage> {
+/// Paints the drawings on a finished picture. Only the parts that they touch cost time.
+pub fn draw(img: DynamicImage, inks: &[Ink], turned: (f32, f32), crop: [f32; 4]) -> Res<DynamicImage> {
     const TILE: (u32, u32) = (4096, 1024);
     let (w, h) = (img.width(), img.height());
     let m = ink::on_photo(turned, crop, [0.0, 0.0, w as f32, h as f32]);
@@ -198,7 +198,7 @@ fn draw(img: DynamicImage, inks: &[Ink], turned: (f32, f32), crop: [f32; 4]) -> 
 }
 
 /// A color over another one. The last value of both is how solid they are.
-fn blend(own: [f32; 4], over: [f32; 4]) -> [f32; 4] {
+pub fn blend(own: [f32; 4], over: [f32; 4]) -> [f32; 4] {
     let a = over[3] + own[3] * (1.0 - over[3]);
     let mix = |i: usize| (over[i] * over[3] + own[i] * own[3] * (1.0 - over[3])) / a.max(1e-6);
     [mix(0), mix(1), mix(2), a]

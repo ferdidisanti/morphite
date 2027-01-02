@@ -1657,8 +1657,8 @@ impl State {
         self.facts.retain(|p, _| self.files.contains(p));
         self.parts.retain(|p, _| self.files.contains(p));
         self.finish_text();
-        // Image Editor keeps the drawings with the other changes of a file.
-        if !self.photo() {
+        // Image Editor and GIF Maker keep the drawings with the other changes of a file.
+        if !self.sketches() {
             self.editor.inks.retain(|i| self.files.contains(&i.0));
         }
         self.photos.others.retain(|i| self.files.contains(&i.0));
