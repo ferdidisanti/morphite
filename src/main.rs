@@ -13,7 +13,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
 
 const USAGE: &str = "Usage: morphite --to FORMAT [--out FOLDER] [--strip] [--quiet] [--office]
-       [--preset best|balanced]
        [--quality 10-100] [--size PIXELS] [--fps N] [--kbps N] [--dpi N] [--limit MB] [--range FIRST-LAST] FILE...";
 
 fn main() -> ExitCode {
@@ -67,17 +66,6 @@ fn command_line(args: Vec<String>) -> ExitCode {
                 let range = args.next();
                 let ends = range.as_deref().and_then(|r| r.split_once('-'));
                 options.range = ends.and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)));
-            }
-            "--preset" => {
-                options.balanced = match args.next().as_deref() {
-                    Some("best") => false,
-                    // "recommended" is the name in 0.6.0.
-                    Some("balanced" | "recommended") => true,
-                    _ => {
-                        eprintln!("{USAGE}");
-                        return ExitCode::from(2);
-                    }
-                }
             }
             "--to" => to = args.next().and_then(|f| formats::by_name(&f)),
             "--out" => settings.out_dir = args.next().and_then(|d| std::path::absolute(d).ok()),

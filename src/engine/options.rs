@@ -2,16 +2,9 @@
 
 use crate::formats::{Engines, Family, Fmt};
 
-/// A balanced GIF. The format compresses video badly, so size and frame rate decide about the file size.
-pub const GIF_FPS: u32 = 15;
-pub const GIF_SIDE: u32 = 480;
-
 /// What the user chose for this conversion. Zero keeps everything that the format can keep.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Options {
-    /// Takes the quality or the bit rate that the guides for the format advise: no visible or audible difference in a
-    /// smaller file. The numbers for both are 0 then.
-    pub balanced: bool,
     /// 10 to 100. At 100 nothing is lost that the format can keep.
     pub quality: u32,
     /// For images the longest side, for video the shortest one, in pixels.
@@ -27,18 +20,13 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Self {
-        Options { balanced: false, quality: 0, side: 0, fps: 0, kbps: 0, dpi: 300, limit: 0, range: None }
+        Options { quality: 0, side: 0, fps: 0, kbps: 0, dpi: 300, limit: 0, range: None }
     }
 }
 
 impl Options {
     pub fn limit_bytes(&self) -> u64 {
         self.limit as u64 * 1_000_000
-    }
-
-    /// Chooses the balanced quality and bit rate.
-    pub fn balance(&mut self) {
-        *self = Options { balanced: true, quality: 0, kbps: 0, ..*self };
     }
 
     pub fn get(&self, control: Control) -> u32 {
@@ -54,9 +42,6 @@ impl Options {
     }
 
     pub fn set(&mut self, control: Control, value: u32) {
-        if matches!(control, Control::Quality | Control::Kbps) {
-            self.balanced = false;
-        }
         match control {
             // The highest number keeps everything.
             Control::Quality => self.quality = if value == 100 { 0 } else { value },
@@ -145,55 +130,66 @@ pub fn place_of(stops: &[u32], value: u32) -> f32 {
     }
 }
 
-/// The balanced quality for pages and for pictures that are too small to measure.
-pub fn usual_quality(to: &str) -> u32 {
-    if to == "avif" { 75 } else { 90 }
+/// The sliders for this conversion. One that cannot change anything comes with the reason.
+pub fn sliders(from: Option<Fmt>, to: Fmt, e: &Engines) -> Vec<(Control, Option<String>)> {
+    use Control::{Dpi, Fps, Kbps, Limit, Quality, Range, Side};
+    let Some(from) = from else { return vec![] };
+    let list: &[Control] = match (from.family, to.family) {
+        (Family::Video, Family::Image) => &[Quality, Side, Fps, Range, Limit],
+        (Family::Image, Family::Image) => &[Quality, Side, Limit],
+        (Family::Pdf, Family::Image) => &[Quality, Dpi, Range, Limit],
+        (_, Family::Image) => &[Quality, Dpi, Limit],
+        (_, Family::Video) => &[Quality, Side, Fps, Range, Limit],
+        (_, Family::Audio) => &[Kbps, Range, Limit],
+        _ => &[Quality, Limit],
+    };
+    list.iter().map(|c| (*c, blocked(*c, from, to, e))).collect()
+}
+
+/// Why a slider cannot change anything, in words for the user.
+fn blocked(control: Control, from: Fmt, to: Fmt, e: &Engines) -> Option<String> {
+    let name = to.name;
+    let text = match (control, to.family) {
+        (Control::Quality, Family::Image) => match to.id {
+            "jpg" => return None,
+            "webp" | "avif" if e.ffmpeg => return None,
+            "webp" | "avif" => format!("Without FFmpeg, {name} files are always lossless"),
+            "gif" => "GIF has no quality setting. It always has up to 256 colors".into(),
+            "hdr" | "exr" => format!("{name} stores the light of every pixel. It has no quality setting"),
+            _ => format!("{name} always keeps every pixel. It has no quality setting"),
+        },
+        (Control::Side, Family::Image) if to.id == "ico" => "An icon always has fixed sizes, up to 256 pixels".into(),
+        (Control::Limit, Family::Image) if to.id == "ico" => "Icons have fixed sizes, so they are always small".into(),
+        (Control::Fps, Family::Video) if from.family == Family::Image => "The video keeps the timing of the animation".into(),
+        (Control::Range, Family::Video) if from.family == Family::Image => "Only video and sound files can be cut".into(),
+        (Control::Kbps, Family::Audio) if matches!(to.id, "wav" | "flac" | "aiff") => {
+            format!("{name} always keeps all the sound. It has no bit rate setting")
+        }
+        (Control::Limit, Family::Audio) if matches!(to.id, "wav" | "flac" | "aiff") => {
+            format!("{name} always keeps all the sound, so it cannot get smaller")
+        }
+        (Control::Quality, Family::Pdf) if from.family == Family::Image => "The PDF keeps your pictures at full quality".into(),
+        (Control::Limit, Family::Pdf) if from.family == Family::Image => "The PDF keeps your pictures at full size".into(),
+        (Control::Quality, Family::Sheet | Family::Table) => "Tables hold values. There is no quality to set".into(),
+        (Control::Limit, Family::Sheet | Family::Table) => "Every value stays, so the size depends on the table".into(),
+        (Control::Quality, Family::Archive) => "The files inside an archive never change".into(),
+        (Control::Limit, Family::Archive) => "The size depends on the files inside".into(),
+        (Control::Quality, Family::Subtitle) => "Subtitles hold text and times. There is no quality to set".into(),
+        (Control::Quality, Family::Pdf | Family::Word | Family::Markdown | Family::Slides) => {
+            "Documents have no quality setting".into()
+        }
+        (Control::Limit, Family::Pdf | Family::Word | Family::Markdown | Family::Slides | Family::Subtitle) => {
+            "All the content stays, so the size depends on the file".into()
+        }
+        _ => return None,
+    };
+    Some(text)
 }
 
 /// The options that change something for this conversion.
-pub fn controls(from: Option<Fmt>, to: Fmt, e: &Engines) -> Vec<Control> {
-    use Control::{Dpi, Fps, Kbps, Limit, Quality, Range, Side};
-    let Some(from) = from else { return vec![] };
-    // The other image formats always keep every pixel.
-    let lossy_image = to.id == "jpg" || (matches!(to.id, "webp" | "avif") && e.ffmpeg);
-    let lossy_audio = !matches!(to.id, "wav" | "flac" | "aiff");
-    let mut list = vec![];
-    match (from.family, to.family) {
-        (Family::Video, Family::Image) => list.extend([Side, Fps, Range, Limit]),
-        (Family::Image, Family::Image) => {
-            if lossy_image {
-                list.push(Quality);
-            }
-            if to.id != "ico" {
-                list.push(Side);
-            }
-            if lossy_image || matches!(to.id, "png" | "gif" | "webp") {
-                list.push(Limit);
-            }
-        }
-        (from, Family::Image) => {
-            if lossy_image {
-                list.push(Quality);
-            }
-            list.push(Dpi);
-            if from == Family::Pdf {
-                list.push(Range);
-            }
-        }
-        (Family::Image, Family::Video) => list.extend([Quality, Side, Limit]),
-        (_, Family::Video) => list.extend([Quality, Side, Fps, Range, Limit]),
-        (_, Family::Audio) => {
-            if lossy_audio {
-                list.push(Kbps);
-            }
-            list.push(Range);
-            if lossy_audio {
-                list.push(Limit);
-            }
-        }
-        _ => {}
-    }
-    list
+#[cfg(test)]
+fn controls(from: Option<Fmt>, to: Fmt, e: &Engines) -> Vec<Control> {
+    sliders(from, to, e).into_iter().filter(|s| s.1.is_none()).map(|s| s.0).collect()
 }
 
 /// Sets options without a control back, so that a choice for another format has no effect.
@@ -201,7 +197,6 @@ pub fn only(options: &Options, shown: &[Control]) -> Options {
     let first = Options::default();
     let on = |c| shown.contains(&c);
     Options {
-        balanced: options.balanced && (on(Control::Quality) || on(Control::Kbps)),
         quality: if on(Control::Quality) { options.quality } else { first.quality },
         side: if on(Control::Side) { options.side } else { first.side },
         fps: if on(Control::Fps) { options.fps } else { first.fps },
@@ -228,14 +223,23 @@ mod tests {
     }
 
     #[test]
-    fn a_number_replaces_the_balanced_choice() {
-        let mut o = Options { quality: 60, kbps: 96, ..Default::default() };
-        o.balance();
-        assert_eq!((o.balanced, o.quality, o.kbps), (true, 0, 0));
-        o.set(Control::Side, 500);
-        assert!(o.balanced);
-        o.set(Control::Quality, 100);
-        assert_eq!((o.balanced, o.quality), (false, 0));
+    fn every_slider_works_or_gives_a_reason() {
+        let off = |from, to, ffmpeg| -> Vec<Control> {
+            let e = Engines { ffmpeg, ..Default::default() };
+            let list = sliders(by_name(from), by_name(to).unwrap(), &e);
+            assert!(!list.is_empty(), "{from} to {to}");
+            list.into_iter().filter(|s| s.1.is_some()).map(|s| s.0).collect()
+        };
+        use Control::*;
+        assert_eq!(off("png", "jpg", true), []);
+        assert_eq!(off("jpg", "hdr", true), [Quality]);
+        assert_eq!(off("png", "webp", false), [Quality]);
+        assert_eq!(off("png", "ico", true), [Quality, Side, Limit]);
+        assert_eq!(off("gif", "mp4", true), [Fps, Range]);
+        assert_eq!(off("mp3", "flac", true), [Kbps, Limit]);
+        for to in ["pdf", "docx", "csv", "zip", "srt", "pptx"] {
+            assert_eq!(off("jpg", to, true), [Quality, Limit], "{to}");
+        }
     }
 
     #[test]
