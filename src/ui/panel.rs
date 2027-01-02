@@ -265,13 +265,16 @@ pub fn details_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect, 
     }
 
     // Options.
-    let controls = s.controls();
-    if let Some(target) = s.target.filter(|_| !controls.is_empty()) {
+    let sliders = s.sliders();
+    if let Some(target) = s.target.filter(|_| !sliders.is_empty()) {
         divider(c, y);
         title(c, &format!("{} options", target.name), y);
         y += 38.0;
-        for control in controls {
-            y += option(c, s, hits, control, x, y, w);
+        for (control, reason) in sliders {
+            y += match reason {
+                None => option(c, s, hits, control, x, y, w),
+                Some(_) => off_slider(c, hits, control, x, y, w),
+            };
         }
         y += 4.0;
     }
@@ -371,6 +374,27 @@ pub fn details_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect, 
     scroll_bar(c, area, content, scroll);
 }
 
+/// Draws a slider that is turned off, without a number and without stops. Returns the used height.
+fn off_slider(c: &mut Canvas, hits: &mut Hits, control: Control, x: f32, y: f32, w: f32) -> f32 {
+    let name = match control {
+        Control::Quality => "Quality",
+        Control::Side => "Size",
+        Control::Fps => "Frames per second",
+        Control::Kbps => "Bit rate",
+        Control::Dpi => "Pixels per inch",
+        Control::Limit => "Keep each file under",
+        Control::Range => "Part",
+    };
+    let hover = hits.add(rect(x - 4.0, y, w + 8.0, 54.0), Hit::Off(control));
+    let color = c.t.ink(if hover { FAINT + 0.06 } else { FAINT - 0.08 });
+    c.text(name, rect(x, y + 1.0, w, 24.0), Regular, 12.5, Left, color);
+    c.text("Not available", rect(x, y + 1.0, w, 24.0), Regular, 12.0, Right, color);
+    let track = rect(x + 8.0, y + 38.0, w - 16.0, 4.0);
+    c.fill(track, 2.0, c.t.ink(0.08));
+    c.circle(track.x + track.w, track.y + 2.0, 6.0, c.t.base.mix(c.t.ink, 0.24).alpha(1.0));
+    62.0
+}
+
 /// Draws one option. Returns the used height.
 fn option(c: &mut Canvas, s: &State, hits: &mut Hits, control: Control, x: f32, y: f32, w: f32) -> f32 {
     let o = &s.options;
@@ -395,8 +419,6 @@ fn option(c: &mut Canvas, s: &State, hits: &mut Hits, control: Control, x: f32, 
         return 64.0;
     }
     let now = s.value(control);
-    let balanced = s.balanced(control);
-    let on = s.is_balanced(control);
     let (name, zero) = match control {
         Control::Quality => ("Quality", "Highest"),
         Control::Side if s.by_longest() => ("Longest side", "Original"),
@@ -408,13 +430,6 @@ fn option(c: &mut Canvas, s: &State, hits: &mut Hits, control: Control, x: f32, 
     };
     label(c, name);
     let text = match control {
-        // The measured quality appears as soon as it is known.
-        Control::Quality if on => match s.measure_key().and_then(|k| s.measured.get(&k)) {
-            Some(100) => zero.into(),
-            Some(q) => q.to_string(),
-            None => "Balanced".into(),
-        },
-        Control::Kbps if on => "Balanced".into(),
         _ if now == 0 => zero.into(),
         Control::Side if name == "Size" => format!("{now}p"),
         Control::Side => format!("{now} px"),
@@ -424,23 +439,12 @@ fn option(c: &mut Canvas, s: &State, hits: &mut Hits, control: Control, x: f32, 
     };
     number(c, hits, s, x + w, y + 1.0, &text, knob, false);
     let stops = s.stops(control);
-    let now = if on { balanced.unwrap_or(now) } else { now };
-    let place = |v: u32| match stops.is_empty() {
-        true => quality_place(if v > 0 { v } else { 100 }),
-        false => place_of(&stops, v),
-    };
-    slider(c, hits, s, track, &[place(now)], (stops.len() as i32 - 1).max(0), knob);
-    let height = if stops.is_empty() { 62.0 } else { 70.0 };
-    let Some(b) = balanced else { return height };
-    // The balanced stop has a longer mark and a name.
-    let at = track.x + track.w * place(b);
-    let wide = c.measure("Balanced", Regular, 11.5) + 8.0;
-    let r = rect((at - wide / 2.0).clamp(x - 4.0, x + w - wide + 4.0), track.y + 19.0, wide, 18.0);
-    let hover = hits.add(r, Hit::Balance(control));
-    let color = c.t.ink(if on || hover { TEXT } else { DIM });
-    c.fill(rect(at - 0.75, track.y + 12.0, 1.5, 7.0), 0.75, color);
-    c.text("Balanced", r, Regular, 11.5, Center, color);
-    82.0
+    if stops.is_empty() {
+        slider(c, hits, s, track, &[quality_place(if now > 0 { now } else { 100 })], 0, knob);
+        return 62.0;
+    }
+    slider(c, hits, s, track, &[place_of(&stops, now)], stops.len() as i32 - 1, knob);
+    70.0
 }
 
 /// Time with tenths, for short parts.

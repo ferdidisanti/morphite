@@ -278,6 +278,10 @@ pub fn main_window(c: &mut Canvas, s: &mut State, maximized: bool, hits: &mut Hi
 
 /// The name of a button that shows only an icon.
 pub fn tip_text(s: &State, hit: Hit) -> Option<String> {
+    if let Hit::Off(control) = hit {
+        let shown = s.page.is_none() && s.setup.is_none();
+        return s.sliders().into_iter().find(|o| shown && o.0 == control)?.1;
+    }
     let (text, action) = match hit {
         Hit::Tab(0) => ("Favorites", None),
         Hit::Tab(i) => (Cat::ALL.get(i - 1)?.name(), None),
@@ -303,13 +307,17 @@ pub fn tip_text(s: &State, hit: Hit) -> Option<String> {
     Some(keys.map_or(text.into(), |k| format!("{text}  ({})", k.name())))
 }
 
-/// Shows the name of the button under the mouse.
+/// Shows the name of the button under the mouse, or why a slider is off.
 fn tip(c: &mut Canvas, s: &State, hits: &Hits) {
     let Some(text) = tip_text(s, hits.hover).filter(|_| s.tip) else { return };
     let Some((r, _)) = hits.areas.iter().rev().find(|a| a.1 == hits.hover).copied() else { return };
     let w = c.measure(&text, Regular, 12.0) + 18.0;
     let below = r.y + r.h + 6.0;
     let (mut x, mut y) = (r.x + (r.w - w) / 2.0, if below + 26.0 > c.h - 4.0 { r.y - 32.0 } else { below });
+    if matches!(hits.hover, Hit::Off(_)) {
+        // Close to the line of the slider.
+        y = if r.y + 80.0 > c.h { r.y - 32.0 } else { r.y + 50.0 };
+    }
     if matches!(hits.hover, Hit::Tab(_)) {
         (x, y) = (r.x + r.w + 6.0, r.y + (r.h - 26.0) / 2.0);
     }

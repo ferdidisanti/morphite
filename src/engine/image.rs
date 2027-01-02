@@ -4,7 +4,7 @@ use super::{Job, Res, engines, err, media, pdf, process};
 use crate::formats::Family;
 use image::codecs::{bmp, gif, hdr, ico, openexr, png, qoi, tga, tiff, webp};
 use image::metadata::Orientation;
-use image::{AnimationDecoder, DynamicImage, ExtendedColorType, GenericImageView, ImageDecoder, ImageEncoder, ImageFormat, ImageReader};
+use image::{AnimationDecoder, DynamicImage, ExtendedColorType, ImageDecoder, ImageEncoder, ImageFormat, ImageReader};
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Write};
 use std::path::Path;
@@ -48,10 +48,7 @@ pub fn convert(job: &Job) -> Res<Option<String>> {
         if is_deep(&pic.img) && matches!(job.to.id, "webp" | "avif" | "bmp" | "tga" | "qoi" | "ico" | "gif" | "jpg") {
             note = Some("Reduced to 8 bits per channel".to_string());
         }
-        // The balanced quality tries to stay below the size of the original. The size of a drawing says nothing.
-        let room = if job.from.id == "svg" { u64::MAX } else { std::fs::metadata(job.src).map_or(u64::MAX, |m| m.len()) };
-        let chosen = save_fitted(job, pic, &out, room / total.max(1) as u64)?;
-        note = note.take().or(chosen);
+        save_fitted(job, pic, &out)?;
         (job.progress)((i + 1) as f32 / total as f32);
         Ok(())
     })?;
@@ -427,152 +424,13 @@ pub fn shrink(img: DynamicImage, side: u32) -> DynamicImage {
     img.resize(side, side, image::imageops::FilterType::Lanczos3)
 }
 
-/// The score to reach, on the scale of SSIMULACRA 2: 70 is high, 80 is very high and 90 is visually lossless.
-const GOOD: f64 = 80.0;
-/// A file that is larger than the original may go down to this score.
-const FAIR: f64 = 70.0;
-
-/// Up to 16 pieces from all over the picture, side by side. Transparent parts become white.
-fn pieces(img: &DynamicImage) -> image::RgbImage {
-    const SIDE: u32 = 128;
-    let (w, h) = img.dimensions();
-    if w <= SIDE * 4 && h <= SIDE * 4 {
-        return flatten(to_8bit(img.clone(), false)).into_rgb8();
-    }
-    let (across, down) = ((w / SIDE).clamp(1, 4), (h / SIDE).clamp(1, 4));
-    let (tile_w, tile_h) = (SIDE.min(w), SIDE.min(h));
-    let mut all = image::RgbImage::new(across * tile_w, down * tile_h);
-    for (row, column) in (0..down).flat_map(|r| (0..across).map(move |c| (r, c))) {
-        // The middle of each part of the picture.
-        let x = (w as u64 * (2 * column + 1) as u64 / (2 * across) as u64) as u32;
-        let y = (h as u64 * (2 * row + 1) as u64 / (2 * down) as u64) as u32;
-        let (x, y) = (x.saturating_sub(tile_w / 2).min(w - tile_w), y.saturating_sub(tile_h / 2).min(h - tile_h));
-        let piece = flatten(to_8bit(img.crop_imm(x, y, tile_w, tile_h), false)).into_rgb8();
-        image::imageops::replace(&mut all, &piece, (column * tile_w) as i64, (row * tile_h) as i64);
-    }
-    all
-}
-
-/// How close two pictures look to a person. 100 is equal.
-fn score(a: &image::RgbImage, b: &image::RgbImage) -> Option<f64> {
-    use ssimulacra2::{ColorPrimaries, Rgb, TransferCharacteristic, compute_frame_ssimulacra2};
-    let picture = |i: &image::RgbImage| {
-        let data = i.pixels().map(|p| p.0.map(|v| v as f32 / 255.0)).collect();
-        let (w, h) = (i.width() as usize, i.height() as usize);
-        Rgb::new(data, w, h, TransferCharacteristic::SRGB, ColorPrimaries::BT709).ok()
-    };
-    if a.dimensions() != b.dimensions() {
-        return None;
-    }
-    compute_frame_ssimulacra2(picture(a)?, picture(b)?).ok()
-}
-
-/// Finds out how a picture looks at each quality, with pieces of it.
-struct Trial<'a> {
-    job: &'a Job<'a>,
-    pieces: image::RgbImage,
-    png: std::path::PathBuf,
-    /// Quality, score and bytes.
-    known: Vec<(u32, f64, u64)>,
-}
-
-impl<'a> Trial<'a> {
-    /// Returns nothing if the picture is too small to measure.
-    fn new(job: &'a Job, img: &DynamicImage) -> Option<Trial<'a>> {
-        let pieces = pieces(img);
-        if pieces.width() < 16 || pieces.height() < 16 {
-            return None;
-        }
-        let png = job.temp("pieces.png");
-        if job.to.id != "jpg" {
-            let file = BufWriter::new(File::create(&png).ok()?);
-            let encoder = png::PngEncoder::new_with_quality(file, png::CompressionType::Fast, png::FilterType::Adaptive);
-            pieces.write_with_encoder(encoder).ok()?;
-        }
-        Some(Trial { job, pieces, png, known: vec![] })
-    }
-
-    /// The score and the bytes at a quality.
-    fn at(&mut self, quality: u32) -> Res<(f64, u64)> {
-        if let Some(k) = self.known.iter().find(|k| k.0 == quality) {
-            return Ok((k.1, k.2));
-        }
-        self.job.check()?;
-        let to = self.job.to;
-        let out = self.job.temp(&format!("trial.{}", to.exts[0]));
-        match to.id {
-            "jpg" => write_jpeg(&self.pieces.clone().into(), &Pic::new(DynamicImage::new_rgb8(1, 1)), quality, &out)?,
-            "webp" => media::still_webp(self.job, &self.png, false, quality, &out)?,
-            _ => media::still_avif(self.job, &self.png, false, quality, &out)?,
-        }
-        let bytes = std::fs::metadata(&out).map_or(0, |m| m.len());
-        let back = if to.id == "avif" {
-            let png = self.job.temp("trial.png");
-            media::to_png(self.job, &out, &png)?;
-            image::open(&png)
-        } else {
-            image::open(&out)
-        };
-        let back = back.map_err(err("Cannot read the image"))?.into_rgb8();
-        let score = score(&self.pieces, &back).ok_or("Cannot measure the picture")?;
-        self.known.push((quality, score, bytes));
-        Ok((score, bytes))
-    }
-
-    /// The lowest quality that reaches `goal`, or the highest one that makes sense.
-    fn find(&mut self, goal: f64) -> Res<u32> {
-        let (mut low, mut high) = if self.job.to.id == "avif" { (40, 95) } else { (60, 95) };
-        while high - low > 2 {
-            let middle = (low + high) / 2;
-            if self.at(middle)?.0 >= goal { high = middle } else { low = middle }
-        }
-        Ok(high)
-    }
-}
-
-/// Writes the smallest file that still looks the same at normal size. A result above `room` bytes may lose a little
-/// more. Returns the quality.
-fn save_balanced(job: &Job, pic: &mut Pic, out: &Path, room: u64) -> Res<String> {
-    let mut trial = Trial::new(job, &pic.img);
-    let mut quality = match &mut trial {
-        Some(t) => t.find(GOOD)?,
-        None => super::options::usual_quality(job.to.id),
-    };
-    if job.to.id == "webp"
-        && let Some(t) = &mut trial
-    {
-        // Drawings and screenshots are often smaller without any loss. Lossy WebP also has too few colors for some.
-        let (reached, lossy) = t.at(quality)?;
-        if reached < FAIR || t.at(100)?.1 <= lossy {
-            quality = 100;
-        }
-    }
-    let mut first = Pic { img: pic.img.clone(), icc: pic.icc.clone(), exif: pic.exif.clone() };
-    save_as(job, pic, out, quality)?;
-    let size = std::fs::metadata(out).map_or(0, |m| m.len());
-    if size > room
-        && quality < 100
-        && let Some(t) = &mut trial
-    {
-        let lower = t.find(FAIR)?;
-        if lower < quality {
-            quality = lower;
-            save_as(job, &mut first, out, quality)?;
-        }
-    }
-    Ok(if quality == 100 { "Lossless".into() } else { format!("Quality {quality}") })
-}
-
-/// Writes one picture with the size and the limit from the options. Returns the quality, if it was chosen here.
-fn save_fitted(job: &Job, pic: &mut Pic, out: &Path, room: u64) -> Res<Option<String>> {
+/// Writes one picture with the size and the limit from the options.
+pub fn save_fitted(job: &Job, pic: &mut Pic, out: &Path) -> Res<()> {
     pic.img = shrink(std::mem::take(&mut pic.img), job.options.side);
     let limit = job.options.limit_bytes();
     let lossy = matches!(job.to.id, "jpg" | "webp" | "avif");
     if limit == 0 {
-        if lossy && job.options.quality == 0 && job.options.balanced && (job.to.id == "jpg" || engines().ffmpeg) {
-            return save_balanced(job, pic, out, room).map(Some);
-        }
-        return save(job, pic, out).map(|_| None);
+        return save_as(job, pic, out, start_quality(job));
     }
     let first = Pic { img: pic.img.clone(), icc: pic.icc.clone(), exif: pic.exif.clone() };
     let write = |quality: u32, side: u32| -> Res<u64> {
@@ -585,7 +443,7 @@ fn save_fitted(job: &Job, pic: &mut Pic, out: &Path, room: u64) -> Res<Option<St
     let mut quality = start_quality(job);
     let mut size = write(quality, 0)?;
     if size <= limit {
-        return Ok(None);
+        return Ok(());
     }
     // Lower quality comes first, down to a level that still looks fine. Then the picture gets smaller.
     if lossy {
@@ -597,7 +455,7 @@ fn save_fitted(job: &Job, pic: &mut Pic, out: &Path, room: u64) -> Res<Option<St
                 let middle = (low + high) / 2;
                 if write(middle, 0)? <= limit { low = middle } else { high = middle }
             }
-            return write(low, 0).map(|_| None);
+            return write(low, 0).map(|_| ());
         }
     }
     let mut side = first.img.width().max(first.img.height());
@@ -605,7 +463,7 @@ fn save_fitted(job: &Job, pic: &mut Pic, out: &Path, room: u64) -> Res<Option<St
         side = (side as f64 * (limit as f64 / size.max(1) as f64).sqrt().min(1.0) * 0.96) as u32;
         size = write(quality, side.max(1))?;
         if size <= limit {
-            return Ok(None);
+            return Ok(());
         }
     }
     Err(format!("Cannot make this picture smaller than {} MB", job.options.limit))
@@ -616,17 +474,12 @@ fn start_quality(job: &Job) -> u32 {
     match job.options.quality {
         // A size limit needs a lower quality anyway.
         0 if job.to.id == "jpg" && job.options.limit > 0 => 92,
-        0 if job.options.balanced => super::options::usual_quality(job.to.id),
         0 => 100,
         q => q,
     }
 }
 
 /// Writes one picture. Takes the pixels out of `pic`.
-pub fn save(job: &Job, pic: &mut Pic, out: &Path) -> Res<()> {
-    save_as(job, pic, out, start_quality(job))
-}
-
 fn save_as(job: &Job, pic: &mut Pic, out: &Path, quality: u32) -> Res<()> {
     let bad = err::<image::ImageError>("Cannot write the image");
     let to = job.to.id;
