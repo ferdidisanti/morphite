@@ -124,7 +124,7 @@ fn read(bits: u8, count: usize, data: &[u8]) -> Option<Vec<u8>> {
     (out.len() == count).then_some(out)
 }
 
-fn write(bits: u8, pixels: &[u8], patience: usize) -> Vec<u8> {
+pub fn write(bits: u8, pixels: &[u8], patience: usize) -> Vec<u8> {
     const PLACES: usize = 1 << 14;
     let clear = 1u32 << bits;
     let mut out = vec![];

@@ -9,14 +9,14 @@ type Res<T> = lopdf::Result<T>;
 
 /// Points in a millimeter.
 const MM: f64 = 72.0 / 25.4;
-/// Width and height in points, in the order of `Num::MergePaper` from its third choice.
+/// Width and height in points, in the order of `Num::PdfPaper` from its third choice.
 pub const PAPERS: [(f64, f64); 6] = [(595.276, 841.89), (612.0, 792.0), (841.89, 1190.551), (419.528, 595.276), (612.0, 1008.0), (792.0, 1224.0)];
 /// The space between pages that share a sheet.
 const GUTTER: f64 = 10.0;
 
 const WHITE: u32 = 0xFF_FFFF;
 
-/// How the pages of the new PDF look. The settings of Merge hold it.
+/// How the pages of the new PDF look. The settings of PDF Maker hold it.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub struct Layout {
     /// 0 keeps the size of each page, 1 takes the width of the first page. The others are `PAPERS`.
@@ -82,11 +82,11 @@ impl Layout {
     pub fn new(s: &Settings) -> Self {
         let num = |n| s.num(n) as usize;
         Layout {
-            paper: num(Num::MergePaper),
-            turn: num(Num::MergeTurn),
-            margin: s.num(Num::MergeMargin) as f64 * MM,
-            sheet: full_sheet(num(Num::MergeSheet)),
-            numbers: num(Num::MergeNumbers),
+            paper: num(Num::PdfPaper),
+            turn: num(Num::PdfTurn),
+            margin: s.num(Num::PdfMargin) as f64 * MM,
+            sheet: full_sheet(num(Num::PdfSheet)),
+            numbers: num(Num::PdfNumbers),
             color: Some(s.paint(Paint::Page)).filter(|c| *c != WHITE),
         }
     }

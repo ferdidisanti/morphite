@@ -14,7 +14,7 @@ pub enum Action {
     Previous,
     Next,
     Remove,
-    /// Moves the selected file one place earlier in Merge.
+    /// Moves the selected file one place earlier in PDF Maker.
     MoveEarlier,
     MoveLater,
     New,
@@ -28,8 +28,10 @@ pub enum Action {
     ZoomReset,
     ToolConvert,
     ToolCompress,
-    ToolMerge,
     ToolCompare,
+    ToolGif,
+    ToolAscii,
+    ToolPdf,
 }
 
 /// A key with the keys that are held down at the same time.
@@ -70,7 +72,7 @@ const DIGIT_1: u16 = 0x31;
 const PLUS: u16 = 0xBB;
 const MINUS: u16 = 0xBD;
 
-pub const ACTIONS: [Entry; 24] = [
+pub const ACTIONS: [Entry; 26] = [
     entry(Action::ChooseFiles, "key_files", "Choose files", ctrl(b'O' as u16)),
     entry(Action::ChooseTarget, "key_target", "Choose the target format", ctrl(b'K' as u16)),
     entry(Action::Convert, "key_convert", "Start", plain(0x0D)),
@@ -80,8 +82,8 @@ pub const ACTIONS: [Entry; 24] = [
     entry(Action::Previous, "key_previous", "Select the previous file", plain(0x25)),
     entry(Action::Next, "key_next", "Select the next file", plain(0x27)),
     entry(Action::Remove, "key_remove", "Take the selected file off the list", plain(0x2E)),
-    entry(Action::MoveEarlier, "key_move_earlier", "Move the selected file earlier in Merge", alt(0x25)),
-    entry(Action::MoveLater, "key_move_later", "Move the selected file later in Merge", alt(0x27)),
+    entry(Action::MoveEarlier, "key_move_earlier", "Move the selected file earlier in PDF Maker", alt(0x25)),
+    entry(Action::MoveLater, "key_move_later", "Move the selected file later in PDF Maker", alt(0x27)),
     entry(Action::New, "key_new", "New conversion", ctrl(b'N' as u16)),
     entry(Action::PickRow, "key_row", "Pick one of the first nine rows", ctrl(DIGIT_1)),
     entry(Action::NextTab, "key_tab", "Next category", plain(0x09)),
@@ -93,8 +95,10 @@ pub const ACTIONS: [Entry; 24] = [
     entry(Action::ZoomReset, "key_zoom_reset", "Reset the zoom", ctrl(0x30)),
     entry(Action::ToolConvert, "key_tool_convert", "Open Convert", alt(DIGIT_1)),
     entry(Action::ToolCompress, "key_tool_compress", "Open Compress", alt(DIGIT_1 + 1)),
-    entry(Action::ToolMerge, "key_tool_merge", "Open Merge", alt(DIGIT_1 + 2)),
-    entry(Action::ToolCompare, "key_tool_compare", "Open Compare", alt(DIGIT_1 + 3)),
+    entry(Action::ToolCompare, "key_tool_compare", "Open Compare", alt(DIGIT_1 + 2)),
+    entry(Action::ToolGif, "key_tool_gif", "Open GIF Maker", alt(DIGIT_1 + 3)),
+    entry(Action::ToolAscii, "key_tool_ascii", "Open ASCII Maker", alt(DIGIT_1 + 4)),
+    entry(Action::ToolPdf, "key_tool_pdf", "Open PDF Maker", alt(DIGIT_1 + 5)),
 ];
 
 impl Combo {
@@ -261,7 +265,7 @@ mod tests {
         assert_eq!(k.find(ctrl(0x35)), Some((Action::PickRow, 4)));
         assert!(k.set(Action::PickRow, plain(0x35)).is_err());
         assert_eq!(k.set(Action::New, ctrl(0x37)), Ok(Some("Pick one of the first nine rows")));
-        assert_eq!(k.set(Action::PickRow, Combo { alt: true, ..plain(0x32) }), Ok(Some("Open Compare")));
+        assert_eq!(k.set(Action::PickRow, Combo { alt: true, ..plain(0x32) }), Ok(Some("Open PDF Maker")));
         assert_eq!(k.get(Action::ToolCompress), Combo::NONE);
         assert_eq!(k.name(Action::PickRow), "Alt+1 to 9");
     }

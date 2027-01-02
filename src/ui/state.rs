@@ -8,11 +8,12 @@ use super::view::{ROW, list_area};
 use crate::engine::options::{self, Axis, Control, Options, Sizes};
 use crate::engine::parts::Part;
 use super::editor::{Dial, Do, Editor};
+use super::studio::{ASCII_FLAGS, ASCII_NUMS, ASCII_PAINTS, GIF_FLAGS, GIF_NUMS, GIF_PAINTS, Studio};
 use crate::engine::preview::{Facts, Pixels};
-use crate::engine::merge::{self, Kind};
-use crate::engine::{media, pages};
+use crate::engine::merge;
+use crate::engine::{pages, studio};
 use crate::engine::{engines, engines_for, find_engines};
-use crate::formats::{Cat, FORMATS, Family, Fmt, Quality, can_convert, can_shrink, detect, quality, split_name};
+use crate::formats::{Cat, FORMATS, Family, Fmt, Quality, by_name, can_convert, can_shrink, detect, quality, split_name};
 use crate::keys::Action;
 use crate::settings::{Flag, MAX_RECENT, Num, Paint, Preset, Recent, Settings, Tool, load_recent, save_recent};
 use std::collections::HashMap;
@@ -76,8 +77,6 @@ pub enum Hit {
     /// The start screens: the new format, and the size in KB that files must stay under (0 for a quality).
     Format(&'static str),
     Wish(u32),
-    /// Chooses files of one kind for Merge, then opens their editor.
-    Editor(Kind),
     Tab(usize),
     Row(usize),
     Star(usize),
@@ -141,6 +140,16 @@ pub enum Hit {
     DeletePresets,
     /// A slider that cannot change anything.
     Off(Control),
+    /// GIF Maker and ASCII Maker: the preview shows the file as it is.
+    Original(bool),
+    /// A group of effects, and an effect or a look on the strip.
+    Kind(usize),
+    Sample(usize),
+    /// Chooses all effects of the group, or none.
+    Effects(bool),
+    /// Chooses a file with subtitles, or takes it away.
+    PickLines,
+    DropLines,
 }
 
 /// What a second click in the settings does.
@@ -164,20 +173,37 @@ pub enum Group {
     Pages,
     /// The sheets of a merged PDF.
     Layout,
-    /// Closed at first: what happens between the files of a merge.
-    Transitions,
-    /// Closed at first: chapters and metadata.
-    File,
+    /// Closed at first: metadata. The bits of sections that are gone stay free.
+    File = 7,
     /// The options of the drawings: their color and their look.
     InkColor,
     InkLook,
     /// The page numbers of a merged PDF, in its editor. Its bit stays the one from earlier versions.
     Numbers = 11,
-    /// Of a clip in the video editor: the colors of its picture. The next two are closed at first: the tone of its
-    /// sound, and the effect of its sound.
+    /// The sections of GIF Maker. From here on, the bits are in `Num::StudioFolded`.
+    Size = 32,
+    Motion,
+    Effects,
+    Text,
+    Key,
     Colors,
+    /// The new file of GIF Maker and ASCII Maker.
+    Output,
+    /// The sections of ASCII Maker.
+    Style,
+    Below,
     Tone,
-    Voice,
+    Ink,
+    Trace,
+    Extra,
+}
+
+impl Group {
+    /// The setting and the bit that say if the section is closed.
+    pub fn fold(self) -> (Num, i32) {
+        let bit = self as i32;
+        if bit < 32 { (Num::Folded, bit) } else { (Num::StudioFolded, bit - 32) }
+    }
 }
 
 /// What a slider changes.
@@ -203,25 +229,17 @@ pub enum Knob {
     Options,
     /// The name of the merged file. This one and the next are text, not sliders.
     Name,
-    /// The pages that Merge takes from the selected file.
+    /// The pages that PDF Maker takes from the selected file.
     Part,
     /// The name of a preset. The number is its place in the settings.
     Preset(usize),
     /// The papers. The mouse takes one.
     Paper,
-    /// A type of transition. The mouse drags it to the timeline.
-    Join(usize),
-    /// An effect of a picture (true) or of a sound, which the mouse can drag there too.
-    Effect(bool, usize),
-    /// The picture of an effect, the curve of the tones, and the place of a clip in the frame.
-    Pad,
-    Tones,
-    Spot,
-    /// The timeline of a video, and how much of the video it shows.
-    Track,
-    TrackZoom,
     /// The inner edge of a sidebar. True for the right one.
     Edge(bool),
+    /// The caption of GIF Maker, and the user's own letters in ASCII Maker.
+    Caption,
+    Letters,
 }
 
 /// Where a quality is on its slider.
@@ -239,8 +257,10 @@ pub fn tool_flag(tool: Tool) -> Flag {
     match tool {
         Tool::Convert => Flag::Convert,
         Tool::Compress => Flag::Compress,
-        Tool::Merge => Flag::Merge,
         Tool::Compare => Flag::Compare,
+        Tool::Gif => Flag::Gif,
+        Tool::Ascii => Flag::Ascii,
+        Tool::Pdf => Flag::Pdf,
     }
 }
 
@@ -262,8 +282,10 @@ pub fn fold_flag(tool: Tool) -> Option<Flag> {
     match tool {
         Tool::Convert => Some(Flag::FoldConvert),
         Tool::Compress => Some(Flag::FoldCompress),
-        Tool::Merge => Some(Flag::FoldMerge),
         Tool::Compare => None,
+        Tool::Gif => Some(Flag::FoldGif),
+        Tool::Ascii => Some(Flag::FoldAscii),
+        Tool::Pdf => Some(Flag::FoldPdf),
     }
 }
 
@@ -433,19 +455,15 @@ pub struct Playing {
     pub compares: bool,
     /// The result is not ready to play on.
     pub waits: bool,
-    /// How loud a sound is now. It falls slowly, so that the eye can follow.
-    pub meter: crate::engine::player::Meter,
 }
 
-/// What the preview knows about the file that Merge would make.
+/// What the preview knows about the file that PDF Maker would make.
 #[derive(Default)]
 pub struct Draft {
     pub place: f64,
-    /// The pages of a PDF, or 0.
+    /// The number of pages.
     pub pages: u32,
-    /// The length of a video or of a sound.
-    pub seconds: f64,
-    /// The page or the second where each file starts.
+    /// The page where each file starts.
     pub starts: Vec<f64>,
     /// The files in the order of `starts`.
     pub order: Vec<PathBuf>,
@@ -455,8 +473,6 @@ pub struct Draft {
     pub content: usize,
     /// The pages of the files on each new page.
     pub puts: Vec<Vec<pages::Put>>,
-    /// The loudness over time, for a sound.
-    pub loud: Vec<f32>,
     pub problem: Option<String>,
 }
 
@@ -489,36 +505,19 @@ pub struct Scroll {
 /// The space between two pages of the document.
 pub const PAGE_GAP: f32 = 8.0;
 
-/// The most pages that Merge puts on a sheet.
+/// The most pages that PDF Maker puts on a sheet.
 pub const MOST_ON_SHEET: usize = 16;
 
-/// The settings that only Merge uses.
-pub const MERGE_NUMS: [Num; 14] = [
-    Num::MergePaper,
-    Num::MergeTurn,
-    Num::MergeMargin,
-    Num::MergeSheet,
-    Num::MergeNumbers,
-    Num::MergeFrame,
-    Num::MergeShape,
-    Num::MergeFill,
-    Num::MergeFps,
-    Num::MergeQuality,
-    Num::MergeSoundJoin,
-    Num::MergeSoundCross,
-    Num::MergeFade,
-    Num::MergeSound,
+/// The settings that only PDF Maker uses.
+pub const PDF_NUMS: [Num; 5] = [
+    Num::PdfPaper,
+    Num::PdfTurn,
+    Num::PdfMargin,
+    Num::PdfSheet,
+    Num::PdfNumbers,
 ];
-/// The colors that only Merge uses.
-pub const MERGE_PAINTS: [Paint; 2] = [Paint::Page, Paint::Bars];
-pub const MERGE_FLAGS: [Flag; 5] = [
-    Flag::MergeChapters,
-    Flag::SoundChapters,
-    Flag::MergeLevel,
-    Flag::MergeMute,
-    Flag::MergeTrim,
-];
-
+/// The colors that only PDF Maker uses.
+pub const PDF_PAINTS: [Paint; 1] = [Paint::Page];
 /// The state of one file in the list.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Mark {
@@ -585,8 +584,6 @@ pub struct State {
     pub anchors: (Rect, Rect),
     /// The size in KB that the user chose before the files came, or 0.
     pub wish: u32,
-    /// The editor that opens when the user has chosen its files.
-    pub edit_next: Option<Kind>,
     pub caret: bool,
     /// The mouse rests on a button, so its name appears.
     pub tip: bool,
@@ -648,6 +645,8 @@ pub struct State {
     pub text_fonts: Vec<String>,
     /// The drawings on the merged PDF and their tools.
     pub editor: Editor,
+    /// The preview and the strip of GIF Maker and ASCII Maker.
+    pub studio: Studio,
     pub options: Options,
     /// The file that the right sidebar shows, as a position in `files`.
     pub selected: usize,
@@ -672,11 +671,8 @@ pub struct State {
     pub hear_after: bool,
     /// The result has the same sound, as the player found out.
     pub same_sound: bool,
-    /// For the timeline of a video: small pictures of each file, and how loud it is over time.
-    pub stills: HashMap<(PathBuf, u32), Option<Pixels>>,
-    /// The same for the sounds of a merge, in more detail, and what the options for their loudness and silence found.
-    pub tapes: HashMap<PathBuf, crate::engine::media::tape::Wave>,
-    pub ears: HashMap<PathBuf, crate::engine::media::tape::Ear>,
+    /// How loud each sound among the files is over time, for its picture there.
+    pub waves: HashMap<PathBuf, Vec<f32>>,
     /// The loudness of a sound over time, for the preview.
     pub wave: Option<(PathBuf, Vec<f32>)>,
     /// The same for the second sound of Compare.
@@ -912,7 +908,6 @@ impl State {
             notes: vec![],
             anchors: Default::default(),
             wish: 0,
-            edit_next: None,
             caret: true,
             tip: false,
             see_through: false,
@@ -947,6 +942,7 @@ impl State {
             leaf_wants: [vec![], vec![]],
             sharp: HashMap::new(),
             editor: Editor::default(),
+            studio: Studio::default(),
             font_for_text: false,
             text_fonts: vec![],
             sharp_wants: vec![],
@@ -966,9 +962,7 @@ impl State {
             playing: None,
             hear_after: true,
             same_sound: false,
-            stills: HashMap::new(),
-            tapes: HashMap::new(),
-            ears: HashMap::new(),
+            waves: HashMap::new(),
             wave: None,
             wave_after: None,
             side: None,
@@ -1086,24 +1080,18 @@ impl State {
         self.tool == Tool::Compress
     }
 
-    pub fn merge(&self) -> bool {
-        self.tool == Tool::Merge
+    pub fn pdf(&self) -> bool {
+        self.tool == Tool::Pdf
     }
 
-    /// What Merge makes of the files. The first file decides it.
-    pub fn merge_kind(&self) -> Option<Kind> {
-        let e = &engines_for(&self.settings);
-        self.files.iter().find_map(|f| detect(f).and_then(|f| merge::kind(f, e)))
+    /// True if one file alone gives another PDF: it is no PDF yet, or the user changed something.
+    pub fn edited(&self) -> bool {
+        let pdf = self.files.first().and_then(|f| detect(f)).is_some_and(|f| f.family == Family::Pdf);
+        let e = &self.editor;
+        !pdf || !(e.inks.is_empty() && e.papers.is_empty() && e.turns.is_empty()) || self.part(0) != ("", 0) || super::merge::changed(self)
     }
 
-    /// The usual format for a merge of this kind: the format of the first file, if Merge can write it.
-    fn merge_target(&self, kind: Kind) -> Option<Fmt> {
-        let targets = merge::targets(kind);
-        let first = self.files.first().and_then(|f| detect(f)).filter(|f| targets.contains(f));
-        first.or(targets.first().copied())
-    }
-
-    /// Moves a file one place earlier or later. Merge joins the files in this order.
+    /// Moves a file one place earlier or later. PDF Maker joins the files in this order.
     pub fn move_file(&mut self, i: usize, later: bool) -> bool {
         let j = if later { i + 1 } else { i.wrapping_sub(1) };
         if i >= self.files.len() || j >= self.files.len() {
@@ -1118,13 +1106,9 @@ impl State {
             return false;
         }
         let to = if slot > i { slot - 1 } else { slot };
-        if !self.editor.film.cuts.is_empty() {
-            self.editor.save();
-        }
         let (file, size) = (self.files.remove(i), self.sizes.remove(i));
         self.files.insert(to, file);
         self.sizes.insert(to, size);
-        self.fit_cuts();
         self.selected = match self.selected {
             s if s == i => to,
             s if i < s && s <= to => s - 1,
@@ -1156,9 +1140,6 @@ impl State {
 
     /// The files of the merge with the wishes of the user.
     pub fn merge_items(&self) -> Vec<merge::Item> {
-        if self.timed() {
-            return self.film_items();
-        }
         let item = |(i, f): (usize, &PathBuf)| merge::Item { path: f.clone(), part: self.part(i).0.into(), turn: self.part(i).1, papers: self.papers_of(f), turns: self.turns_of(f), ..Default::default() };
         self.files.iter().enumerate().map(item).collect()
     }
@@ -1166,12 +1147,6 @@ impl State {
     /// The same with the drawings on them.
     pub fn drawn_items(&self) -> Vec<merge::Item> {
         let mut items = self.merge_items();
-        if self.film() {
-            if let Some(first) = items.first_mut() {
-                first.inks = self.film_inks();
-            }
-            return items;
-        }
         for item in &mut items {
             item.inks = self.editor.inks.iter().filter(|i| i.0 == item.path).map(|i| i.1.clone()).collect();
         }
@@ -1198,7 +1173,11 @@ impl State {
             return name.clone();
         }
         let own = split_name(file).0;
-        if self.compress() && self.settings.on(Flag::Suffix) { own + "-small" } else { own }
+        match self.tool {
+            Tool::Compress if self.settings.on(Flag::Suffix) => own + "-small",
+            Tool::Ascii => own + "-ascii",
+            _ => own,
+        }
     }
 
     /// Takes the typed name for the new file of the selected one. An empty one brings the usual name back.
@@ -1216,8 +1195,8 @@ impl State {
     pub fn shown_name(&self, i: usize) -> String {
         let Some(file) = self.files.get(i) else { return String::new() };
         let own = file.file_name().unwrap_or_default().to_string_lossy();
-        match self.names.get(file).filter(|_| !self.merge() && !self.compare()) {
-            Some(name) => match if self.compress() { detect(file) } else { self.target } {
+        match self.names.get(file).filter(|_| !self.pdf() && !self.compare()) {
+            Some(name) => match if self.compress() { detect(file) } else { self.to() } {
                 Some(to) => format!("{name}.{}", to.exts[0]),
                 None => name.clone(),
             },
@@ -1230,12 +1209,8 @@ impl State {
         let Some(file) = self.files.get(self.selected).cloned() else { return Ok(()) };
         let text = text.trim();
         let facts = self.current_facts();
-        if self.merge_kind() == Some(Kind::Pages) {
-            // Without a known number of pages, only the form of the text can be checked.
-            pages::pick(text, facts.map(|f| f.pages as usize).filter(|p| *p > 0).unwrap_or(99_999))?;
-        } else {
-            media::time_part(text, facts.map_or(0.0, |f| f.seconds)).map(|_| ()).or_else(|e| if text.is_empty() { Ok(()) } else { Err(e) })?;
-        }
+        // Without a known number of pages, only the form of the text can be checked.
+        pages::pick(text, facts.map(|f| f.pages as usize).filter(|p| *p > 0).unwrap_or(99_999))?;
         self.parts.entry(file).or_default().0 = text.into();
         self.outdate();
         Ok(())
@@ -1256,7 +1231,7 @@ impl State {
 
     /// The pages on a sheet, which cannot be more than the files fill.
     pub fn sheet(&self) -> usize {
-        pages::full_sheet(self.settings.num(Num::MergeSheet) as usize).min(self.sheet_stops().last().copied().unwrap_or(1))
+        pages::full_sheet(self.settings.num(Num::PdfSheet) as usize).min(self.sheet_stops().last().copied().unwrap_or(1))
     }
 
     /// Scrolls the document in the details panel.
@@ -1316,24 +1291,15 @@ impl State {
         }
     }
 
-    /// The number of pages or the seconds of the new file, once all files are read.
-    pub fn merged_length(&self) -> Option<f64> {
-        if self.timed() {
-            return self.tracks().map(|t| t.1);
-        }
+    /// The number of pages of the new PDF, once all files are read.
+    pub fn new_pages(&self) -> Option<usize> {
         if let Some(d) = self.draft.as_ref().filter(|d| d.problem.is_none()) {
-            return Some(if d.pages > 0 { d.pages as f64 } else { d.seconds });
+            return Some(d.pages as usize);
         }
         let facts = self.files.iter().map(|f| self.facts.get(f)).collect::<Option<Vec<_>>>()?;
-        let set = &self.settings;
-        if self.merge_kind()? == Kind::Pages {
-            let count = |(i, f): (usize, &&Facts)| pages::pick(self.part(i).0, f.pages.max(1) as usize).map_or(0, |p| p.len());
-            let counts: Vec<usize> = facts.iter().enumerate().map(count).collect();
-            let layout = pages::Layout { sheet: self.sheet(), ..pages::Layout::new(set) };
-            return Some(counts.iter().sum::<usize>().div_ceil(layout.sheet) as f64);
-        }
-        let length = |(i, f): (usize, &&Facts)| media::time_part(self.part(i).0, f.seconds).map_or(0.0, |(a, b)| b - a);
-        Some(facts.iter().enumerate().map(length).sum())
+        let count = |(i, f): (usize, &&Facts)| pages::pick(self.part(i).0, f.pages.max(1) as usize).map_or(0, |p| p.len());
+        let total: usize = facts.iter().enumerate().map(count).sum();
+        Some(total.div_ceil(self.sheet()))
     }
 
     /// True if Compress aims at a file size, not at a quality.
@@ -1367,6 +1333,9 @@ impl State {
 
     /// The format of the new file for the selected file.
     pub fn to(&self) -> Option<Fmt> {
+        if self.studio() {
+            return self.studio_to();
+        }
         if self.compress() { self.files.get(self.selected).and_then(|f| detect(f)) } else { self.target }
     }
 
@@ -1412,7 +1381,8 @@ impl State {
             let why = match tool {
                 Tool::Convert => "cannot be converted",
                 Tool::Compress => "cannot get smaller in the same format",
-                Tool::Merge => "cannot be merged",
+                Tool::Gif | Tool::Ascii => "are no pictures or videos",
+                Tool::Pdf => "cannot become pages of a PDF",
                 Tool::Compare => {
                     let n = other.len();
                     self.status = Status::Failed(format!("{n} file{} left out. {}", if n == 1 { "" } else { "s" }, compare::KINDS));
@@ -1421,7 +1391,7 @@ impl State {
                 }
             };
             self.status = Status::Failed(match other.len() {
-                1 => format!("1 file left out, because it {why}"),
+                1 => format!("1 file left out, because it {}", why.replace("are no pictures or videos", "is no picture or video")),
                 n => format!("{n} files left out, because they {why}"),
             });
         }
@@ -1434,7 +1404,8 @@ impl State {
         detect(file).is_some_and(|src| match self.tool {
             Tool::Convert => FORMATS.iter().any(|dst| can_convert(src, dst, e)),
             Tool::Compress => can_shrink(src, e),
-            Tool::Merge => merge::kind(src, e).is_some(),
+            Tool::Pdf => merge::fits(src, e),
+            Tool::Gif | Tool::Ascii => studio::fits(src, e.ffmpeg),
             Tool::Compare => compare::pair(src).is_some(),
         })
     }
@@ -1473,22 +1444,21 @@ impl State {
     }
 
     pub fn can_start(&self) -> bool {
-        let enough = if self.merge() { self.files.len() >= 2 || self.files.len() == 1 && self.edited() } else { !self.files.is_empty() };
-        self.running.is_none() && enough && !self.compare() && (self.compress() || self.target.is_some())
+        let enough = if self.pdf() { self.files.len() >= 2 || self.files.len() == 1 && self.edited() } else { !self.files.is_empty() };
+        // Several effects need at least one.
+        let ready = match self.tool {
+            Tool::Compress | Tool::Ascii => true,
+            Tool::Gif => self.settings.num(Num::GifMany) == 0 || !self.studio.effects.is_empty(),
+            Tool::Compare => false,
+            Tool::Convert | Tool::Pdf => self.target.is_some(),
+        };
+        self.running.is_none() && enough && ready
     }
 
     /// Replaces the files. Returns false if no file can be converted.
     pub fn set_files(&mut self, files: Vec<PathBuf>) -> bool {
         let given = files.len();
         self.files = files.into_iter().filter(|f| self.accepts(f)).collect();
-        // Merge joins one kind of file. The first file decides which.
-        let mut other_kind = 0;
-        if let Some(kind) = self.merge().then(|| self.merge_kind()).flatten() {
-            let e = engines_for(&self.settings);
-            let before = self.files.len();
-            self.files.retain(|f| detect(f).and_then(|f| merge::kind(f, &e)) == Some(kind));
-            other_kind = before - self.files.len();
-        }
         if self.compare() {
             let kind = self.files.first().and_then(|f| compare::pair_of(f));
             self.files.retain(|f| compare::pair_of(f) == kind);
@@ -1514,15 +1484,12 @@ impl State {
         self.editor.inks.retain(|i| self.files.contains(&i.0));
         self.editor.papers.retain(|p| self.files.contains(&p.0));
         self.editor.turns.retain(|t| self.files.contains(&t.0));
-        self.fit_cuts();
         self.editor.forget();
         if self.files.is_empty() {
             self.name.clear();
         }
         self.thumbs.retain(|p, _| self.files.contains(p));
-        self.stills.retain(|p, _| self.files.contains(&p.0));
-        self.tapes.retain(|p, _| self.files.contains(p));
-        self.ears.retain(|p, _| self.files.contains(p));
+        self.waves.retain(|p, _| self.files.contains(p));
         self.files_scroll = 0.0;
         self.options.range = None;
         self.options.goal = if self.compress() { self.wish } else { 0 };
@@ -1530,14 +1497,9 @@ impl State {
         self.last = None;
         self.results.clear();
         let skipped = given - self.files.len();
-        let kind = self.merge_kind();
         self.status = match (self.files.is_empty(), skipped) {
             (_, 0) => Status::Idle,
             (false, n) if self.compare() => Status::Failed(format!("{n} file{} left out. {}", if n == 1 { "" } else { "s" }, compare::KINDS)),
-            (false, n) if n == other_kind && n > 0 => {
-                let kind = kind.map_or("", |k| k.name());
-                Status::Failed(format!("{n} file{} left out, because Merge joins {kind} here", if n == 1 { "" } else { "s" }))
-            }
             (true, _) if self.compress() => {
                 Status::Failed("These files cannot get smaller in the same format. Use Convert for them".into())
             }
@@ -1545,11 +1507,11 @@ impl State {
             (true, _) => Status::Failed("These file types are not supported".into()),
             (false, n) => Status::Failed(format!("{n} unsupported file{} left out", if n == 1 { "" } else { "s" })),
         };
-        if !self.compress() && !self.compare() && self.target.is_some_and(|t| !self.fits(t)) {
+        if matches!(self.tool, Tool::Convert | Tool::Pdf) && self.target.is_some_and(|t| !self.fits(t)) {
             self.target = None;
         }
-        if let Some(kind) = kind.filter(|_| self.merge() && self.target.is_none()) {
-            self.target = self.merge_target(kind);
+        if self.pdf() {
+            self.target = by_name("pdf");
         }
         !self.files.is_empty()
     }
@@ -1599,7 +1561,7 @@ impl State {
         self.selected = if self.compare() { 0 } else { i };
         self.chosen_place = None;
         // The preview of a merge stays until the new one is ready.
-        if !self.merge() || self.files.is_empty() || self.before.as_ref().is_some_and(|b| !b.0.as_os_str().is_empty()) {
+        if !self.pdf() || self.files.is_empty() || self.before.as_ref().is_some_and(|b| !b.0.as_os_str().is_empty()) {
             self.before = None;
             self.draft = None;
             self.leaves.clear();
@@ -1607,6 +1569,7 @@ impl State {
         }
         self.after = None;
         self.full = [None, None];
+        self.studio.forget();
         self.lens.zoom = 1.0;
         if self.files.is_empty() {
             self.large = false;
@@ -1615,7 +1578,11 @@ impl State {
 
     /// The sliders of the right sidebar. One that cannot change anything comes with the reason.
     pub fn sliders(&self) -> Vec<(Control, Option<String>)> {
-        if self.merge() || self.compare() {
+        if self.studio() {
+            // Only the part goes through these options. The others are settings.
+            return if self.files.len() == 1 && self.moves() { vec![(Control::Range, None)] } else { vec![] };
+        }
+        if self.pdf() || self.compare() {
             return vec![];
         }
         if self.compress() {
@@ -1667,19 +1634,19 @@ impl State {
 
     /// True if the part is counted in pages instead of seconds.
     pub fn in_pages(&self) -> bool {
-        if self.merge() {
-            return self.merge_kind() == Some(Kind::Pages);
+        if self.pdf() {
+            return !self.files.is_empty();
         }
         self.current_facts().is_some_and(|f| f.pages > 0)
     }
 
     /// The first and the last page, or the start and the end in seconds.
     pub fn range_ends(&self) -> (f64, f64) {
-        if self.merge() {
-            if let Some((_, end)) = self.timed().then(|| self.tracks()).flatten() {
-                return (0.0, end);
-            }
-            return self.draft.as_ref().map_or((0.0, 0.0), |d| if d.pages > 0 { (1.0, d.pages as f64) } else { (0.0, d.seconds) });
+        if self.pdf() {
+            return self.draft.as_ref().map_or((0.0, 0.0), |d| (1.0, d.pages as f64));
+        }
+        if self.studio() {
+            return (0.0, self.studio_length());
         }
         if let Some((seconds, pages)) = self.pair_lengths() {
             return if pages > 0 { (1.0, pages as f64) } else { (0.0, seconds) };
@@ -1689,14 +1656,10 @@ impl State {
 
     /// The seconds that the preview can play, or 0.
     pub fn play_length(&self) -> f64 {
-        if self.in_pages() {
+        if self.pdf() || self.studio() || self.in_pages() {
             return 0.0;
         }
-        let seconds = if let Some((_, end)) = self.timed().then(|| self.tracks()).flatten() {
-            end
-        } else if self.merge() {
-            self.draft.as_ref().filter(|d| d.problem.is_none()).map_or(0.0, |d| d.seconds)
-        } else if let Some((seconds, _)) = self.pair_lengths() {
+        let seconds = if let Some((seconds, _)) = self.pair_lengths() {
             // Without a film on the left there is nothing to play.
             if self.current_facts().is_some_and(|f| f.seconds > 0.0) { seconds } else { 0.0 }
         } else {
@@ -1705,17 +1668,17 @@ impl State {
         if seconds > 0.2 { seconds } else { 0.0 }
     }
 
-    /// The selected file is a sound, or Merge joins sounds.
+    /// The selected file is a sound.
     pub fn sounds(&self) -> bool {
         let sound = |f: &PathBuf| detect(f).is_some_and(|f| f.cat == Cat::Audio);
-        if self.merge() { self.merge_kind() == Some(Kind::Audio) } else { self.files.get(self.selected).is_some_and(sound) }
+        !self.pdf() && self.files.get(self.selected).is_some_and(sound)
     }
 
     /// True if the preview can play the sound of the original and of the result.
     pub fn compares_sound(&self) -> bool {
         let media = |f: &Fmt| matches!(f.family, Family::Video | Family::Audio);
         let sound = self.current_facts().is_some_and(|f| f.rows.iter().any(|r| r.0 == "Audio"));
-        if self.merge() || self.play_length() <= 0.0 || !sound {
+        if self.pdf() || self.play_length() <= 0.0 || !sound {
             return false;
         }
         if let Some(made) = self.made.get(self.selected).cloned().flatten() {
@@ -1727,7 +1690,8 @@ impl State {
     }
 
     pub fn open(&self, group: Group) -> bool {
-        self.settings.num(Num::Folded) >> group as i32 & 1 == 0
+        let (num, bit) = group.fold();
+        self.settings.num(num) >> bit & 1 == 0
     }
 
     /// The options of Convert and Compress on screen that have another value than at first.
@@ -1747,8 +1711,11 @@ impl State {
 
     /// True if an option in the details has another value than at first.
     pub fn options_changed(&self) -> bool {
-        if self.merge() {
-            return self.merge_kind().is_some_and(|k| super::merge::changed(self, k));
+        if self.pdf() {
+            return !self.files.is_empty() && super::merge::changed(self);
+        }
+        if self.studio() {
+            return !self.files.is_empty() && self.studio_changed();
         }
         let (controls, nums) = self.own_changes();
         !self.files.is_empty() && !(controls.is_empty() && nums.is_empty())
@@ -1756,9 +1723,12 @@ impl State {
 
     /// Sets the options in the details back to their first values. The bar and the metadata keep theirs.
     pub fn reset_options(&mut self) {
-        if self.merge() {
+        if self.pdf() {
             super::merge::reset(self);
             return self.outdate();
+        }
+        if self.studio() {
+            return self.reset_studio();
         }
         let (controls, nums) = self.own_changes();
         let (first, start) = (Options::default(), Settings::default());
@@ -1786,27 +1756,9 @@ impl State {
     /// The stops of a slider whose setting has no even steps.
     pub fn num_stops(&self, num: Num) -> Option<Vec<i32>> {
         Some(match num {
-            Num::MergeSheet => self.sheet_stops().into_iter().map(|n| n as i32).collect(),
-            Num::MergeFrame => media::FRAMES.iter().skip(super::merge::WORDS).map(|f| f.0).collect(),
-            Num::MergeFps => media::RATES.iter().skip(super::merge::WORDS).map(|r| r.0).collect(),
-            _ => return None,
+            Num::PdfSheet => self.sheet_stops().into_iter().map(|n| n as i32).collect(),
+            _ => return super::studio::stops(num),
         })
-    }
-
-    /// The width, the height and the frame rate of the merged video, as soon as all files are known.
-    pub fn merged_frame(&self) -> Option<((u32, u32), f64)> {
-        let known = |(i, f): (usize, &PathBuf)| {
-            let f = self.facts.get(f).filter(|f| f.size.0 > 0)?;
-            let (w, h) = f.size;
-            // The first clip of a file stands for it.
-            let turn = self.part(i).1 + self.editor.film.cuts.iter().find(|c| c.file == self.files[i]).map_or(0, |c| c.turn);
-            Some((if turn % 2 == 0 { (w, h) } else { (h, w) }, f.fps))
-        };
-        let all: Vec<_> = self.files.iter().enumerate().map(known).collect::<Option<_>>()?;
-        let sizes: Vec<_> = all.iter().map(|a| a.0).collect();
-        all.first()?;
-        let fps = media::chosen_fps(all.iter().map(|a| a.1), self.settings.num(Num::MergeFps));
-        Some((media::frame_size(&sizes, self.settings.num(Num::MergeFrame), self.settings.num(Num::MergeShape)), fps))
     }
 
     /// The page (from 0) or the second that the preview shows.
@@ -1814,7 +1766,7 @@ impl State {
         if let Some(p) = &self.playing {
             return p.place;
         }
-        if self.merge() {
+        if self.pdf() {
             let place = self.chosen_place.or(self.draft.as_ref().map(|d| d.place)).unwrap_or(0.0);
             // While the document scrolls, the place can be inside a page.
             return match self.in_pages() {
@@ -1850,8 +1802,8 @@ impl State {
 
     /// True if there is a picture of the result, or if one is on its way.
     pub fn can_compare(&self) -> bool {
-        // The preview of a merge shows the new file alone.
-        if self.merge() {
+        // The preview of a merge shows the new file alone, and the other two tools have their own preview.
+        if self.pdf() || self.studio() {
             return false;
         }
         if self.compare() {
@@ -1864,7 +1816,7 @@ impl State {
         let page = |f: Option<Fmt>| f.is_some_and(|f| f.family == Family::Pdf);
         let pages = image(from) && page(self.to()) || page(from) && image(self.to());
         let alike = image(from) && image(self.to()) || pages || video(from) && video(self.to()) && self.how.as_deref() != Some("Copied");
-        let waits = self.last.is_none() && alike && !self.merge() && (self.compress() || from != self.target);
+        let waits = self.last.is_none() && alike && !self.pdf() && (self.compress() || from != self.target);
         waits && self.expected != Expected::Unknown || done.is_some_and(|f| f.cat != Cat::Audio && super::gallery::has_picture(f))
     }
 
@@ -2006,7 +1958,7 @@ impl State {
         let first = Settings::default();
         let (flags, nums, paints): (&[Flag], &[Num], &[Paint]) = match page {
             0 => (
-                &[Flag::Sidebar, Flag::Panel, Flag::Convert, Flag::Compress, Flag::Merge, Flag::Compare, Flag::OpenWhenDone, Flag::Sound, Flag::Strip, Flag::Quiet, Flag::Remember],
+                &[Flag::Sidebar, Flag::Panel, Flag::Convert, Flag::Compress, Flag::Compare, Flag::Gif, Flag::Ascii, Flag::Pdf, Flag::OpenWhenDone, Flag::Sound, Flag::Strip, Flag::Quiet, Flag::Remember],
                 &[Num::SideWidth, Num::PanelWidth],
                 &[],
             ),
@@ -2029,12 +1981,14 @@ impl State {
                     Num::PreviewOpacity,
                     Num::PreviewBlur,
                 ],
-                &[Paint::Background, Paint::Accent, Paint::Compress, Paint::Merge, Paint::Compare, Paint::Text, Paint::Preview],
+                &[Paint::Background, Paint::Accent, Paint::Compress, Paint::Compare, Paint::Gif, Paint::Ascii, Paint::Pdf, Paint::Text, Paint::Preview],
             ),
             2 => (&[Flag::AskTarget, Flag::AutoStart, Flag::Lossless], &[], &[]),
             3 => (&[Flag::CompressStart, Flag::Suffix], &[Num::Quality, Num::CompressBy, Num::JpgMethod, Num::PngMethod, Num::WebpMethod, Num::VideoCodec], &[]),
-            4 => (&MERGE_FLAGS, &MERGE_NUMS, &MERGE_PAINTS),
-            5 => (&[Flag::ProgramsNote], &[Num::Office], &[]),
+            4 => (GIF_FLAGS, &[], GIF_PAINTS),
+            5 => (ASCII_FLAGS, &[], ASCII_PAINTS),
+            6 => (&[], &PDF_NUMS, &PDF_PAINTS),
+            7 => (&[Flag::ProgramsNote], &[Num::Office], &[]),
             _ => (&[], &[], &[]),
         };
         flags.iter().for_each(|f| self.settings.set_flag(*f, first.on(*f)));
@@ -2047,8 +2001,16 @@ impl State {
             }
             2 => self.settings.out_dir = None,
             3 => self.settings.compress_dir = None,
-            4 => self.settings.merge_dir = None,
-            6 => {
+            4 => {
+                self.settings.reset_nums(GIF_NUMS.0, GIF_NUMS.1);
+                self.settings.gif_dir = None;
+            }
+            5 => {
+                self.settings.reset_nums(ASCII_NUMS.0, ASCII_NUMS.1);
+                self.settings.ascii_dir = None;
+            }
+            6 => self.settings.merge_dir = None,
+            8 => {
                 self.settings.keys = Default::default();
                 self.key_note = None;
             }
@@ -2067,9 +2029,8 @@ impl State {
     pub fn fits(&self, dst: Fmt) -> bool {
         let sources = self.sources();
         let e = &engines_for(&self.settings);
-        if self.merge() {
-            let kinds = [Kind::Pages, Kind::Video, Kind::Audio];
-            return self.merge_kind().map_or(kinds.to_vec(), |k| vec![k]).into_iter().any(|k| merge::targets(k).contains(&dst));
+        if self.pdf() {
+            return dst.family == Family::Pdf;
         }
         if sources.is_empty() {
             return FORMATS.iter().any(|src| can_convert(src, dst, e));
@@ -2094,10 +2055,8 @@ impl State {
         let e = &engines_for(&self.settings);
         match kind {
             MenuKind::Source if self.compress() => can_shrink(fmt, e),
-            MenuKind::Source if self.merge() => {
-                merge::kind(fmt, e).is_some_and(|k| self.merge_kind().is_none_or(|m| m == k))
-            }
-            MenuKind::Target if self.merge() => self.fits(fmt),
+            MenuKind::Source if self.pdf() => merge::fits(fmt, e),
+            MenuKind::Target if self.pdf() => self.fits(fmt),
             MenuKind::Source => FORMATS.iter().any(|dst| can_convert(fmt, dst, e)),
             MenuKind::Target => {
                 let lossy = quality(self.source(), fmt).0 == Quality::Lossy;
@@ -2350,7 +2309,6 @@ pub const METHODS: [Method; 4] = [
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::formats::by_name;
 
     fn with(files: &[&str]) -> State {
         let mut s = State::new(Settings::default());
@@ -2378,7 +2336,7 @@ mod tests {
     #[test]
     fn merge_joins_one_kind_in_the_order_of_the_list() {
         let mut s = with(&["a.pdf", "b.jpg", "c.mp4", "d.png"]);
-        s.set_tool(Tool::Merge);
+        s.set_tool(Tool::Pdf);
         assert_eq!(s.files, ["a.pdf", "b.jpg", "d.png"].map(PathBuf::from));
         assert_eq!(s.target.map(|t| t.id), Some("pdf"));
         assert!(s.can_start() && s.sliders().is_empty() && !s.bar_options());
@@ -2398,6 +2356,9 @@ mod tests {
         assert!(s.set_part("1-x").is_err() && s.set_part(" 2-3 ").is_ok());
         assert_eq!((s.part(0), s.merge_items()[0].part.as_str()), (("2-3", 0), "2-3"));
         s.remove_file(0);
+        s.remove_file(0);
+        // A picture alone becomes a PDF.
+        assert!(s.can_start());
         s.remove_file(0);
         assert!(!s.can_start());
     }
@@ -2428,13 +2389,14 @@ mod tests {
         let mut s = State::new(settings);
         assert_eq!((s.tool, s.next_tool()), (Tool::Compress, None));
         s.settings.set_flag(Flag::Compress, false);
-        assert_eq!(s.next_tool(), Some(Tool::Merge));
+        assert_eq!(s.next_tool(), Some(Tool::Compare));
         // The files on screen stay with their tool.
         s.set_files(vec!["a.jpg".into()]);
         assert_eq!(s.next_tool(), None);
         s.set_files(vec![]);
-        s.settings.set_flag(Flag::Merge, false);
-        s.settings.set_flag(Flag::Compare, false);
+        for tool in crate::ui::art::TOOLS {
+            s.settings.set_flag(tool_flag(tool), false);
+        }
         assert_eq!(s.next_tool(), None);
         assert_eq!(State::new(s.settings).tool, Tool::Convert);
     }
@@ -2446,8 +2408,23 @@ mod tests {
             s.set_tool(tool);
             assert_eq!(State::new(s.settings.clone()).tool, tool);
         }
-        s.settings.set_flag(Flag::Compare, false);
+        s.settings.set_flag(Flag::Pdf, false);
         assert_eq!(State::new(s.settings).tool, Tool::Convert);
+    }
+
+    #[test]
+    fn the_makers_need_no_format() {
+        let mut s = with(&["a.png", "b.csv"]);
+        for (tool, to, name) in [(Tool::Gif, "gif", "a"), (Tool::Ascii, "png", "a-ascii")] {
+            s.set_tool(tool);
+            assert_eq!((s.files.len(), s.to().map(|t| t.id), s.new_name(0).as_str()), (1, Some(to), name));
+            assert!(s.can_start());
+        }
+        s.set_tool(Tool::Gif);
+        s.settings.set_num(Num::GifMany, 1);
+        assert!(!s.can_start());
+        s.take_sample(3);
+        assert!(s.can_start());
     }
 
     #[test]
@@ -2513,7 +2490,7 @@ mod tests {
     fn a_reset_keeps_the_presets() {
         let mut s = with(&["a.png"]);
         s.settings.set_num(Num::Zoom, 125);
-        s.settings.set_flag(Flag::Merge, false);
+        s.settings.set_flag(Flag::Pdf, false);
         s.settings.set_paint(Paint::Accent, 0x123456);
         s.settings.mixed.push(0x123456);
         s.settings.font = "Arial".into();

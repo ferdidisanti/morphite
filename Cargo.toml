@@ -3,7 +3,7 @@ name = "morphite"
 version.workspace = true
 edition = "2024"
 license = "MIT"
-description = "Converts, compresses, merges and edits files on Windows, offline"
+description = "Converts, compresses and compares files on Windows and makes GIFs, ASCII pictures and PDFs, offline"
 repository.workspace = true
 
 [workspace]

@@ -36,19 +36,11 @@ pub enum Flag {
     FoldConvert,
     /// Hides the recent files of Compress in the sidebar.
     FoldCompress,
-    /// Shows Merge in the sidebar.
-    Merge,
-    /// Hides the recent files of Merge in the sidebar.
-    FoldMerge,
-    /// Merge: a chapter for each video.
-    MergeChapters,
-    /// Merge: makes all files equally loud.
-    MergeLevel,
-    /// Merge: leaves the sound of videos out.
-    MergeMute,
-    /// Merge: cuts the silence at both ends of a sound.
-    MergeTrim,
-    /// Shows the small pages next to the large preview of a merged PDF.
+    /// Shows PDF Maker in the sidebar.
+    Pdf,
+    /// Hides the recent files of PDF Maker in the sidebar.
+    FoldPdf,
+    /// Shows the small pages next to the large preview of the new PDF.
     EditorPages,
     /// Shows the options of the drawings next to the large preview.
     EditorOptions,
@@ -56,16 +48,31 @@ pub enum Flag {
     EditorTop,
     /// The preview plays without sound.
     Muted,
-    /// In the timeline, moved things stop at the ends of the clips and at the current place.
-    EditorSnap,
-    /// Merge: a chapter for each sound.
-    SoundChapters,
     /// Shows Compare in the sidebar.
     Compare,
     /// Buttons, sliders and drawings move.
     Motion,
     /// Shows Convert in the sidebar.
     Convert,
+    /// Shows GIF Maker in the sidebar, and hides its recent files.
+    Gif,
+    FoldGif,
+    /// The same for ASCII Maker.
+    Ascii,
+    FoldAscii,
+    /// GIF Maker: the caption has a dark edge.
+    GifOutline,
+    /// A film from GIF Maker or ASCII Maker keeps its sound.
+    KeepSound,
+    /// ASCII Maker: some particles sink.
+    AsciiMelt,
+    /// ASCII Maker: the picture stays below the letters.
+    AsciiKeep,
+    AsciiLevels,
+    AsciiInvert,
+    /// ASCII Maker: letters follow the edges of things.
+    AsciiTrace,
+    AsciiAnimate,
 }
 
 /// What the main window does with the files.
@@ -74,13 +81,17 @@ pub enum Tool {
     Convert,
     /// Makes files smaller and keeps their format.
     Compress,
-    /// Joins several files into one.
-    Merge,
     /// Shows two files with a line between them. It makes no file.
     Compare,
+    /// Makes GIFs from videos and pictures, with effects and text.
+    Gif,
+    /// Draws videos and pictures with letters, dots or tiles.
+    Ascii,
+    /// Joins files into one PDF, with drawings and text on its pages.
+    Pdf,
 }
 
-const FLAGS: [(&str, bool); 33] = [
+const FLAGS: [(&str, bool); 39] = [
     ("quiet", false),
     ("strip_metadata", false),
     ("lossless_only", false),
@@ -101,19 +112,25 @@ const FLAGS: [(&str, bool); 33] = [
     ("fold_compress", false),
     ("merge", true),
     ("fold_merge", false),
-    ("merge_chapters", false),
-    ("merge_level", false),
-    ("merge_mute", false),
-    ("merge_trim", false),
     ("editor_pages", true),
     ("editor_panel", true),
     ("editor_bar_top", true),
     ("preview_muted", true),
-    ("editor_snap", true),
-    ("merge_sound_chapters", true),
     ("compare", true),
     ("motion", true),
     ("convert", true),
+    ("gif", true),
+    ("fold_gif", false),
+    ("ascii", true),
+    ("fold_ascii", false),
+    ("gif_text_outline", true),
+    ("keep_sound", true),
+    ("ascii_melt", true),
+    ("ascii_keep", false),
+    ("ascii_levels", true),
+    ("ascii_invert", false),
+    ("ascii_trace", true),
+    ("ascii_animate", false),
 ];
 
 /// Settings that hold a number. Choices store the index of the option. The order matches `NUMS`.
@@ -155,34 +172,16 @@ pub enum Num {
     SideBy,
     /// Converts to a quality (0) or to a size (1).
     ConvertBy,
-    /// Merge: 0 keeps the size of each page, 1 takes the width of the first, then A4, Letter, A3, A5, Legal and Tabloid.
-    MergePaper,
-    /// Merge: the paper follows each page (0), or it is portrait or landscape.
-    MergeTurn,
-    /// Merge: the margin of the pages in millimeters.
-    MergeMargin,
-    /// Merge: the pages on a sheet, 1 or an even number.
-    MergeSheet,
-    /// Merge: no page numbers, then left, middle and right at the bottom, the same at the top, then the left and the right side.
-    MergeNumbers,
-    /// Merge: the size of the video. `media::FRAMES` has the values.
-    MergeFrame,
-    /// Merge: the shape of the video. `media::SHAPES` has the values, and 0 is the shape of the first one.
-    MergeShape,
-    /// Merge: a video of another shape gets black bars, a blurred edge, or a crop.
-    MergeFill,
-    /// Merge: the frame rate. `media::RATES` has the values.
-    MergeFps,
-    /// Merge: the quality of videos that are encoded again.
-    MergeQuality,
-    /// Merge: how sounds follow each other: at once, with a crossfade, or after silence.
-    MergeSoundJoin,
-    /// The length of that crossfade or silence.
-    MergeSoundCross,
-    /// Merge: fades in at the start and out at the end.
-    MergeFade,
-    /// Merge: the bit rate of sounds that are encoded again: the highest, then 256, 192, 128 and 96.
-    MergeSound,
+    /// PDF Maker: 0 keeps the size of each page, 1 takes the width of the first, then A4, Letter, A3, A5, Legal and Tabloid.
+    PdfPaper,
+    /// PDF Maker: the paper follows each page (0), or it is portrait or landscape.
+    PdfTurn,
+    /// PDF Maker: the margin of the pages in millimeters.
+    PdfMargin,
+    /// PDF Maker: the pages on a sheet, 1 or an even number.
+    PdfSheet,
+    /// PDF Maker: no page numbers, then left, middle and right at the bottom, the same at the top, then the left and the right side.
+    PdfNumbers,
     /// The width of the small pages next to the large preview.
     PagesWidth,
     /// How much of the window the background of the large preview covers.
@@ -197,6 +196,111 @@ pub enum Num {
     Folded,
     /// The tool that was open last, as its place in the sidebar.
     LastTool,
+    /// The shape of the GIF: the one of the file, square, portrait or landscape.
+    GifShape,
+    /// The part of the picture that a new shape keeps, from the left or the top to the other side.
+    GifShift,
+    GifWidth,
+    GifFps,
+    /// The place in `SPEEDS`.
+    GifSpeed,
+    /// Forward, backward, or forward and back.
+    GifMotion,
+    /// The GIF plays without an end, once, or `GifTimes` times.
+    GifLoop,
+    GifTimes,
+    GifFilter,
+    GifFilterPart,
+    GifEffect,
+    GifStrength,
+    /// One effect, several effects after each other, or one picture for each effect.
+    GifMany,
+    GifEach,
+    GifTextSize,
+    /// At the top, in the middle or at the bottom.
+    GifTextPlace,
+    /// It stays, runs to the left, rises, fades in and out, or blinks.
+    GifTextMove,
+    GifTextFont,
+    /// The color that becomes clear: none, green, blue, magenta or white.
+    GifKey,
+    GifKeyNear,
+    GifKeySoft,
+    GifColors,
+    /// The colors come from the whole GIF, from each picture, or are always the same.
+    GifPalette,
+    GifDither,
+    /// Smaller changes than this stay out of the GIF.
+    GifCalm,
+    /// Leaves out no picture, every second one, or two of three.
+    GifSkip,
+    /// GIF, MP4 or WebP.
+    GifFormat,
+    /// How long a picture that does not move becomes.
+    StillLength,
+    AsciiStyle,
+    AsciiPattern,
+    AsciiFont,
+    AsciiColumns,
+    AsciiSpacing,
+    AsciiGap,
+    AsciiSoft,
+    AsciiRound,
+    AsciiAmount,
+    AsciiFlow,
+    AsciiSplash,
+    AsciiGather,
+    AsciiDepth,
+    AsciiFilmGrain,
+    AsciiFilmGlow,
+    AsciiFilmBlur,
+    AsciiFilmFringe,
+    AsciiFilmWarmth,
+    AsciiDrift,
+    AsciiDistance,
+    AsciiDirection,
+    AsciiShimmer,
+    AsciiPixel,
+    /// The letters on tiles: black or white by their tile, white, or black.
+    AsciiLetter,
+    AsciiColored,
+    AsciiOpposite,
+    AsciiVisible,
+    AsciiOpacity,
+    AsciiFade,
+    /// Normal, overlay, soft light, screen or multiply.
+    AsciiBlend,
+    AsciiBright,
+    AsciiContrast,
+    /// In hundredths.
+    AsciiGamma,
+    AsciiShadows,
+    AsciiRough,
+    /// One color, the colors of the picture, or a palette.
+    AsciiColor,
+    AsciiPalette,
+    AsciiBoost,
+    /// Dark, black, paper, a color of the user, or clear.
+    AsciiBack,
+    AsciiEdges,
+    AsciiSmooth,
+    AsciiBloom,
+    AsciiLines,
+    AsciiCurve,
+    AsciiFringe,
+    AsciiVignette,
+    AsciiGrain,
+    AsciiFlicker,
+    AsciiTwinkle,
+    /// The shorter side: the one of the file, 720, 1080 or 2160 pixels.
+    AsciiSize,
+    AsciiFps,
+    /// PNG, JPG, WebP or text for a picture.
+    AsciiStill,
+    /// MP4, GIF or WebP for a film.
+    AsciiFilm,
+    /// The closed sections of GIF Maker and ASCII Maker.
+    StudioFolded,
 }
 
 pub struct Range {
@@ -224,7 +328,7 @@ impl Range {
 
     /// The value for a typed number.
     pub fn read(&self, typed: f64) -> i32 {
-        (typed * if self.unit == SECONDS { 10.0 } else { 1.0 }).round().clamp(0.0, 1e6) as i32
+        (typed * if self.unit == SECONDS { 10.0 } else { 1.0 }).round().clamp(-1e6, 1e6) as i32
     }
 
     /// The number of steps of the slider.
@@ -241,7 +345,7 @@ const fn stepped(step: i32, range: Range) -> Range {
     Range { step, ..range }
 }
 
-const NUMS: [Range; 45] = [
+const NUMS: [Range; 118] = [
     range("background", 0, 2, 0, ""),
     range("image_fit", 0, 2, 0, ""),
     range("image_blur", 0, 60, 0, " px"),
@@ -271,22 +375,95 @@ const NUMS: [Range; 45] = [
     range("merge_margin", 0, 50, 0, " mm"),
     range("merge_per_sheet", 1, 16, 1, ""),
     range("merge_numbers", 0, 8, 0, ""),
-    range("merge_frame", 0, 11, 0, ""),
-    range("merge_shape", 0, 11, 0, ""),
-    range("merge_fill", 0, 2, 0, ""),
-    range("merge_fps", 0, 10, 0, ""),
-    range("merge_video_quality", 10, 100, 100, ""),
-    range("merge_sound_join", 0, 2, 0, ""),
-    range("merge_sound_cross", 1, 100, 20, SECONDS),
-    range("merge_fade", 0, 100, 0, SECONDS),
-    range("merge_sound", 0, 4, 0, ""),
     range("pages_width", 110, 320, 176, " px"),
     range("preview_opacity", 0, 100, 100, "%"),
     range("preview_blur", 0, 60, 20, " px"),
     range("options_width", 248, 420, 264, " px"),
     range("preview_volume", 0, 100, 70, "%"),
     range("details_folded", 0, 262_143, 0b11_0000_0000_1100_0000, ""),
-    range("last_tool", 0, 3, 0, ""),
+    range("open_tool", 0, 5, 0, ""),
+    range("gif_shape", 0, 3, 0, ""),
+    range("gif_shift", 0, 100, 50, "%"),
+    range("gif_width", 16, 4096, 480, " px"),
+    range("gif_fps", 1, 60, 12, ""),
+    range("gif_speed", 0, 10, 2, ""),
+    range("gif_motion", 0, 2, 0, ""),
+    range("gif_loop", 0, 2, 0, ""),
+    range("gif_times", 2, 100, 3, ""),
+    range("gif_filter", 0, 8, 0, ""),
+    range("gif_filter_strength", 0, 100, 100, "%"),
+    range("gif_effect", 0, 69, 0, ""),
+    range("gif_strength", 0, 100, 50, "%"),
+    range("gif_several", 0, 2, 0, ""),
+    stepped(5, range("gif_each", 10, 300, 20, SECONDS)),
+    range("gif_text_size", 8, 400, 32, " px"),
+    range("gif_text_place", 0, 2, 2, ""),
+    range("gif_text_motion", 0, 4, 0, ""),
+    range("gif_text_font", 0, 2, 0, ""),
+    range("gif_key", 0, 4, 0, ""),
+    range("gif_key_range", 0, 100, 10, "%"),
+    range("gif_key_blend", 0, 100, 10, "%"),
+    range("gif_colors", 2, 256, 256, ""),
+    range("gif_palette", 0, 2, 0, ""),
+    range("gif_dither", 0, 3, 0, ""),
+    range("gif_calm", 0, 20, 2, ""),
+    range("gif_skip", 0, 2, 0, ""),
+    range("gif_format", 0, 2, 0, ""),
+    stepped(5, range("still_length", 5, 300, 30, SECONDS)),
+    range("ascii_style", 0, 13, 0, ""),
+    range("ascii_pattern", 0, 2, 1, ""),
+    range("ascii_font", 0, 2, 0, ""),
+    range("ascii_columns", 20, 400, 130, ""),
+    range("ascii_spacing", 40, 90, 50, "%"),
+    range("ascii_gap", 0, 100, 30, "%"),
+    range("ascii_soft", 0, 100, 20, "%"),
+    range("ascii_round", 0, 100, 0, "%"),
+    range("ascii_amount", 2, 100, 45, "%"),
+    range("ascii_flow", 0, 100, 35, "%"),
+    range("ascii_splash", 0, 100, 55, "%"),
+    range("ascii_gather", 0, 100, 70, "%"),
+    range("ascii_depth", 0, 100, 50, "%"),
+    range("ascii_film_grain", 0, 100, 45, "%"),
+    range("ascii_film_glow", 0, 100, 50, "%"),
+    range("ascii_film_blur", 0, 100, 30, "%"),
+    range("ascii_film_fringe", 0, 100, 35, "%"),
+    range("ascii_film_warmth", 0, 100, 55, "%"),
+    range("ascii_drift", 0, 100, 55, "%"),
+    range("ascii_distance", 5, 100, 55, "%"),
+    range("ascii_direction", 0, 360, 152, "°"),
+    range("ascii_shimmer", 0, 100, 60, "%"),
+    range("ascii_pixel", 40, 100, 84, "%"),
+    range("ascii_letter", 0, 2, 0, ""),
+    range("ascii_colored", 0, 100, 100, "%"),
+    range("ascii_opposite", 0, 100, 100, "%"),
+    range("ascii_visible", 0, 100, 100, "%"),
+    range("ascii_opacity", 0, 100, 100, "%"),
+    range("ascii_fade", 0, 100, 0, "%"),
+    range("ascii_blend", 0, 4, 0, ""),
+    range("ascii_brightness", -100, 100, 0, ""),
+    range("ascii_contrast", -100, 100, 0, ""),
+    stepped(5, range("ascii_gamma", 40, 250, 100, "%")),
+    range("ascii_shadows", 0, 60, 6, "%"),
+    range("ascii_irregular", 0, 100, 0, "%"),
+    range("ascii_color", 0, 2, 2, ""),
+    range("ascii_palette", 0, 7, 0, ""),
+    range("ascii_boost", -50, 100, 25, "%"),
+    range("ascii_back", 0, 4, 0, ""),
+    range("ascii_edges", 5, 100, 55, "%"),
+    range("ascii_smooth", 0, 100, 40, "%"),
+    range("ascii_bloom", 0, 100, 22, "%"),
+    range("ascii_scanlines", 0, 100, 0, "%"),
+    range("ascii_curve", 0, 100, 0, "%"),
+    range("ascii_fringe", 0, 100, 0, "%"),
+    range("ascii_vignette", 0, 100, 18, "%"),
+    range("ascii_grain", 0, 100, 0, "%"),
+    range("ascii_flicker", 0, 100, 0, "%"),
+    range("ascii_twinkle", 0, 100, 0, "%"),
+    range("ascii_size", 0, 3, 2, ""),
+    range("ascii_fps", 1, 60, 30, ""),
+    range("ascii_still", 0, 3, 0, ""),
+    range("ascii_film", 0, 2, 0, ""),
+    range("studio_folded", 0, 8191, 0b1011_0011_0000, ""),
 ];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -296,19 +473,25 @@ pub enum Paint {
     Text,
     /// The accent color of Compress.
     Compress,
-    /// The accent color of Merge.
-    Merge,
+    /// The accent color of PDF Maker.
+    Pdf,
     /// The background of the large preview.
     Preview,
-    /// The paper of a merged PDF.
+    /// The paper of the new PDF.
     Page,
-    /// The bars next to a video of another shape.
-    Bars,
     /// The accent color of Compare.
     Compare,
+    /// The accent colors of GIF Maker and ASCII Maker.
+    Gif,
+    Ascii,
+    /// The caption of GIF Maker.
+    GifText,
+    /// The letters and the ground of ASCII Maker.
+    AsciiInk,
+    AsciiBack,
 }
 
-const PAINTS: [(&str, u32); 9] = [
+const PAINTS: [(&str, u32); 13] = [
     ("background_color", 0x0B0A10),
     ("accent_color", 0x7C5CFF),
     ("text_color", AUTO),
@@ -316,8 +499,12 @@ const PAINTS: [(&str, u32); 9] = [
     ("merge_color", 0xF97316),
     ("preview_color", AUTO),
     ("merge_page_color", 0xFFFFFF),
-    ("merge_bar_color", 0x000000),
     ("compare_color", 0xEC4899),
+    ("gif_color", 0x3B82F6),
+    ("ascii_color_tool", 0x22C55E),
+    ("gif_text_color", 0xFFFFFF),
+    ("ascii_ink", 0xF4F4F7),
+    ("ascii_ground", 0x0D0D12),
 ];
 
 /// How many mixed colors stay.
@@ -329,7 +516,7 @@ pub const AUTO: u32 = 0xFF00_0000;
 /// Options that the user saved under a name.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Preset {
-    /// The tool, and for Merge the kind of files.
+    /// One of `SCOPES`.
     pub scope: String,
     pub name: String,
     /// The options as in the settings file.
@@ -337,7 +524,7 @@ pub struct Preset {
 }
 
 /// What a preset can belong to.
-const SCOPES: [&str; 5] = ["convert", "compress", "merge_pages", "merge_video", "merge_audio"];
+const SCOPES: [&str; 5] = ["convert", "compress", "merge_pages", "gif", "ascii"];
 
 impl Preset {
     /// Reads `scope|name|key=value;key=value`. A preset of a tool that does not exist is nothing.
@@ -364,8 +551,16 @@ pub struct Settings {
     pub out_dir: Option<PathBuf>,
     /// The same for compressed files.
     pub compress_dir: Option<PathBuf>,
-    /// The same for merged files.
+    /// The same for PDF Maker.
     pub merge_dir: Option<PathBuf>,
+    /// The same for GIF Maker and ASCII Maker.
+    pub gif_dir: Option<PathBuf>,
+    pub ascii_dir: Option<PathBuf>,
+    /// The letters of ASCII Maker that the user typed, from few ink to much.
+    pub letters: String,
+    /// The text on the GIF, and the file with its subtitles. Both stay only until the window closes.
+    pub caption: String,
+    pub subtitles: Option<PathBuf>,
     /// The folders below the drop area, in the order of the user.
     pub folders: Vec<PathBuf>,
     pub image: Option<PathBuf>,
@@ -388,6 +583,11 @@ impl Default for Settings {
             out_dir: None,
             compress_dir: None,
             merge_dir: None,
+            gif_dir: None,
+            ascii_dir: None,
+            letters: " .:-=+*#%@".into(),
+            caption: String::new(),
+            subtitles: None,
             folders: vec![],
             image: None,
             font: String::new(),
@@ -418,6 +618,24 @@ fn path_text(path: &Option<PathBuf>) -> String {
 }
 
 impl Settings {
+    /// Sets a preset of GIF Maker or ASCII Maker on top of these settings.
+    pub fn with(&self, changes: &[(Num, i32)], flags: &[(Flag, bool)]) -> Settings {
+        let mut s = self.clone();
+        changes.iter().for_each(|(n, v)| s.set_num(*n, *v));
+        flags.iter().for_each(|(f, on)| s.set_flag(*f, *on));
+        s
+    }
+
+    /// Sets all numbers from `first` to `last` back.
+    pub fn reset_nums(&mut self, first: Num, last: Num) {
+        (first as usize..=last as usize).for_each(|i| self.nums[i] = NUMS[i].default);
+    }
+
+    /// The numbers from `first` to `last` with their names in the settings file.
+    pub fn num_values(&self, first: Num, last: Num) -> impl Iterator<Item = (&'static str, i32)> + '_ {
+        (first as usize..=last as usize).map(|i| (NUMS[i].key, self.nums[i]))
+    }
+
     pub fn on(&self, flag: Flag) -> bool {
         self.flags[flag as usize]
     }
@@ -440,13 +658,13 @@ impl Settings {
         self.nums[num as usize] = value.clamp(r.min, r.max);
     }
 
-    /// A setting in tenths of a second, in seconds.
-    pub fn seconds(&self, num: Num) -> f64 {
-        self.num(num) as f64 / 10.0
-    }
-
     /// Sets one line of the settings file, such as "merge_paper" and "2". Returns false for a bad name or value.
     pub fn set_line(&mut self, key: &str, value: &str) -> bool {
+        if key == "ascii_letters_hex" {
+            let bytes: Option<Vec<u8>> = (0..value.len() / 2).map(|i| u8::from_str_radix(value.get(2 * i..2 * i + 2)?, 16).ok()).collect();
+            let letters = bytes.and_then(|b| String::from_utf8(b).ok()).filter(|l| !l.contains(['\n', '\r']));
+            return letters.map(|l| self.letters = l).is_some();
+        }
         if let Some(i) = FLAGS.iter().position(|f| f.0 == key) {
             self.flags[i] = value == "1";
             return matches!(value, "0" | "1");
@@ -502,11 +720,14 @@ impl Settings {
                 "out_dir" => s.out_dir = path(value),
                 "compress_dir" => s.compress_dir = path(value),
                 "merge_dir" => s.merge_dir = path(value),
+                "gif_dir" => s.gif_dir = path(value),
+                "ascii_dir" => s.ascii_dir = path(value),
+                "ascii_letters" => s.letters = value.into(),
                 "folder" => s.folders.extend(path(value)),
                 "image" => s.image = path(value),
                 "preset" => s.presets.extend(Preset::parse(value)),
                 // Until 0.16.0 this was a choice between 1, 2 and 4.
-                "merge_sheet" => s.set_num(Num::MergeSheet, match value { "1" => 2, "2" => 4, _ => 1 }),
+                "merge_sheet" => s.set_num(Num::PdfSheet, match value { "1" => 2, "2" => 4, _ => 1 }),
                 "font" => s.font = value.into(),
                 "mixed_colors" | "mixed_backgrounds" => {
                     let colors = value.split(',').filter_map(|v| u32::from_str_radix(v, 16).ok());
@@ -529,12 +750,8 @@ impl Settings {
             }
         }
         // Until 0.18.0 the pages kept their size at first, and the file had this line. A4 is the first choice now.
-        if text.contains("merge_bookmarks=") && s.num(Num::MergePaper) == 0 {
-            s.set_num(Num::MergePaper, 2);
-        }
-        // Until 0.32.0 videos and sounds had the same switch.
-        if text.contains("merge_chapters=0") && !text.contains("merge_sound_chapters=") {
-            s.set_flag(Flag::SoundChapters, false);
+        if text.contains("merge_bookmarks=") && s.num(Num::PdfPaper) == 0 {
+            s.set_num(Num::PdfPaper, 2);
         }
         // Version 0.1.0 had one folder and no list.
         if let Some(dir) = s.out_dir.clone() {
@@ -557,7 +774,9 @@ impl Settings {
             // Compare saves nothing.
             Tool::Convert | Tool::Compare => &self.out_dir,
             Tool::Compress => &self.compress_dir,
-            Tool::Merge => &self.merge_dir,
+            Tool::Pdf => &self.merge_dir,
+            Tool::Gif => &self.gif_dir,
+            Tool::Ascii => &self.ascii_dir,
         }
     }
 
@@ -565,7 +784,9 @@ impl Settings {
         match tool {
             Tool::Convert | Tool::Compare => &mut self.out_dir,
             Tool::Compress => &mut self.compress_dir,
-            Tool::Merge => &mut self.merge_dir,
+            Tool::Pdf => &mut self.merge_dir,
+            Tool::Gif => &mut self.gif_dir,
+            Tool::Ascii => &mut self.ascii_dir,
         }
     }
 
@@ -575,7 +796,7 @@ impl Settings {
             return;
         }
         let folder = self.folders.remove(i);
-        for dir in [&mut self.out_dir, &mut self.compress_dir, &mut self.merge_dir] {
+        for dir in [&mut self.out_dir, &mut self.compress_dir, &mut self.merge_dir, &mut self.gif_dir, &mut self.ascii_dir] {
             dir.take_if(|d| *d == folder);
         }
     }
@@ -590,10 +811,13 @@ impl Settings {
     pub fn format(&self) -> String {
         let colors = |own: &[u32]| own.iter().map(|c| format!("{c:06X}")).collect::<Vec<_>>().join(",");
         let mut text = format!(
-            "out_dir={}\ncompress_dir={}\nmerge_dir={}\nimage={}\nfont={}\nfavorites={}\nmixed_colors={}\nmixed_backgrounds={}\n",
+            "out_dir={}\ncompress_dir={}\nmerge_dir={}\ngif_dir={}\nascii_dir={}\nascii_letters={}\nimage={}\nfont={}\nfavorites={}\nmixed_colors={}\nmixed_backgrounds={}\n",
             path_text(&self.out_dir),
             path_text(&self.compress_dir),
             path_text(&self.merge_dir),
+            path_text(&self.gif_dir),
+            path_text(&self.ascii_dir),
+            self.letters,
             path_text(&self.image),
             self.font,
             self.favorites.join(","),
@@ -622,6 +846,10 @@ impl Settings {
 }
 
 impl Flag {
+    pub fn first(self) -> bool {
+        FLAGS[self as usize].1
+    }
+
     /// The name in the settings file.
     pub fn key(self) -> &'static str {
         FLAGS[self as usize].0
@@ -629,6 +857,10 @@ impl Flag {
 }
 
 impl Paint {
+    pub fn first(self) -> u32 {
+        PAINTS[self as usize].1
+    }
+
     pub fn key(self) -> &'static str {
         PAINTS[self as usize].0
     }
@@ -659,7 +891,9 @@ fn parse_recent(text: &str) -> Vec<Recent> {
         let parts: Vec<&str> = l.splitn(4, '|').collect();
         let (tool, rest) = match parts.as_slice() {
             [_, "compress", ..] if parts.len() == 4 => (Tool::Compress, &parts[2..]),
-            [_, "merge", ..] if parts.len() == 4 => (Tool::Merge, &parts[2..]),
+            [_, "merge", ..] if parts.len() == 4 => (Tool::Pdf, &parts[2..]),
+            [_, "gif", ..] if parts.len() == 4 => (Tool::Gif, &parts[2..]),
+            [_, "ascii", ..] if parts.len() == 4 => (Tool::Ascii, &parts[2..]),
             [_, "convert", ..] if parts.len() == 4 => (Tool::Convert, &parts[2..]),
             // A path cannot hold "|", so an old line splits into three parts.
             _ => (Tool::Convert, &parts[1..]),
@@ -674,7 +908,9 @@ fn format_recent(list: &[Recent]) -> String {
     let tool = |t: Tool| match t {
         Tool::Convert | Tool::Compare => "convert",
         Tool::Compress => "compress",
-        Tool::Merge => "merge",
+        Tool::Pdf => "merge",
+        Tool::Gif => "gif",
+        Tool::Ascii => "ascii",
     };
     list.iter().map(|r| format!("{}|{}|{}|{}\n", r.time, tool(r.tool), r.from, Path::display(&r.path))).collect()
 }
@@ -749,14 +985,6 @@ mod tests {
         assert_eq!(s.paint(Paint::Background), 0x0B0A10);
         assert_eq!(s.paint(Paint::Text), AUTO);
         assert!(s.on(Flag::Quiet));
-    }
-
-    #[test]
-    fn sounds_keep_their_old_choice_for_chapters() {
-        for (text, video, sound) in [("", false, true), ("merge_chapters=0", false, false), ("merge_chapters=1", true, true), ("merge_chapters=0\nmerge_sound_chapters=1", false, true)] {
-            let s = Settings::parse(text);
-            assert_eq!((s.on(Flag::MergeChapters), s.on(Flag::SoundChapters)), (video, sound), "{text}");
-        }
     }
 
     #[test]

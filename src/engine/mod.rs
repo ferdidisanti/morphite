@@ -2,9 +2,9 @@
 
 pub mod archive;
 pub mod draft;
-pub mod effects;
 mod image;
 pub mod ink;
+mod letters;
 pub mod media;
 pub mod merge;
 mod meta;
@@ -17,6 +17,7 @@ pub mod player;
 pub mod preview;
 mod process;
 pub mod setup;
+pub mod studio;
 mod web;
 
 pub use morphite_pixels::differ;

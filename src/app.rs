@@ -7,6 +7,7 @@ mod settings;
 mod ui;
 
 use engine::options::{Axis, Options};
+use settings::Tool;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,8 +16,10 @@ use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
 const USAGE: &str = "Usage: morphite --to FORMAT | --compress [--under KB] [--lossless] [--codec h264|h265|av1]
        [--out FOLDER] [--strip] [--quiet] [--office] [--quality 10-100] [--size PIXELS] [--width PIXELS]
        [--height PIXELS] [--fps N] [--kbps N] [--dpi N] [--limit MB] [--range FIRST-LAST] FILE...
-       morphite --merge --to FORMAT [--name NAME] [--set OPTION=VALUE] FILE [--part 1-3,8|0:05-1:20] [--turn 90]
-       [--color RRGGBB] [--join TYPE:SECONDS:DIRECTION] [--sound bass=6,pitch=-2,effect=echo] [--look vhs,lines=20] FILE...";
+       morphite --pdf [--name NAME] [--set OPTION=VALUE] FILE [--part 1-3,8] [--turn 90]
+       [--color RRGGBB] FILE...
+       morphite --gif [--set OPTION=VALUE] [--effects 1,2,3] [--caption TEXT] [--subtitles FILE] [--range FIRST-LAST] FILE...
+       morphite --ascii [--look 1-20] [--set OPTION=VALUE] [--range FIRST-LAST] FILE...";
 
 fn set_axis(options: &mut Options, axis: Axis) -> bool {
     options.axis = axis;
@@ -54,7 +57,9 @@ fn command_line(args: Vec<String>) -> ExitCode {
     let (mut to, mut compress, mut merge, mut files) = (None, false, false, vec![]);
     let mut options = Options::default();
     let (mut name, mut parts) = (String::new(), vec![]);
-    let (mut joins, mut colors, mut sounds, mut looks) = (vec![], vec![], vec![], vec![]);
+    let mut colors = vec![];
+    // GIF Maker or ASCII Maker, and the effects of a GIF with several.
+    let (mut maker, mut effects) = (None, vec![]);
     let mut args = args.into_iter();
     while let Some(a) = args.next() {
         let mut number = |slot: &mut u32| args.next().and_then(|n| n.parse().ok()).map(|n| *slot = n).is_some();
@@ -77,45 +82,31 @@ fn command_line(args: Vec<String>) -> ExitCode {
         match a.as_str() {
             "--quality" | "--size" | "--width" | "--height" | "--fps" | "--kbps" | "--dpi" | "--limit" | "--under" => {}
             "--compress" => compress = true,
-            "--merge" => merge = true,
+            "--pdf" => merge = true,
+            "--gif" => maker = Some(Tool::Gif),
+            "--ascii" => maker = Some(Tool::Ascii),
+            "--effects" => effects = args.next().unwrap_or_default().split(',').filter_map(|e| e.parse().ok()).filter(|e| *e < 70).collect(),
+            "--caption" => settings.caption = args.next().unwrap_or_default(),
+            "--subtitles" => settings.subtitles = args.next().map(PathBuf::from),
+            "--look" => {
+                let look = args.next().and_then(|l| l.parse::<usize>().ok()).filter(|l| (1..=engine::studio::LOOKS.len()).contains(l));
+                let Some(look) = look else {
+                    eprintln!("{USAGE}");
+                    return ExitCode::from(2);
+                };
+                settings = engine::studio::with_look(&settings, look - 1);
+            }
             "--range" => {
                 let range = args.next();
                 let ends = range.as_deref().and_then(|r| r.split_once('-'));
                 options.range = ends.and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)));
             }
             "--name" => name = args.next().unwrap_or_default(),
-            // These six belong to the file before them.
+            // These three belong to the file before them.
             "--part" => parts.push((files.len(), args.next().unwrap_or_default(), 0)),
             "--turn" => {
                 let turn: i32 = args.next().and_then(|t| t.parse().ok()).unwrap_or(0);
                 parts.push((files.len(), String::new(), (turn / 90).rem_euclid(4)));
-            }
-            "--join" => {
-                let text = args.next().unwrap_or_default();
-                // Sounds have their own transitions.
-                let sound = files.last().and_then(|f: &PathBuf| formats::detect(f)).is_some_and(|f| f.family == formats::Family::Audio);
-                let Some(join) = (if sound { engine::merge::Join::read_sound(&text) } else { engine::merge::Join::read(&text) }) else {
-                    eprintln!("{text} is not a transition");
-                    return ExitCode::from(2);
-                };
-                joins.push((files.len(), join));
-            }
-            "--sound" => {
-                let text = args.next().unwrap_or_default();
-                let mut touch = engine::merge::Touch::default();
-                if !text.split(',').all(|t| t.split_once('=').is_some_and(|(k, v)| touch.set(k.trim(), v.trim()))) {
-                    eprintln!("{text} is not a change of a sound");
-                    return ExitCode::from(2);
-                }
-                sounds.push((files.len(), touch));
-            }
-            "--look" => {
-                let text = args.next().unwrap_or_default();
-                let Some(look) = engine::effects::Chosen::read(engine::effects::LOOKS, &text) else {
-                    eprintln!("{text} is not an effect");
-                    return ExitCode::from(2);
-                };
-                looks.push((files.len(), look));
             }
             "--color" => {
                 let text = args.next().unwrap_or_default();
@@ -157,6 +148,15 @@ fn command_line(args: Vec<String>) -> ExitCode {
             _ => files.push(PathBuf::from(a)),
         }
     }
+    if merge {
+        to = formats::by_name("pdf");
+    }
+    if let Some(tool) = maker.filter(|_| !files.is_empty() && !merge && !compress && to.is_none()) {
+        *settings.dir_mut(tool) = settings.out_dir.take();
+        let range = options.range.filter(|_| files.len() == 1);
+        let order = engine::studio::Order { tool, settings, range, effects };
+        return report(&files, |tell| engine::studio::make_all(&files, &order, &Default::default(), 0.0, &AtomicBool::new(false), tell));
+    }
     // One of the two, not both.
     if files.is_empty() || to.is_some() == compress || merge && compress {
         eprintln!("{USAGE}");
@@ -165,7 +165,6 @@ fn command_line(args: Vec<String>) -> ExitCode {
     if compress && options.quality == 0 && options.goal == 0 {
         options.quality = settings.num(settings::Num::Quality) as u32;
     }
-    let failed = AtomicBool::new(false);
     let plan = engine::Plan { to, options, settings, names: Default::default() };
     if merge {
         let mut items: Vec<_> = files.into_iter().map(|path| engine::merge::Item { path, ..Default::default() }).collect();
@@ -176,25 +175,10 @@ fn command_line(args: Vec<String>) -> ExitCode {
             };
             if part.is_empty() { item.turn = turn } else { item.part = part }
         }
-        for (after, join) in joins {
-            if let Some(item) = usize::checked_sub(after, 1).and_then(|i| items.get_mut(i)) {
-                item.join = Some(join);
-            }
-        }
-        for (after, touch) in sounds {
-            if let Some(item) = usize::checked_sub(after, 1).and_then(|i| items.get_mut(i)) {
-                item.touch = touch;
-            }
-        }
-        for (after, look) in looks {
-            if let Some(item) = usize::checked_sub(after, 1).and_then(|i| items.get_mut(i)) {
-                item.touch.look = look;
-            }
-        }
-        // The bars of a video, or the paper of all pages of a file.
+        // The paper of all pages of a file.
         for (after, color) in colors {
             if let Some(item) = usize::checked_sub(after, 1).and_then(|i| items.get_mut(i)) {
-                (item.touch.bars, item.papers) = (Some(color), vec![(engine::pages::ALL, color)]);
+                item.papers = vec![(engine::pages::ALL, color)];
             }
         }
         return match engine::merge::merge(&items, &name, &plan, &AtomicBool::new(false), &|_| {}) {
@@ -209,7 +193,13 @@ fn command_line(args: Vec<String>) -> ExitCode {
             }
         };
     }
-    engine::run_batch(&files, &plan, &AtomicBool::new(false), &|event| {
+    report(&files, |tell| engine::run_batch(&files, &plan, &AtomicBool::new(false), tell))
+}
+
+/// Runs the work and writes the names of the new files.
+fn report(files: &[PathBuf], work: impl FnOnce(&(dyn Fn(engine::Event) + Sync))) -> ExitCode {
+    let failed = AtomicBool::new(false);
+    work(&|event| {
         let engine::Event::Done(i, result) = event else { return };
         match result {
             Ok(o) if o.files.is_empty() => println!("{}\n  {}", files[i].display(), o.note.unwrap_or_default()),

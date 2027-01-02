@@ -20,10 +20,8 @@ pub enum Want {
     Wave(PathBuf),
     /// The same for the second sound of Compare.
     WaveAfter(PathBuf),
-    /// The same for the timeline of a sound.
-    Tape(PathBuf),
-    /// A small picture for the timeline: its number and its place in milliseconds.
-    Still(PathBuf, u32, u32),
+    /// The same for a sound among the files.
+    Loud(PathBuf),
     /// How two files differ, each at its page or second.
     Diff(PathBuf, f64, PathBuf, f64),
 }
@@ -34,8 +32,6 @@ pub enum Got {
     Shot(Option<Shot>),
     Full(Option<Backdrop>),
     Wave(Vec<f32>),
-    Tape(crate::engine::media::tape::Wave),
-    Still(Option<Backdrop>),
     Diff(Option<Diff>),
 }
 
@@ -53,7 +49,7 @@ impl Shot {
 
 /// The longest side of the large picture.
 pub const LARGE: u32 = 1600;
-/// The longest side of a page in the scrolling preview of a merge.
+/// The longest side of a page in the scrolling preview of a PDF.
 pub const LEAF: u32 = 900;
 /// The longest side for the zoom. A picture of this size uses about 100 MB.
 pub const FULL: u32 = 6000;
@@ -88,9 +84,7 @@ impl Loader {
                         Want::Thumb(..) => Got::Thumb(None),
                         Want::Shot(..) => Got::Shot(None),
                         Want::Full(..) => Got::Full(None),
-                        Want::Wave(_) | Want::WaveAfter(_) => Got::Wave(vec![]),
-                        Want::Tape(_) => Got::Tape(Arc::default()),
-                        Want::Still(..) => Got::Still(None),
+                        Want::Wave(_) | Want::WaveAfter(_) | Want::Loud(_) => Got::Wave(vec![]),
                         Want::Diff(..) => Got::Diff(None),
                     });
                     send(want, got);
@@ -128,14 +122,12 @@ fn load(want: &Want) -> Got {
         }
         Want::Shot(path, place, _) => Got::Shot(preview::picture(path, LARGE, *place).map(Shot::new)),
         Want::Full(path, place, _, limit) => Got::Full(preview::picture(path, *limit, *place)),
-        Want::Wave(path) | Want::WaveAfter(path) => Got::Wave(crate::engine::media::loudness(path).unwrap_or_default()),
-        Want::Tape(path) => Got::Tape(crate::engine::media::tape::wave(path).unwrap_or_default()),
+        Want::Wave(path) | Want::WaveAfter(path) | Want::Loud(path) => Got::Wave(crate::engine::media::loudness(path).unwrap_or_default()),
         Want::Diff(a, at, b, then) => {
             // A page has no pixels of its own, unless it is one picture.
             let limit = if detect(a).is_some_and(|f| f.family == Family::Pdf) && !preview::is_picture(a, *at) { LARGE } else { FULL };
             Got::Diff(preview::difference((a, *at), (b, *then), limit))
         }
-        Want::Still(path, _, place) => Got::Still(crate::engine::media::still(path, *place as f64 / 1000.0, super::film::STILL).map(preview::pixels)),
     }
 }
 
