@@ -251,7 +251,8 @@ pub fn reached(note: &str) -> Option<String> {
     if let Some(rest) = note.strip_prefix("Quality ") {
         return Some(rest.split('.').next()?.to_string());
     }
-    note.split_once("video at ").map(|(_, rate)| rate.to_string())
+    // Below quality 10 the bit rate goes down instead.
+    note.contains("video at ").then(|| "below 10".to_string())
 }
 
 pub fn lossless_method(settings: &Settings, from: Fmt) -> bool {
