@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.31.0
+
+### New in the video editor
+
+- The volume of a clip is in decibels. It goes from no sound (-∞) over -60 dB to +20 dB, which is ten times as loud. A limiter keeps loud parts from clipping.
+- Drag the line in the sound of a clip up or down to change its volume. The number next to the mouse shows the decibels.
+- The speed goes from 0.1x to 30x. The slider is logarithmic and stops at 0.1x, 1x, 2x, 5x, 10x and 30x.
+- "Mirror upside down" is next to Mirror above the timeline.
+
+### Removed
+
+- Bulk edit is gone, with its shortcut, its settings and the `--bulk` command. Morphite deletes the options and presets that it saved. Your files stay.
+
+### Changed
+
+- The sound of a clip is taller in the timeline, and its waveform follows the volume.
+- The preview stays at the same picture when you change the speed.
+
+### Fixed
+
+- You can type numbers below zero, such as -6 dB or a negative brightness.
+- "Turn right" turned a mirrored clip to the left.
+
+### Update from 0.30.0
+
+Your settings, your colors, your other presets and your recent list stay. Close Morphite, then run the installer or replace the old `morphite.exe`.
+
+Not tested yet: real HEIC and camera RAW photos (only sample files with the same structure), PSD files from Photoshop, RAR and password-protected files.
+
 ## 0.30.0
 
 ### New: Bulk edit
