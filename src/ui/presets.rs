@@ -458,7 +458,7 @@ mod tests {
         s.settings.set_num(Num::MergeMargin, 10);
         s.settings.set_paint(Paint::Page, 0xFBF4E4);
         let i = s.save_preset().unwrap();
-        assert_eq!(words(&s.settings.presets[i]).join(", "), "PDF, Tabloid / Ledger, 10 mm margin, paper #FBF4E4");
+        assert_eq!(words(&s.settings.presets[i]).join(", "), "PDF, Tabloid, 10 mm margin, paper #FBF4E4");
         s.reset_options();
         assert_eq!((s.settings.num(Num::MergePaper), s.settings.paint(Paint::Page)), (2, 0xFFFFFF));
         s.use_preset(i);

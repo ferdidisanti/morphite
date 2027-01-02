@@ -140,6 +140,11 @@ pub enum Group {
     InkColor,
     InkLook,
     Backdrop,
+    /// In the editor of a video: the options of a clip, and the time of a drawing.
+    ClipTime,
+    ClipPicture,
+    ClipSound,
+    InkTime,
 }
 
 /// What a slider changes.
@@ -169,8 +174,10 @@ pub enum Knob {
     Part,
     /// The name of a preset. The number is its place in the settings.
     Preset(usize),
-    /// The papers on top of each other. The mouse pulls their corner.
+    /// The papers. The mouse takes one.
     Paper,
+    /// The timeline of a video.
+    Track,
     /// The inner edge of a sidebar. True for the right one.
     Edge(bool),
 }
@@ -592,6 +599,9 @@ pub struct State {
     pub hear_after: bool,
     /// The result has the same sound, as the player found out.
     pub same_sound: bool,
+    /// For the timeline of a video: small pictures of each file, and how loud it is over time.
+    pub stills: HashMap<(PathBuf, u32), Option<Pixels>>,
+    pub waves: HashMap<PathBuf, Vec<f32>>,
     /// The loudness of a sound over time, for the preview.
     pub wave: Option<(PathBuf, Vec<f32>)>,
     pub before: Option<Loaded>,
@@ -865,6 +875,8 @@ impl State {
             playing: None,
             hear_after: true,
             same_sound: false,
+            stills: HashMap::new(),
+            waves: HashMap::new(),
             wave: None,
             before: None,
             after: None,
@@ -1087,7 +1099,10 @@ impl State {
 
     /// The files of the merge with the wishes of the user.
     pub fn merge_items(&self) -> Vec<merge::Item> {
-        let item = |(i, f): (usize, &PathBuf)| merge::Item { path: f.clone(), part: self.part(i).0.into(), turn: self.part(i).1, inks: vec![] };
+        if self.film() {
+            return self.film_items();
+        }
+        let item = |(i, f): (usize, &PathBuf)| merge::Item { path: f.clone(), part: self.part(i).0.into(), turn: self.part(i).1, touch: Default::default(), inks: vec![] };
         self.files.iter().enumerate().map(item).collect()
     }
 
@@ -1192,6 +1207,9 @@ impl State {
 
     /// The number of pages or the seconds of the new file, once all files are read.
     pub fn merged_length(&self) -> Option<f64> {
+        if self.film() {
+            return self.tracks().map(|t| t.1);
+        }
         if let Some(d) = self.draft.as_ref().filter(|d| d.problem.is_none()) {
             return Some(if d.pages > 0 { d.pages as f64 } else { d.seconds });
         }
@@ -1207,7 +1225,6 @@ impl State {
         let sum: f64 = facts.iter().enumerate().map(length).sum();
         let joins = facts.len().saturating_sub(1) as f64;
         let change = match self.merge_kind()? {
-            Kind::Video if set.num(Num::MergeJoin) == 1 => -set.seconds(Num::MergeCross),
             Kind::Audio if set.num(Num::MergeSoundJoin) == 1 => -set.seconds(Num::MergeSoundCross),
             Kind::Audio if set.num(Num::MergeSoundJoin) == 2 => set.seconds(Num::MergeSoundCross),
             _ => 0.0,
@@ -1325,7 +1342,7 @@ impl State {
     }
 
     pub fn can_start(&self) -> bool {
-        let enough = if self.merge() { self.files.len() >= 2 } else { !self.files.is_empty() };
+        let enough = if self.merge() { self.files.len() >= 2 || self.files.len() == 1 && self.edited() } else { !self.files.is_empty() };
         self.running.is_none() && enough && (self.compress() || self.target.is_some())
     }
 
@@ -1359,6 +1376,8 @@ impl State {
             self.name.clear();
         }
         self.thumbs.retain(|p, _| self.files.contains(p));
+        self.stills.retain(|p, _| self.files.contains(&p.0));
+        self.waves.retain(|p, _| self.files.contains(p));
         self.files_scroll = 0.0;
         self.options.range = None;
         self.options.goal = 0;
@@ -1492,6 +1511,9 @@ impl State {
     /// The first and the last page, or the start and the end in seconds.
     pub fn range_ends(&self) -> (f64, f64) {
         if self.merge() {
+            if let Some((_, end)) = self.film().then(|| self.tracks()).flatten() {
+                return (0.0, end);
+            }
             return self.draft.as_ref().map_or((0.0, 0.0), |d| if d.pages > 0 { (1.0, d.pages as f64) } else { (0.0, d.seconds) });
         }
         self.current_facts().map_or((0.0, 0.0), |f| if f.pages > 0 { (1.0, f.pages as f64) } else { (0.0, f.seconds) })
@@ -1502,7 +1524,9 @@ impl State {
         if self.in_pages() {
             return 0.0;
         }
-        let seconds = if self.merge() {
+        let seconds = if let Some((_, end)) = self.film().then(|| self.tracks()).flatten() {
+            end
+        } else if self.merge() {
             self.draft.as_ref().filter(|d| d.problem.is_none()).map_or(0.0, |d| d.seconds)
         } else {
             self.current_facts().map_or(0.0, |f| f.seconds)
@@ -1603,7 +1627,9 @@ impl State {
         let known = |(i, f): (usize, &PathBuf)| {
             let f = self.facts.get(f).filter(|f| f.size.0 > 0)?;
             let (w, h) = f.size;
-            Some((if self.part(i).1 % 2 == 0 { (w, h) } else { (h, w) }, if f.fps > 0.0 && f.fps <= 120.0 { f.fps } else { 30.0 }))
+            // The first clip of a file stands for it.
+            let turn = self.part(i).1 + self.editor.film.cuts.iter().find(|c| c.file == self.files[i]).map_or(0, |c| c.turn);
+            Some((if turn % 2 == 0 { (w, h) } else { (h, w) }, if f.fps > 0.0 && f.fps <= 120.0 { f.fps } else { 30.0 }))
         };
         let all: Vec<_> = self.files.iter().enumerate().map(known).collect::<Option<_>>()?;
         let sizes: Vec<_> = all.iter().map(|a| a.0).collect();

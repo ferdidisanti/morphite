@@ -6,6 +6,24 @@ use lopdf::Document;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
+/// What the user changed on one clip of a video.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Touch {
+    /// All of these are in percent. The first two are 100 for the clip as it is, and the last three are 0.
+    pub speed: i32,
+    pub volume: i32,
+    pub light: i32,
+    pub contrast: i32,
+    pub vivid: i32,
+    pub mirror: bool,
+}
+
+impl Default for Touch {
+    fn default() -> Self {
+        Touch { speed: 100, volume: 100, light: 0, contrast: 0, vivid: 0, mirror: false }
+    }
+}
+
 /// One file of a merge, and what the user wants from it.
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct Item {
@@ -14,7 +32,10 @@ pub struct Item {
     pub part: String,
     /// Quarter turns to the right, from 0 to 3. Sounds ignore it.
     pub turn: i32,
+    /// Only for videos. The same file can be in the list several times, each time with another part.
+    pub touch: Touch,
     /// What the user drew on the pages. The preview leaves this empty, because the window draws it.
+    /// For a video, the first item has all drawings, with their times in the new file.
     pub inks: Vec<super::ink::Ink>,
 }
 
@@ -108,7 +129,8 @@ pub fn merge(items: &[Item], name: &str, plan: &Plan, cancel: &AtomicBool, progr
 
 fn merge_here(items: &[Item], name: &str, plan: &Plan, cancel: &AtomicBool, progress: &(dyn Fn(f32) + Sync)) -> Res<Outcome> {
     let to = plan.to.ok_or("Choose the format of the new file")?;
-    if items.len() < 2 {
+    // One file is enough if the user changed something on it.
+    if items.is_empty() || items.len() == 1 && items[0] == (Item { path: items[0].path.clone(), ..Default::default() }) {
         return Err("Add at least two files".into());
     }
     let whole = |i: &Item| Ok(Item { path: std::path::absolute(&i.path).map_err(err("Bad path"))?, ..i.clone() });
@@ -189,7 +211,8 @@ fn join_pages(job: &Job, items: &[Item]) -> Res<Option<String>> {
     doc.compress();
     doc.save(job.out()).map_err(err("Cannot save the PDF"))?;
     (job.progress)(1.0);
-    Ok(Some(format!("{total} page{} from {} files", if total == 1 { "" } else { "s" }, items.len())))
+    let plural = |n: usize| if n == 1 { "" } else { "s" };
+    Ok(Some(format!("{total} page{} from {} file{}", plural(total), items.len(), plural(items.len()))))
 }
 
 #[cfg(test)]

@@ -1,7 +1,8 @@
 //! Video, audio, subtitles and animations. FFmpeg runs as a separate program.
 
 use super::draft::At;
-use super::merge::Item;
+use super::ink::{self, Ink};
+use super::merge::{Item, Touch};
 use super::{Job, Res, process};
 use crate::formats::Family;
 use crate::settings::{Flag, Num, Paint, Settings};
@@ -1037,7 +1038,7 @@ mod tests {
 
     #[test]
     fn shares_of_joined_clips() {
-        let clip = |len| Clip { start: 0.0, len, cut: false, gain: 0.0 };
+        let clip = |len| Clip { start: 0.0, len, cut: false, gain: 0.0, speed: 1.0, loud: 1.0, goes_on: false };
         let clips = [clip(4.0), clip(4.0)];
         let (over, none) = ([2.0], [0.0]);
         let (starts, end) = timeline(&clips, &over);
@@ -1134,13 +1135,19 @@ struct Clip {
     cut: bool,
     /// The change of the volume in decibels.
     gain: f64,
+    /// 2 plays twice as fast. `len` is the length after that, and `start` is a second of the file.
+    speed: f64,
+    /// The volume that the user chose, where 1 keeps it.
+    loud: f64,
+    /// The next clip shows what follows in the same file, so no fade goes between them.
+    goes_on: bool,
 }
 
 impl Clip {
     fn input(&self, path: &Path) -> Vec<String> {
         let mut a = vec![];
         if self.cut {
-            a.extend(["-ss".into(), format!("{:.3}", self.start), "-t".into(), format!("{:.3}", self.len)]);
+            a.extend(["-ss".into(), format!("{:.3}", self.start), "-t".into(), format!("{:.3}", self.len * self.speed)]);
         }
         a.extend(input(path));
         a
@@ -1148,16 +1155,56 @@ impl Clip {
 
     /// The filter that brings the sound to the common volume. The limiter stops peaks from clipping.
     fn volume(&self) -> String {
-        if self.gain == 0.0 { String::new() } else { format!("volume={:.2}dB,alimiter=limit=0.89:level=0,", self.gain) }
+        let mut f = String::new();
+        if self.gain != 0.0 {
+            f += &format!("volume={:.2}dB,alimiter=limit=0.89:level=0,", self.gain);
+        }
+        if self.loud != 1.0 {
+            f += &format!("volume={:.3},", self.loud);
+        }
+        if self.loud > 1.0 {
+            f += "alimiter=limit=0.97:level=0,";
+        }
+        f
+    }
+
+    /// The filters that change the speed of the picture and of the sound. The pitch stays.
+    fn pace(&self) -> String {
+        if self.speed == 1.0 { String::new() } else { format!("setpts=PTS/{},", self.speed) }
+    }
+
+    fn tempo(&self) -> String {
+        match self.speed {
+            1.0 => String::new(),
+            // One filter goes down to half the speed.
+            s if s < 0.5 => format!("atempo=0.5,atempo={},", s / 0.5),
+            s => format!("atempo={s},"),
+        }
     }
 }
 
 fn clips(items: &[Item], probes: &[Probe]) -> Res<Vec<Clip>> {
     let clip = |(i, p): (&Item, &Probe)| {
         let (start, end) = time_part(&i.part, p.seconds).map_err(|e| format!("{}: {e}", i.name()))?;
-        Ok(Clip { start, len: end - start, cut: start > 0.0 || end < p.seconds - 0.05, gain: 0.0 })
+        let speed = i.touch.speed.clamp(10, 1000) as f64 / 100.0;
+        Ok(Clip { start, len: (end - start) / speed, cut: start > 0.0 || end < p.seconds - 0.05, gain: 0.0, speed, loud: i.touch.volume.max(0) as f64 / 100.0, goes_on: false })
     };
-    items.iter().zip(probes).map(clip).collect()
+    let mut all = items.iter().zip(probes).map(clip).collect::<Res<Vec<_>>>()?;
+    link(items, &mut all);
+    Ok(all)
+}
+
+/// Marks the clips that the next one goes on from.
+fn link(items: &[Item], clips: &mut [Clip]) {
+    for i in 1..clips.len() {
+        let end = clips[i - 1].start + clips[i - 1].len * clips[i - 1].speed;
+        clips[i - 1].goes_on = items[i - 1].path == items[i].path && goes_on(end, clips[i].start);
+    }
+}
+
+/// True if a part of a file that starts at `next` follows the one that ends at `end`.
+pub fn goes_on(end: f64, next: f64) -> bool {
+    (end - next).abs() < 0.002
 }
 
 /// The loudness that level files get, as music services use it for speech and music alike.
@@ -1177,7 +1224,7 @@ fn listen(job: &Job, path: &Path, clip: &mut Clip, level: bool, trim: bool) -> R
         }
     })?;
     if length > 0.0 {
-        clip.len = length;
+        clip.len = length / clip.speed;
     }
     let value = |line: &str, key: &str| line.split_once(key)?.1.split_whitespace().next()?.parse::<f64>().ok();
     if level && let Some(loud) = text.lines().rev().find_map(|l| value(l.trim(), "I:")).filter(|l| *l > -60.0) {
@@ -1232,9 +1279,11 @@ fn chapters(job: &Job, a: &mut Vec<String>, input: usize, items: &[Item], starts
         return Ok(strings(&["-map_chapters", "-1"]));
     }
     let mut text = String::from(";FFMETADATA1\n");
-    for (i, item) in items.iter().enumerate() {
+    // The parts of a file that the user split make one chapter.
+    let same = |i: usize| i > 0 && items[i].path == items[i - 1].path;
+    for (i, item) in items.iter().enumerate().filter(|c| !same(c.0)) {
         let title: String = item.name().chars().flat_map(|c| if "=;#\\".contains(c) { vec!['\\', c] } else { vec![c] }).collect();
-        let next = starts.get(i + 1).copied().unwrap_or(end);
+        let next = (i + 1..items.len()).find(|n| !same(*n)).map_or(end, |n| starts[n]);
         text += &format!("[CHAPTER]\nTIMEBASE=1/1000\nSTART={:.0}\nEND={:.0}\ntitle={title}\n", starts[i] * 1000.0, next * 1000.0);
     }
     let file = job.temp("chapters.txt");
@@ -1273,7 +1322,7 @@ fn timeline(clips: &[Clip], over: &[f64]) -> (Vec<f64>, f64) {
 
 /// The overlap of each clip with the next one. A short clip cannot give more than half of itself.
 fn overlaps(clips: &[Clip], wish: f64) -> Vec<f64> {
-    clips.windows(2).map(|w| wish.min(w[0].len / 2.0).min(w[1].len / 2.0)).collect()
+    clips.windows(2).map(|w| if w[0].goes_on { 0.0 } else { wish.min(w[0].len / 2.0).min(w[1].len / 2.0) }).collect()
 }
 
 /// The sizes of `Num::MergeFrame` in the order of the slider: the value, the name, and the shorter side, if it is fixed.
@@ -1399,8 +1448,84 @@ fn upright(item: &Item, p: &Probe) -> (u32, u32) {
     if item.turn % 2 == 0 { (w, h) } else { (h, w) }
 }
 
-fn turn_filter(item: &Item) -> &'static str {
-    ["", "transpose=1,", "hflip,vflip,", "transpose=2,"][item.turn.rem_euclid(4) as usize]
+/// The turn, the mirror and the colors of a clip.
+fn look_filter(item: &Item) -> String {
+    let mut f = ["", "transpose=1,", "hflip,vflip,", "transpose=2,"][item.turn.rem_euclid(4) as usize].to_string();
+    let t = item.touch;
+    if t.mirror {
+        f += "hflip,";
+    }
+    if (t.light, t.contrast, t.vivid) != (0, 0, 0) {
+        let part = |v: i32| v.clamp(-100, 100) as f64 / 100.0;
+        f += &format!("eq=brightness={:.3}:contrast={:.3}:saturation={:.3},", part(t.light) * 0.4, 1.0 + part(t.contrast) * 0.7, 1.0 + part(t.vivid));
+    }
+    f
+}
+
+/// The starts of the clips in a merged video and its length. The window uses this for its timeline.
+/// Each clip has its length, and says if the next one goes on from it.
+pub fn clip_times(parts: &[(f64, bool)], s: &Settings) -> (Vec<f64>, f64) {
+    let clips: Vec<Clip> = parts.iter().map(|(len, goes_on)| Clip { start: 0.0, len: *len, cut: false, gain: 0.0, speed: 1.0, loud: 1.0, goes_on: *goes_on }).collect();
+    let over = if s.num(Num::MergeJoin) == 1 { overlaps(&clips, s.seconds(Num::MergeCross)) } else { vec![] };
+    timeline(&clips, &over)
+}
+
+/// One small frame of a video for the timeline.
+pub fn still(path: &Path, second: f64, height: u32) -> Option<image::DynamicImage> {
+    let mut cmd = process::command(process::ffmpeg()?);
+    cmd.args(["-v", "error", "-ss", &format!("{second:.3}")]).args(input(path));
+    cmd.args(["-map", "0:v:0", "-frames:v", "1", "-vf", &format!("scale=-2:{height}"), "-f", "image2pipe", "-c:v", "bmp", "-"]);
+    image::load_from_memory(&process::output(&mut cmd)?.0).ok()
+}
+
+/// The color matrix that a player expects from this video.
+fn matrix(line: &str, height: u32) -> &'static str {
+    if line.contains("bt2020") {
+        "bt2020"
+    } else if line.contains("bt709") || height >= 720 && !line.contains("smpte170m") && !line.contains("bt470bg") {
+        "bt709"
+    } else {
+        "bt601"
+    }
+}
+
+/// Writes the drawings of a video as pictures, one for each time when something changes, and the list that plays them.
+fn write_inks(job: &Job, inks: &[Ink], size: (u32, u32), fps: f64, end: f64) -> Res<PathBuf> {
+    let step = 1.0 / fps.min(30.0);
+    let mut times = vec![0.0, end];
+    for i in inks {
+        let (a, b) = (i.from, (i.from + i.long).min(end));
+        times.extend([a, b]);
+        let steps = (i.fade.min((b - a) / 2.0) / step).ceil() as i32;
+        times.extend((1..=steps).flat_map(|n| [a + n as f64 * step, b - n as f64 * step]));
+    }
+    let mut times: Vec<i64> = times.into_iter().map(|t| (t.clamp(0.0, end) * 1000.0).round() as i64).collect();
+    times.sort_unstable();
+    times.dedup();
+    let mut known: HashMap<Vec<u8>, usize> = HashMap::new();
+    let mut list = String::from("ffconcat version 1.0\n");
+    let mut last = 0;
+    for pair in times.windows(2) {
+        job.check()?;
+        let middle = (pair[0] + pair[1]) as f64 / 2000.0;
+        let shares: Vec<f32> = inks.iter().map(|i| ink::share(i.fade, (i.from, i.from + i.long), middle)).collect();
+        let key = shares.iter().map(|s| (s * 255.0).round() as u8).collect();
+        let next = known.len();
+        last = *known.entry(key).or_insert(next);
+        if last == next {
+            let shown: Vec<_> = inks.iter().zip(shares).filter(|i| i.1 > 0.0).collect();
+            let pixels = ink::raster(&shown, ink::on_video(size), size).map_err(|e| format!("Cannot draw on the video: {e}"))?;
+            let file = std::fs::File::create(job.temp(&format!("ink{last}.png"))).map_err(super::err("Cannot write the drawings"))?;
+            let png = image::codecs::png::PngEncoder::new_with_quality(std::io::BufWriter::new(file), image::codecs::png::CompressionType::Fast, image::codecs::png::FilterType::Up);
+            image::ImageEncoder::write_image(png, &pixels, size.0, size.1, image::ExtendedColorType::Rgba8).map_err(super::err("Cannot write the drawings"))?;
+        }
+        // The usual clock of a picture has only 25 steps in a second.
+        list += &format!("file 'ink{last}.png'\noption framerate 1000\nduration {:.3}\n", (pair[1] - pair[0]) as f64 / 1000.0);
+    }
+    list += &format!("file 'ink{last}.png'\noption framerate 1000\n");
+    let path = job.temp("inks.txt");
+    std::fs::write(&path, list).map_err(super::err("Cannot write the drawings"))?;
+    Ok(path)
 }
 
 /// One frame of a merged video.
@@ -1450,10 +1575,10 @@ impl Shares<'_> {
             } else if clip.len - own < after {
                 share = (clip.len - own) / after;
             }
-            if half > 0.0 && i > 0 {
+            if half > 0.0 && i > 0 && !self.clips[i - 1].goes_on {
                 share = share.min(own / half);
             }
-            if half > 0.0 && i + 1 < self.clips.len() {
+            if half > 0.0 && i + 1 < self.clips.len() && !clip.goes_on {
                 share = share.min((clip.len - own) / half);
             }
             all.push((i, own, share));
@@ -1476,7 +1601,9 @@ impl Reel {
 
     fn clips(&self, items: &[Item]) -> Res<Vec<Clip>> {
         let one = |i: &Item| clips(std::slice::from_ref(i), std::slice::from_ref(&self.probes[&i.path])).map(|mut c| c.remove(0));
-        items.iter().map(one).collect()
+        let mut all = items.iter().map(one).collect::<Res<Vec<_>>>()?;
+        link(items, &mut all);
+        Ok(all)
     }
 
     /// Draws the new video at one place, with the frame, the turns and the fades of `merge_video`.
@@ -1503,7 +1630,7 @@ impl Reel {
         let mut sum: Vec<f32> = vec![];
         let mut shape = (0, 0);
         for (i, own, share) in (Shares { starts: &starts, clips: &clips, over: &over, half }).at(place) {
-            let second = clips[i].start + own;
+            let second = clips[i].start + own * clips[i].speed;
             // The last frame can start a little before the end of the clip.
             let earlier = (second - 0.5).max(clips[i].start);
             let get = |t| merged_frame(&items[i], t, sizes[i], frame, Fill::new(s), limit);
@@ -1575,7 +1702,7 @@ fn merged_frame(item: &Item, second: f64, size: (u32, u32), frame: (u32, u32), f
     let small = |v: u32| ((v as f64 * k).round() as u32).max(2);
     let mut cmd = process::command(process::ffmpeg()?);
     cmd.args(["-v", "error", "-ss", &format!("{second:.3}")]).args(input(&item.path));
-    let graph = format!("[0:v:0]{}null[t];{}[s]scale={}:{}:flags=lanczos[o]", turn_filter(item), fill_frame("t", "s", size, frame, fill), small(frame.0), small(frame.1));
+    let graph = format!("[0:v:0]{}null[t];{}[s]scale={}:{}:flags=lanczos[o]", look_filter(item), fill_frame("t", "s", size, frame, fill), small(frame.0), small(frame.1));
     cmd.args(["-filter_complex", &graph, "-map", "[o]", "-frames:v", "1", "-f", "image2pipe", "-c:v", "bmp", "-"]);
     image::load_from_memory(&process::output(&mut cmd)?.0).ok()
 }
@@ -1796,6 +1923,11 @@ fn live(clips: &[Clip], starts: &[f64], over: &[f64], from: f64) -> Vec<(usize, 
     (0..clips.len()).filter(plays).map(|i| (i, (from - starts[i]).clamp(0.0, (clips[i].len - 0.05).max(0.0)))).collect()
 }
 
+/// Joins two clips without a crossfade, while others have one. A crossfade needs this time base behind it.
+fn plain_join(kind: &str) -> String {
+    if kind == "v" { "concat=n=2:v=1:a=0,settb=AVTB".into() } else { "concat=n=2:v=0:a=1".into() }
+}
+
 /// Puts the filters in `inner` on the time of the whole clip, although it starts later.
 fn shifted(audio: bool, by: f64, inner: &str) -> String {
     let set = if audio { "asetpts" } else { "setpts" };
@@ -1833,10 +1965,10 @@ fn merged_film(items: &[Item], s: &Settings, from: f64, seconds: f64, limit: u32
     let dips = |name: &str, i: usize| {
         let half = dip.min(clips[i].len / 2.0);
         let mut all = vec![];
-        if half > 0.0 && i > 0 {
+        if half > 0.0 && i > 0 && !clips[i - 1].goes_on {
             all.push(format!("{name}=t=in:d={half:.3}"));
         }
-        if half > 0.0 && i + 1 < clips.len() {
+        if half > 0.0 && i + 1 < clips.len() && !clips[i].goes_on {
             all.push(format!("{name}=t=out:st={:.3}:d={half:.3}", clips[i].len - half));
         }
         all.join(",")
@@ -1846,7 +1978,7 @@ fn merged_film(items: &[Item], s: &Settings, from: f64, seconds: f64, limit: u32
     let ends = |name: &str| if fade > 0.0 { format!("{name}=t=in:d={fade:.3},{name}=t=out:st={:.3}:d={fade:.3}", end - fade) } else { String::new() };
     let mut inputs = vec![];
     for (i, skip) in &live {
-        inputs.extend(["-ss".into(), format!("{:.3}", clips[*i].start + skip), "-t".into(), format!("{:.3}", clips[*i].len - skip)]);
+        inputs.extend(["-ss".into(), format!("{:.3}", clips[*i].start + skip * clips[*i].speed), "-t".into(), format!("{:.3}", (clips[*i].len - skip) * clips[*i].speed)]);
         inputs.extend(input(&items[*i].path));
     }
     let n = live.len();
@@ -1862,7 +1994,7 @@ fn merged_film(items: &[Item], s: &Settings, from: f64, seconds: f64, limit: u32
         let name = |k: usize| if k == 0 { format!("{kind}0") } else if k == n - 1 { kind.to_string() } else { format!("{kind}x{k}") };
         let one = |k: usize| {
             let (d, at) = (over[live[k - 1].0], starts[live[k].0] - from);
-            let filter = if kind == "v" { format!("xfade=transition=fade:duration={d:.3}:offset={at:.3}") } else { format!("acrossfade=d={d:.3}{option}") };
+            let filter = if d <= 0.0 { plain_join(kind) } else if kind == "v" { format!("xfade=transition=fade:duration={d:.3}:offset={at:.3}") } else { format!("acrossfade=d={d:.3}{option}") };
             format!("[{}][{kind}{k}]{filter}[{}];", name(k - 1), name(k))
         };
         (1..n).map(one).collect()
@@ -1874,11 +2006,11 @@ fn merged_film(items: &[Item], s: &Settings, from: f64, seconds: f64, limit: u32
         let fps = merged_fps(&probes.iter().collect::<Vec<_>>(), s.num(Num::MergeFps)).min(PREVIEW_FPS);
         let mut graph = String::new();
         for (k, (i, skip)) in live.iter().enumerate() {
-            graph += &format!("[{k}:v:0]{}null[t{k}];", turn_filter(&items[*i]));
+            graph += &format!("[{k}:v:0]{}null[t{k}];", look_filter(&items[*i]));
             graph += &fill_frame(&format!("t{k}"), &format!("s{k}"), sizes[*i], size, Fill::new(s));
             let len = clips[*i].len - skip;
-            let dips = comma(shifted(false, *skip, &dips("fade", *i)));
-            graph += &format!("[s{k}]fps={fps}:start_time=0,tpad=stop=-1:stop_mode=clone,trim=duration={len:.3},setpts=PTS-STARTPTS,settb=AVTB,format=yuv420p{dips}[v{k}];");
+            let (dips, pace) = (comma(shifted(false, *skip, &dips("fade", *i))), clips[*i].pace());
+            graph += &format!("[s{k}]{pace}fps={fps}:start_time=0,tpad=stop=-1:stop_mode=clone,trim=duration={len:.3},setpts=PTS-STARTPTS,settb=AVTB,format=yuv420p{dips}[v{k}];");
         }
         graph += &joined("v", "");
         graph += &format!("[v]null{}[o]", comma(shifted(false, from, &ends("fade"))));
@@ -1898,7 +2030,7 @@ fn merged_film(items: &[Item], s: &Settings, from: f64, seconds: f64, limit: u32
             }
             let dips = comma(shifted(true, *skip, &dips("afade", *i)));
             let pause = if !video && join == 2 && k + 1 < n { format!(",apad=pad_dur={cross:.3}") } else { String::new() };
-            graph += &format!("[{k}:a:0]aresample=48000:async=1:first_pts=0,{}{form},apad,atrim=duration={len:.3}{dips}{pause}[a{k}];", clips[*i].volume());
+            graph += &format!("[{k}:a:0]aresample=48000:async=1:first_pts=0,{}{}{form},apad,atrim=duration={len:.3}{dips}{pause}[a{k}];", clips[*i].tempo(), clips[*i].volume());
         }
         graph += &joined("a", if video { "" } else { ":c1=qsin:c2=qsin" });
         let wait = if lead > 0.0 { format!(",adelay={:.0}:all=1", lead * 1000.0) } else { String::new() };
@@ -1960,7 +2092,7 @@ pub fn merge_video(job: &Job, items: &[Item]) -> Res<Option<String>> {
         && fps == own_fps
         && (w, h) == round(sizes[0])
         && clips.iter().all(|c| !c.cut)
-        && items.iter().all(|i| i.turn == 0);
+        && items.iter().all(|i| i.turn == 0 && i.touch == Touch::default() && i.inks.is_empty());
     let out = job.out();
     if alike && plain && can_copy(Kind::Video, &v0.codec, to) && a0.as_ref().is_none_or(|a| can_copy(Kind::Audio, &a.0, to)) {
         let (starts, end) = timeline(&clips, &[]);
@@ -2002,7 +2134,7 @@ pub fn merge_video(job: &Job, items: &[Item]) -> Res<Option<String>> {
     let marks = chapters(job, &mut a, items.len(), items, &middle, end)?;
     let mut graph = String::new();
     for (i, (p, clip)) in probes.iter().zip(&clips).enumerate() {
-        let turn = turn_filter(&items[i]);
+        let (turn, pace) = (look_filter(&items[i]), clip.pace());
         // Every clip gets the exact length that the sound and the fades count with.
         let exact = if clip.len > 0.0 { format!("tpad=stop=-1:stop_mode=clone,trim=duration={:.3},setpts=PTS-STARTPTS,", clip.len) } else { String::new() };
         graph += &format!("[{i}:v:0]{turn}null[t{i}];");
@@ -2011,27 +2143,29 @@ pub fn merge_video(job: &Job, items: &[Item]) -> Res<Option<String>> {
         let half = if join == 2 { (cross / 2.0).min(clip.len / 2.0) } else { 0.0 };
         let dip = |name: &str| {
             let mut f = String::new();
-            if half > 0.0 && i > 0 {
+            if half > 0.0 && i > 0 && !clips[i - 1].goes_on {
                 f += &format!(",{name}=t=in:d={half:.3}");
             }
-            if half > 0.0 && i + 1 < items.len() {
+            if half > 0.0 && i + 1 < items.len() && !clip.goes_on {
                 f += &format!(",{name}=t=out:st={:.3}:d={half:.3}", clip.len - half);
             }
             f
         };
-        graph += &format!("[s{i}]fps={fps}:start_time=0,{exact}settb=AVTB,format={pixels}{}[v{i}];", dip("fade"));
+        graph += &format!("[s{i}]{pace}fps={fps}:start_time=0,{exact}settb=AVTB,format={pixels}{}[v{i}];", dip("fade"));
         if any_audio {
             let form = "aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo";
             if audio(p).is_some() {
                 let exact = if clip.len > 0.0 { format!(",apad,atrim=duration={:.3}", clip.len) } else { String::new() };
-                graph += &format!("[{i}:a:0]aresample=48000:async=1:first_pts=0,{}{form}{exact}{}[a{i}];", clip.volume(), dip("afade"));
+                graph += &format!("[{i}:a:0]aresample=48000:async=1:first_pts=0,{}{}{form}{exact}{}[a{i}];", clip.tempo(), clip.volume(), dip("afade"));
             } else {
                 graph += &format!("anullsrc=r=48000:cl=stereo,atrim=duration={:.3},{form}[a{i}];", clip.len.max(0.1));
             }
         }
     }
     let n = items.len();
-    if join != 1 {
+    if n == 1 {
+        graph += &format!("[v0]null[v];{}", if any_audio { "[a0]anull[a];" } else { "" });
+    } else if join != 1 {
         for i in 0..n {
             graph += &format!("[v{i}]{}", if any_audio { format!("[a{i}]") } else { String::new() });
         }
@@ -2040,9 +2174,14 @@ pub fn merge_video(job: &Job, items: &[Item]) -> Res<Option<String>> {
         let name = |kind: &str, i: usize| if i == 0 { format!("{kind}0") } else if i == n - 1 { kind.to_string() } else { format!("{kind}x{i}") };
         for i in 1..n {
             let d = over[i - 1];
-            graph += &format!("[{}][v{i}]xfade=transition=fade:duration={d:.3}:offset={:.3}[{}];", name("v", i - 1), starts[i], name("v", i));
+            let (mut picture, mut sound) = (plain_join("v"), plain_join("a"));
+            if d > 0.0 {
+                picture = format!("xfade=transition=fade:duration={d:.3}:offset={:.3}", starts[i]);
+                sound = format!("acrossfade=d={d:.3}");
+            }
+            graph += &format!("[{}][v{i}]{picture}[{}];", name("v", i - 1), name("v", i));
             if any_audio {
-                graph += &format!("[{}][a{i}]acrossfade=d={d:.3}[{}];", name("a", i - 1), name("a", i));
+                graph += &format!("[{}][a{i}]{sound}[{}];", name("a", i - 1), name("a", i));
             }
         }
     }
@@ -2054,7 +2193,18 @@ pub fn merge_video(job: &Job, items: &[Item]) -> Res<Option<String>> {
         }
     }
     let label = |l: &str| format!("[{l}{}]", if d > 0.0 { "f" } else { "" });
-    a.extend(["-filter_complex".into(), graph.trim_end_matches(';').to_string(), "-map".into(), label("v")]);
+    let inks: Vec<Ink> = items.iter().flat_map(|i| i.inks.iter().cloned()).collect();
+    let mut picture = label("v");
+    if !inks.is_empty() {
+        let list = write_inks(job, &inks, (w, h), fps, end)?;
+        let input = a.iter().filter(|o| o.as_str() == "-i").count();
+        a.extend(strings(&["-f", "concat", "-safe", "0", "-i"]));
+        a.push(list.to_string_lossy().into_owned());
+        let (form, over) = if deep { ("yuva420p10le", "yuv420p10") } else { ("yuva420p", "yuv420") };
+        graph += &format!("[{input}:v:0]scale=out_color_matrix={}:out_range=tv,format={form}[ink];{picture}[ink]overlay=format={over}[vi];", matrix(&v0.line, h));
+        picture = "[vi]".into();
+    }
+    a.extend(["-filter_complex".into(), graph.trim_end_matches(';').to_string(), "-map".into(), picture]);
     let quality = s.num(Num::MergeQuality) as u32;
     // MPEG-2 knows only some frame rates, and the encoder reads the rate from this line.
     let line = v0.line.replace(&format!(" {own_fps} fps"), &format!(" {fps} fps"));
@@ -2225,7 +2375,7 @@ mod merge_tests {
 
     #[test]
     fn playback_starts_inside_the_merge() {
-        let clip = |len| Clip { start: 0.0, len, cut: false, gain: 0.0 };
+        let clip = |len| Clip { start: 0.0, len, cut: false, gain: 0.0, speed: 1.0, loud: 1.0, goes_on: false };
         let clips = [clip(10.0), clip(8.0), clip(6.0)];
         let starts = [0.0, 9.0, 16.0];
         let over = [1.0, 1.0];
@@ -2241,10 +2391,16 @@ mod merge_tests {
 
     #[test]
     fn overlaps_shorten_the_file() {
-        let clip = |len| Clip { start: 0.0, len, cut: false, gain: 0.0 };
+        let clip = |len| Clip { start: 0.0, len, cut: false, gain: 0.0, speed: 1.0, loud: 1.0, goes_on: false };
         let clips = [clip(10.0), clip(1.0), clip(8.0)];
         let over = overlaps(&clips, 2.0);
         assert_eq!(over, [0.5, 0.5]);
         assert_eq!(timeline(&clips, &over), (vec![0.0, 9.5, 10.0], 18.0));
+        // The parts of a split file follow each other without a fade.
+        let clips = [Clip { goes_on: true, ..clip(4.0) }, clip(4.0), clip(6.0)];
+        assert_eq!(overlaps(&clips, 1.0), [0.0, 1.0]);
+        let shares = Shares { starts: &[0.0, 4.0, 8.0], clips: &clips, over: &[0.0; 2], half: 1.0 };
+        assert_eq!((shares.at(3.9)[0].2, shares.at(4.1)[0].2), (1.0, 1.0));
+        assert!(shares.at(7.9)[0].2 < 0.2);
     }
 }
