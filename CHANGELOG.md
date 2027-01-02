@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.17.0
+
+### New: scroll the merged PDF before you merge
+
+The details sidebar shows the new PDF as one document that you scroll page by page. Click a file to move to its first page. Click the document for a large preview.
+
+### Changed in Merge
+
+- The files in the middle now show every page option: paper, margin, turn, page number, and place on a shared sheet. Word, PowerPoint and Excel files show their first page.
+- Pages on a sheet is a slider with stops. It ends at the number of pages you have, up to 16. An odd number becomes the next even one, so 5 becomes 6.
+- Page numbers go to one of six places, at the top or at the bottom. Click the place on a small drawing of a page.
+- The order, the bookmarks and the contents page have a short explanation. "Blank backs for two-sided print" is now "New sheet for each file".
+
+### Fixed
+
+- ICO and still GIF files in Merge show their page like the other pictures. A see-through picture shows the white page behind it.
+
+### For the command line
+
+- `merge_per_sheet` replaces `merge_sheet`. Its value is the number of pages on a sheet, such as `--set merge_per_sheet=6`. Your saved setting changes by itself.
+
+### Update from 0.16.0
+
+Your settings and your recent list stay. Close Morphite, then run the installer or replace the old `morphite.exe`.
+
+Not tested yet: real HEIC and camera RAW photos (only sample files with the same structure), PSD files from Photoshop, RAR and password-protected files.
+
 ## 0.16.0
 
 ### New: Merge shows the new file before you merge
