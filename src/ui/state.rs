@@ -407,6 +407,10 @@ pub struct State {
     pub show_result: bool,
     /// The expected size of one file, from the last estimate.
     pub guess_first: Option<(PathBuf, u64)>,
+    /// The quality that a size limit leads to for that file, from the last estimate.
+    pub guess_reached: Option<(PathBuf, String)>,
+    /// The quality or bit rate that a size limit led to for each file, after the work.
+    pub reached: Vec<Option<String>>,
     pub setup: Option<Setup>,
 }
 
@@ -638,6 +642,8 @@ impl State {
             new_sizes: vec![],
             show_result: true,
             guess_first: None,
+            guess_reached: None,
+            reached: vec![],
             setup: None,
         }
     }
@@ -654,10 +660,23 @@ impl State {
             Quality::Lossless => ("Lossless (100)".into(), true),
             Quality::Copied => ("Copied, no loss".into(), true),
             Quality::Layout => ("Rebuilt".into(), false),
+            Quality::Lossy if o.goal > 0 || o.limit > 0 => match self.reached_now() {
+                Some(r) => (format!("Lossy ({r})"), false),
+                None => ("Lossy".into(), false),
+            },
             Quality::Lossy if o.quality > 0 => (format!("Lossy ({})", o.quality), false),
             Quality::Lossy if self.to().is_some_and(|t| t.id == "jpg") && o.goal == 0 && o.limit == 0 => ("Lossy (100)".into(), false),
             Quality::Lossy => ("Lossy".into(), false),
         })
+    }
+
+    /// The quality or bit rate that a size limit led to for the selected file, after the work or from the estimate.
+    fn reached_now(&self) -> Option<String> {
+        if let Some(r) = self.reached.get(self.selected).cloned().flatten() {
+            return Some(r);
+        }
+        let (path, r) = self.guess_reached.as_ref()?;
+        (self.files.get(self.selected) == Some(path) && self.last.is_none()).then(|| r.clone())
     }
 
     /// The facts of the new file of the selected file, once they are loaded.
@@ -824,8 +843,10 @@ impl State {
         self.marks = vec![Mark::Waiting; self.files.len()];
         self.made = vec![None; self.files.len()];
         self.new_sizes = vec![0; self.files.len()];
+        self.reached = vec![None; self.files.len()];
         self.show_result = true;
         self.guess_first = None;
+        self.guess_reached = None;
         self.facts.retain(|p, _| self.files.contains(p));
         self.thumbs.retain(|p, _| self.files.contains(p));
         self.files_scroll = 0.0;
@@ -972,7 +993,9 @@ impl State {
         let image = |f: Option<Fmt>| f.is_some_and(|f| f.family == Family::Image);
         let from = self.files.get(self.selected).and_then(|f| detect(f));
         let done = self.made.get(self.selected).and_then(|m| detect(m.as_ref()?));
-        let waits = self.last.is_none() && image(from) && image(self.to()) && (self.compress() || from != self.target);
+        let video = |f: Option<Fmt>| f.is_some_and(|f| f.family == Family::Video);
+        let alike = image(from) && image(self.to()) || video(from) && video(self.to()) && self.how.as_deref() != Some("Copied");
+        let waits = self.last.is_none() && alike && (self.compress() || from != self.target);
         waits && self.expected != Expected::Unknown || done.is_some_and(|f| f.cat != Cat::Audio && super::gallery::has_picture(f))
     }
 
@@ -1362,7 +1385,17 @@ impl Method {
             Num::JpgMethod => f.id == "jpg",
             Num::PngMethod => f.id == "png",
             Num::WebpMethod => f.id == "webp",
-            _ => f.family == Family::Video,
+            // Other video formats have one encoder each, such as Theora for OGV.
+            _ => matches!(f.id, "mp4" | "mov" | "m4v" | "ts" | "mkv" | "webm"),
+        }
+    }
+
+    /// True if the format can use the choice. WebM has VP9 and AV1 only, and MOV and TS have no AV1.
+    pub fn offers(&self, choice: usize, f: Fmt) -> bool {
+        match (self.num, choice) {
+            (Num::VideoCodec, 1 | 2) => f.id != "webm",
+            (Num::VideoCodec, 3) => matches!(f.id, "mp4" | "mkv" | "webm"),
+            _ => true,
         }
     }
 

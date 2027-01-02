@@ -246,6 +246,14 @@ fn convert(file: &Path, plan: &Plan, cancel: &AtomicBool, progress: &(dyn Fn(f32
 }
 
 /// True if Compress keeps every pixel of this format.
+/// The quality or the bit rate that a size limit led to, read from the note of a result, such as "62" or "2.1 Mbps".
+pub fn reached(note: &str) -> Option<String> {
+    if let Some(rest) = note.strip_prefix("Quality ") {
+        return Some(rest.split('.').next()?.to_string());
+    }
+    note.split_once("video at ").map(|(_, rate)| rate.to_string())
+}
+
 pub fn lossless_method(settings: &Settings, from: Fmt) -> bool {
     let num = match from.id {
         "jpg" => Num::JpgMethod,
