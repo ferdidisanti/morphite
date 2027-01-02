@@ -1,11 +1,11 @@
 //! Joins several files into one: pages into a PDF, videos into a video and sounds into an audio file.
 
 use super::effects::{Chosen, EFFECTS};
-use super::{Job, Outcome, Plan, Res, err, make_work_dir, media, pages, place};
+use super::{Job, Outcome, Plan, Res, err, make_work_dir, media, pages, pdf, place};
 use crate::formats::{self, Engines, Family, Fmt};
 use lopdf::Document;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 /// What the user changed on one clip of a video or on one sound.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -301,7 +301,7 @@ pub fn targets(kind: Kind) -> Vec<Fmt> {
 /// Joins the files in their order into one file of the format `plan.to`. An empty `name` takes the one of the first file.
 pub fn merge(items: &[Item], name: &str, plan: &Plan, cancel: &AtomicBool, progress: &(dyn Fn(f32) + Sync)) -> Res<Outcome> {
     // Office needs COM on the thread, as in a batch. A bug in a decoder must not take the window down.
-    std::thread::scope(|scope| {
+    let made = std::thread::scope(|scope| {
         scope
             .spawn(|| {
                 super::process::enter_worker_thread();
@@ -311,7 +311,9 @@ pub fn merge(items: &[Item], name: &str, plan: &Plan, cancel: &AtomicBool, progr
             })
             .join()
             .unwrap_or_else(|_| Err("A file is damaged or not supported".into()))
-    })
+    });
+    super::end_pools();
+    made
 }
 
 fn merge_here(items: &[Item], name: &str, plan: &Plan, cancel: &AtomicBool, progress: &(dyn Fn(f32) + Sync)) -> Res<Outcome> {
@@ -369,21 +371,20 @@ fn file_name(f: &Path) -> String {
 
 /// Turns every file into a PDF if it is not one, then joins the pages.
 fn join_pages(job: &Job, items: &[Item]) -> Res<Option<String>> {
-    let pdf = formats::by_name("pdf").unwrap();
-    let count = items.len() as f32;
-    let mut sources = vec![];
-    for (i, item) in items.iter().enumerate() {
+    let to = formats::by_name("pdf").unwrap();
+    let done = AtomicUsize::new(0);
+    let source = |i: usize| {
         job.check()?;
-        let f = &item.path;
+        let (item, f) = (&items[i], &items[i].path);
         let from = formats::detect(f).ok_or("Unknown file type")?;
-        let path = if from == pdf {
+        let path = if from == to {
             f.clone()
         } else {
             let work = job.work.join(format!("part{i}"));
             std::fs::create_dir_all(work.join("out")).map_err(err("Cannot write to the output folder"))?;
             let options = super::Options::default();
-            let report = |p: f32| (job.progress)((i as f32 + p * 0.9) / count);
-            let part = Job { src: f, from, to: pdf, stem: "part".into(), work: work.clone(), settings: job.settings, options: &options, cancel: job.cancel, progress: &report };
+            let report = |p: f32| if items.len() == 1 { (job.progress)(p * 0.8) };
+            let part = Job { src: f, from, to, stem: "part".into(), work: work.clone(), settings: job.settings, options: &options, cancel: job.cancel, progress: &report };
             super::dispatch(&part)?;
             part.out()
         };
@@ -391,11 +392,22 @@ fn join_pages(job: &Job, items: &[Item]) -> Res<Option<String>> {
         if doc.is_encrypted() {
             return Err(format!("{} is protected with a password", file_name(f)));
         }
-        sources.push(pages::Source { doc, name: item.name(), part: item.part.clone(), turn: item.turn, inks: item.inks.clone(), papers: item.papers.clone(), turns: item.turns.clone() });
-        (job.progress)((i + 1) as f32 / count * 0.9);
+        (job.progress)((done.fetch_add(1, Ordering::Relaxed) + 1) as f32 / items.len() as f32 * 0.9);
+        Ok(pages::Source { doc, name: item.name(), part: item.part.clone(), turn: item.turn, inks: item.inks.clone(), papers: item.papers.clone(), turns: item.turns.clone() })
+    };
+    // Only pictures and PDFs go side by side. The programs that turn other files into PDFs use the whole computer.
+    let light = |i: &usize| formats::detect(&items[*i].path).is_some_and(|f| f == to || f.family == Family::Image);
+    let (mut order, rest): (Vec<usize>, Vec<usize>) = (0..items.len()).partition(light);
+    let mut sources = super::side_by_side(job.threads().min(6), order.len(), |i| source(order[i]))?;
+    for i in rest {
+        sources.push(source(i)?);
+        order.push(i);
     }
+    let mut sources: Vec<_> = order.into_iter().zip(sources).collect();
+    sources.sort_by_key(|(i, _)| *i);
+    let sources = sources.into_iter().map(|(_, s)| s).collect();
     let pages::Joined { mut doc, pages: total, .. } = pages::join(sources, &pages::Layout::new(job.settings))?;
-    doc.compress();
+    super::pool(job.settings).install(|| pdf::pack_streams(&mut doc));
     doc.save(job.out()).map_err(err("Cannot save the PDF"))?;
     (job.progress)(1.0);
     let plural = |n: usize| if n == 1 { "" } else { "s" };

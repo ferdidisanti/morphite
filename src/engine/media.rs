@@ -200,7 +200,7 @@ pub fn frame(path: &Path, second: f64, limit: u32) -> Option<image::DynamicImage
     let mut cmd = process::command(process::ffmpeg()?);
     cmd.args(["-v", "error", "-ss", &format!("{second:.2}")]).args(input(path));
     cmd.args(["-map", "0:v:0", "-frames:v", "1", "-vf", &longest(limit), "-f", "image2pipe", "-c:v", "bmp", "-"]);
-    image::load_from_memory(&process::output(&mut cmd)?.0).ok()
+    super::image::bitmap(&process::output(&mut cmd)?.0).ok()
 }
 
 /// A filter that makes the longer side at most `side` pixels.
@@ -261,6 +261,13 @@ fn strings(list: &[&str]) -> Vec<String> {
 /// The options for an input file. FFmpeg may only read local files, because playlists can point to the network.
 pub fn input(path: &Path) -> Vec<String> {
     vec!["-protocol_whitelist".into(), "file,pipe,crypto,data".into(), "-i".into(), path.to_string_lossy().into_owned()]
+}
+
+/// A file that holds only the pixels, 8 bits per channel.
+pub fn raw_input(path: &Path, (w, h): (u32, u32), alpha: bool) -> Vec<String> {
+    let mut a = strings(&["-f", "rawvideo", "-pix_fmt", if alpha { "rgba" } else { "rgb24" }, "-s", &format!("{w}x{h}")]);
+    a.extend(input(path));
+    a
 }
 
 /// The input file, or the part of it that the user chose.
@@ -883,6 +890,17 @@ fn sample_rate(line: &str) -> u32 {
     line.split(", ").find_map(|part| part.strip_suffix(" Hz")?.parse().ok()).unwrap_or(0)
 }
 
+/// True if this kind of sound file can hold a sound from this encoder as it is.
+fn holds(to: &str, from: &str) -> bool {
+    match to {
+        "m4a" => from == "aac" || from == "alac",
+        "ogg" => from == "vorbis",
+        "wma" => matches!(from, "wmav2" | "wmapro" | "wmalossless"),
+        "aac" | "mp3" | "flac" | "opus" => from == to,
+        _ => false,
+    }
+}
+
 /// The encoder of a sound file with its options, or `copy`.
 fn audio_plan(job: &Job, p: &Probe, s: &Stream) -> Res<Vec<String>> {
     let to = job.to.id;
@@ -891,13 +909,7 @@ fn audio_plan(job: &Job, p: &Probe, s: &Stream) -> Res<Vec<String>> {
     let seconds = p.part(job).1;
     let mut kbps = o.kbps;
     let float_pcm = matches!(from, "pcm_f32le" | "pcm_f64le" | "pcm_f32be" | "pcm_f64be");
-    let copy = match to {
-        "m4a" => from == "aac" || from == "alac",
-        "ogg" => from == "vorbis",
-        "wma" => matches!(from, "wmav2" | "wmapro" | "wmalossless"),
-        "aac" | "mp3" | "flac" | "opus" => from == to,
-        _ => false,
-    } && kbps == 0;
+    let copy = holds(to, from) && kbps == 0;
     // A copied stream is never larger than the file it comes from.
     let size = std::fs::metadata(job.src).map_or(0, |m| m.len()) as f64 * seconds / p.seconds.max(0.1);
     let copy = copy && (o.limit_bytes() == 0 || size <= o.limit_bytes() as f64);
@@ -1061,21 +1073,20 @@ fn avif_options(quality: u32) -> Vec<String> {
     v
 }
 
-/// Encodes one PNG as WebP. Quality 100 is lossless.
-pub fn still_webp(job: &Job, png: &Path, has_alpha: bool, quality: u32, out: &Path) -> Res<()> {
+/// Encodes one picture as WebP. Quality 100 is lossless.
+pub fn still_webp(job: &Job, mut a: Vec<String>, has_alpha: bool, quality: u32, out: &Path) -> Res<()> {
     let (q, pixels) = (quality.to_string(), if has_alpha { "yuva420p" } else { "yuv420p" });
-    let mut a = input(png);
     if quality >= 100 {
-        a.extend(strings(&["-c:v", "libwebp", "-lossless", "1", "-compression_level", "4", "-pix_fmt", "bgra", "-frames:v", "1"]));
+        // More work than this makes no smaller file for photos, and less than 1% for drawings.
+        a.extend(strings(&["-c:v", "libwebp", "-lossless", "1", "-compression_level", "3", "-quality", "50", "-pix_fmt", "bgra", "-frames:v", "1"]));
         return run(job, 0.0, &a, out);
     }
     a.extend(strings(&["-c:v", "libwebp", "-quality", &q, "-compression_level", "5", "-pix_fmt", pixels, "-frames:v", "1"]));
     run(job, 0.0, &a, out)
 }
 
-/// Encodes one PNG as AVIF.
-pub fn still_avif(job: &Job, png: &Path, has_alpha: bool, quality: u32, out: &Path) -> Res<()> {
-    let mut a = input(png);
+/// Encodes one picture as AVIF.
+pub fn still_avif(job: &Job, mut a: Vec<String>, has_alpha: bool, quality: u32, out: &Path) -> Res<()> {
     if has_alpha {
         a.extend(strings(&["-filter_complex", &avif_split(quality), "-map", "[c]", "-map", "[a]"]));
     } else {
@@ -1662,7 +1673,7 @@ pub fn still(path: &Path, second: f64, height: u32) -> Option<image::DynamicImag
     let mut cmd = process::command(process::ffmpeg()?);
     cmd.args(["-v", "error", "-ss", &format!("{second:.3}")]).args(input(path));
     cmd.args(["-map", "0:v:0", "-frames:v", "1", "-vf", &format!("scale=-2:{height}"), "-f", "image2pipe", "-c:v", "bmp", "-"]);
-    image::load_from_memory(&process::output(&mut cmd)?.0).ok()
+    super::image::bitmap(&process::output(&mut cmd)?.0).ok()
 }
 
 /// The color matrix that a player expects from this video.
@@ -1853,7 +1864,7 @@ fn merged_frame(clips: &[(&Item, f64, (u32, u32), f64, bool)], join: Option<(Joi
         None => graph += "[o0]null[o]",
     }
     cmd.args(["-filter_complex", &graph, "-map", "[o]", "-frames:v", "1", "-f", "image2pipe", "-c:v", "bmp", "-"]);
-    image::load_from_memory(&process::output(&mut cmd)?.0).ok()
+    super::image::bitmap(&process::output(&mut cmd)?.0).ok()
 }
 
 /// The loudness of a file from start to end, for the preview.

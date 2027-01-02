@@ -2483,7 +2483,12 @@ fn clip(c: &mut Canvas, s: &mut State, cut: &Cut, track: &Track, r: Rect, view: 
         Some(_) => {}
         None => s.wants.push(Want::Tape(cut.file.clone())),
     }
-    let mut words = vec![file_name(cut), panel::precise(track.len + 1e-6)];
+    label(c, cut, &t, track.len, r, view);
+}
+
+/// Writes the name of a clip, its length and its changes above it.
+pub fn label(c: &mut Canvas, cut: &Cut, t: &Touch, long: f64, r: Rect, view: Rect) {
+    let mut words = vec![file_name(cut), panel::precise(long + 1e-6)];
     if t.speed != 100 {
         words.push(format!("{}x", t.speed as f64 / 100.0));
     }

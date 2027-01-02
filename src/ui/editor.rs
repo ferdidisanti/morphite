@@ -2733,13 +2733,7 @@ fn options_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect) {
     }
     hits.range = None;
     c.unclip();
-    // Only now the height is known. If less is left than before, the window paints again.
-    let long = y + at - area.y + 4.0;
-    let e = &mut s.editor;
-    e.options_room = (long - area.h).max(0.0);
-    e.options_at = at.min(e.options_room);
-    s.panel_changed = e.options_at != at;
-    scroll_bar(c, area.inset(0.0, 4.0), long, at);
+    super::side::end_options(c, s, area, y, at);
 }
 
 const TRACK_ROW: f32 = 30.0;

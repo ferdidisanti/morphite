@@ -10,7 +10,7 @@ use super::panel;
 use super::state::{Group, Hit, Knob, State};
 use super::view::*;
 use crate::engine::media::tape as sound;
-use crate::engine::merge::{BLENDS, DIP, Join, Kind, PLAIN, QUIET, SILENCE, Touch};
+use crate::engine::merge::{BLENDS, DIP, Join, Kind, PLAIN, SILENCE, Touch};
 use crate::engine::effects::{Chosen, EFFECTS, Effect, LOOKS};
 use crate::engine::player::{BANDS, HERTZ, Meter};
 use crate::settings::Flag;
@@ -554,24 +554,7 @@ pub fn clip(c: &mut Canvas, s: &mut State, cuts: &[Cut], clips: &[(Track, Rect)]
     } else {
         c.fill(rect(r.x, middle - 0.5, r.w, 1.0), 0.0, c.t.ink(0.3));
     }
-    let mut words = vec![film::file_name(cut), panel::precise(track.len + 1e-6)];
-    if t.speed != 100 {
-        words.push(format!("{}x", t.speed as f64 / 100.0));
-    }
-    if t.volume != 0 {
-        words.push(if t.volume < QUIET { "Muted".into() } else { film::decibels(t.volume) });
-    }
-    if t.back {
-        words.push("Backwards".into());
-    }
-    let left = r.x.max(view.x) + 9.0;
-    let room = (r.x + r.w).min(view.x + view.w) - left - 9.0;
-    while words.len() > 1 && c.measure(&words.join("   "), Medium, 10.5) > room {
-        words.pop();
-    }
-    if room > 16.0 {
-        c.text(&words.join("   "), rect(left, r.y, room, NAME), Medium, 10.5, Left, c.t.ink(0.92));
-    }
+    film::label(c, cut, &t, track.len, r, view);
 }
 
 /// The place of a transition in the timeline, with the way that both volumes go.

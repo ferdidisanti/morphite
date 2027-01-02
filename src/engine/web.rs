@@ -12,7 +12,7 @@ const TEXT_STYLE: &str =
     "pre{font:10pt/1.4 Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere;margin:0}";
 
 fn read(path: &Path) -> Res<String> {
-    Ok(decode_text(&std::fs::read(path).map_err(err("Cannot open the file"))?))
+    Ok(decode_text(&std::fs::read(path).map_err(err("Cannot open the file"))?).into_owned())
 }
 
 fn escape(text: &str) -> String {

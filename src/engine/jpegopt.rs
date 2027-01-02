@@ -215,42 +215,28 @@ impl Scan {
     }
 }
 
-/// Reads codes of a Huffman table.
-#[derive(Clone)]
-struct Decoder {
-    /// The largest code of each length, or -1.
-    max: [i32; 17],
-    /// The place in `values` of the first code of each length, minus that code.
-    offset: [i32; 17],
-    values: Vec<u8>,
-}
+/// The symbol and the length of the code for every value of the next 16 bits. Length 0 is no code.
+struct Decoder(Vec<(u8, u8)>);
 
 impl Decoder {
-    fn new(counts: &[u8], values: Vec<u8>) -> Decoder {
-        let (mut max, mut offset) = ([-1; 17], [0; 17]);
-        let (mut code, mut k) = (0i32, 0i32);
-        for len in 1..=16 {
-            let n = counts[len - 1] as i32;
-            offset[len] = k - code;
-            if n > 0 {
-                code += n;
-                k += n;
-                max[len] = code - 1;
+    fn new(counts: &[u8], values: &[u8]) -> Option<Decoder> {
+        let mut table = Vec::with_capacity(1 << 16);
+        let mut values = values.iter();
+        for (length, count) in (1..=16u8).zip(counts) {
+            for value in values.by_ref().take(*count as usize) {
+                table.extend(std::iter::repeat_n((*value, length), 1 << (16 - length)));
             }
-            code <<= 1;
         }
-        Decoder { max, offset, values }
+        (table.len() <= 1 << 16).then_some(())?;
+        table.resize(1 << 16, (0, 0));
+        Some(Decoder(table))
     }
 
     fn read(&self, bits: &mut Reader) -> Option<u8> {
-        let mut code = 0i32;
-        for len in 1..=16 {
-            code = code << 1 | bits.bit()? as i32;
-            if code <= self.max[len] {
-                return self.values.get((code + self.offset[len]) as usize).copied();
-            }
-        }
-        None
+        bits.fill();
+        let (value, length) = self.0[(bits.word >> 48) as usize];
+        bits.skip(length as u32)?;
+        (length > 0).then_some(value)
     }
 }
 
@@ -259,8 +245,8 @@ fn read_tables(mut b: &[u8], tables: &mut [[Option<Decoder>; 4]; 2]) -> Option<(
         let (class, slot) = ((b[0] >> 4) as usize, (b[0] & 15) as usize);
         let counts = b.get(1..17)?;
         let total: usize = counts.iter().map(|c| *c as usize).sum();
-        let values = b.get(17..17 + total)?.to_vec();
-        *tables.get_mut(class)?.get_mut(slot)? = Some(Decoder::new(counts, values));
+        let values = b.get(17..17 + total)?;
+        *tables.get_mut(class)?.get_mut(slot)? = Some(Decoder::new(counts, values)?);
         b = &b[17 + total..];
     }
     Some(())
@@ -269,36 +255,50 @@ fn read_tables(mut b: &[u8], tables: &mut [[Option<Decoder>; 4]; 2]) -> Option<(
 struct Reader<'a> {
     data: &'a [u8],
     at: usize,
-    byte: u32,
+    /// The next bits, from the top. Only `left` of them are real, and zeros follow.
+    word: u64,
     left: u32,
 }
 
 impl Reader<'_> {
-    fn bit(&mut self) -> Option<u32> {
-        if self.left == 0 {
-            let b = *self.data.get(self.at)?;
-            self.at += 1;
-            if b == 0xFF {
-                // A marker in the middle of a block means the file is damaged.
-                if *self.data.get(self.at)? != 0 {
-                    return None;
+    /// Gets at least 32 bits if there are so many before the next marker.
+    fn fill(&mut self) {
+        if self.left >= 32 {
+            return;
+        }
+        while self.left <= 56 {
+            let Some(b) = self.data.get(self.at) else { return };
+            if *b == 0xFF {
+                if self.data.get(self.at + 1) != Some(&0) {
+                    return;
                 }
                 self.at += 1;
             }
-            self.byte = b as u32;
-            self.left = 8;
+            self.at += 1;
+            self.word |= (*b as u64) << (56 - self.left);
+            self.left += 8;
         }
-        self.left -= 1;
-        Some(self.byte >> self.left & 1)
+    }
+
+    /// A marker or the end in the middle of a code means that the file is damaged.
+    fn skip(&mut self, n: u32) -> Option<()> {
+        self.left = self.left.checked_sub(n)?;
+        self.word <<= n;
+        Some(())
     }
 
     fn bits(&mut self, n: u8) -> Option<u32> {
-        (0..n).try_fold(0, |v, _| Some(v << 1 | self.bit()?))
+        // A code has at most 16 bits, so 16 of the 32 are still there.
+        let v = (self.word >> 32) as u32 as u64;
+        self.skip(n as u32)?;
+        Some((v << n >> 32) as u32)
     }
 
     /// Skips the rest of the byte and a restart marker.
     fn restart(&mut self) -> Option<()> {
-        self.left = 0;
+        // Whole bytes before the marker would be data that nobody read.
+        (self.left < 8).then_some(())?;
+        (self.word, self.left) = (0, 0);
         while *self.data.get(self.at)? == 0xFF && *self.data.get(self.at + 1)? == 0xFF {
             self.at += 1;
         }
@@ -316,9 +316,9 @@ enum Step {
 }
 
 /// Reads all codes of a scan and gives them to `f` in order.
-fn walk(data: &[u8], frame: &Frame, scan: &Scan, interval: usize, tables: &[[Option<Decoder>; 4]; 2], f: &mut dyn FnMut(Step)) -> Option<()> {
+fn walk(data: &[u8], frame: &Frame, scan: &Scan, interval: usize, tables: &[[Option<Decoder>; 4]; 2], f: &mut impl FnMut(Step)) -> Option<()> {
     let (blocks, units) = scan.layout(frame);
-    let mut bits = Reader { data, at: 0, byte: 0, left: 0 };
+    let mut bits = Reader { data, at: 0, word: 0, left: 0 };
     for unit in 0..units {
         if interval > 0 && unit > 0 && unit % interval == 0 {
             bits.restart()?;
@@ -374,13 +374,12 @@ fn rewrite(
     out.extend(((dht.len() + 2) as u16).to_be_bytes());
     out.extend(dht);
     out.extend(header);
-    let mut w = Writer { out, acc: 0, n: 0 };
+    let mut w = Writer::new(out);
     let mut next = 0u8;
     walk(data, frame, scan, interval, tables, &mut |step| match step {
         Step::Code { class, slot, symbol, extra, size } => {
             let (code, len) = codes[class * 4 + slot][symbol as usize];
-            w.put(code, len as u32);
-            w.put(extra, size as u32);
+            w.put(code << size | extra, len as u32 + size as u32);
         }
         Step::Restart => {
             w.flush();
@@ -394,7 +393,7 @@ fn rewrite(
 
 /// The shortest Huffman table for these counts, as JPG stores it: the number of codes of each length, then the values.
 /// Follows section K.2 of the JPG standard. No code is longer than 16 bits, and no code is all ones.
-fn best_table(count: &[u64; 256]) -> ([u8; 16], Vec<u8>) {
+pub fn best_table(count: &[u64; 256]) -> ([u8; 16], Vec<u8>) {
     let mut freq = [0u64; 257];
     freq[..256].copy_from_slice(count);
     // One extra symbol keeps every real code from being all ones.
@@ -471,7 +470,7 @@ fn best_table(count: &[u64; 256]) -> ([u8; 16], Vec<u8>) {
 }
 
 /// The code and its length for each symbol.
-fn code_list(lengths: &[u8; 16], values: &[u8]) -> [(u32, u8); 256] {
+pub fn code_list(lengths: &[u8; 16], values: &[u8]) -> [(u32, u8); 256] {
     let mut list = [(0u32, 0u8); 256];
     let (mut code, mut k) = (0u32, 0usize);
     for len in 1..=16u8 {
@@ -485,14 +484,18 @@ fn code_list(lengths: &[u8; 16], values: &[u8]) -> [(u32, u8); 256] {
     list
 }
 
-struct Writer<'a> {
+pub struct Writer<'a> {
     out: &'a mut Vec<u8>,
     acc: u64,
     n: u32,
 }
 
-impl Writer<'_> {
-    fn put(&mut self, code: u32, len: u32) {
+impl<'a> Writer<'a> {
+    pub fn new(out: &'a mut Vec<u8>) -> Self {
+        Writer { out, acc: 0, n: 0 }
+    }
+
+    pub fn put(&mut self, code: u32, len: u32) {
         self.acc = self.acc << len | code as u64 & ((1u64 << len) - 1);
         self.n += len;
         while self.n >= 8 {
@@ -507,7 +510,7 @@ impl Writer<'_> {
     }
 
     /// Fills the last byte with ones.
-    fn flush(&mut self) {
+    pub fn flush(&mut self) {
         if self.n > 0 {
             let rest = 8 - self.n;
             self.put((1 << rest) - 1, rest);

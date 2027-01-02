@@ -330,7 +330,7 @@ fn word_convert(job: &Job, word: &Obj, src: &Path, out: &Path) -> Res<Option<Str
 /// Word saves pictures in a folder next to the page. This puts them inside the page instead.
 fn embed_images(page: &Path) -> Res<()> {
     let bad = err::<std::io::Error>("Cannot read the page");
-    let mut html = super::data::decode_text(&std::fs::read(page).map_err(&bad)?);
+    let mut html = super::data::decode_text(&std::fs::read(page).map_err(&bad)?).into_owned();
     let entries = std::fs::read_dir(page.parent().unwrap()).map_err(&bad)?;
     for folder in entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()) {
         for file in std::fs::read_dir(&folder).map_err(&bad)?.flatten() {
@@ -593,7 +593,7 @@ pub fn libreoffice(job: &Job, src: &Path, out: &Path) -> Res<Option<String>> {
     let mut src = src.to_path_buf();
     if job.from.id == "txt" {
         // LibreOffice guesses the encoding, so it gets a UTF-8 copy.
-        let text = super::data::decode_text(&std::fs::read(&src).map_err(err("Cannot open the file"))?);
+        let text = super::data::decode_text(&std::fs::read(&src).map_err(err("Cannot open the file"))?).into_owned();
         src = job.temp("source.txt");
         std::fs::write(&src, text).map_err(err("Cannot prepare the file"))?;
     }

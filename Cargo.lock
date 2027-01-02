@@ -662,16 +662,19 @@ dependencies = [
 name = "morphite"
 version = "0.47.1"
 dependencies = [
- "crc32fast",
  "csv",
+ "gif 0.14.2",
  "image",
  "jpeg-encoder",
+ "libdeflater",
  "lopdf",
  "miniz_oxide 0.8.9",
  "oxipng",
  "pulldown-cmark",
  "rayon",
  "resvg",
+ "rustc-hash",
+ "serde_core",
  "serde_json",
  "windows",
  "windows-core",

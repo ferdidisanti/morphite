@@ -528,12 +528,7 @@ impl Ui {
         let ink = set.paint(Paint::Text);
         Theme {
             base,
-            accent: Color::rgb(set.paint(match self.state.tool {
-                Tool::Convert => Paint::Accent,
-                Tool::Compress => Paint::Compress,
-                Tool::Merge => Paint::Merge,
-                Tool::Compare => Paint::Compare,
-            })),
+            accent: art::tool_color(&self.state, self.state.tool),
             ink: if ink == AUTO { base.contrast() } else { Color::rgb(ink) },
             panel: set.part(Num::PanelOpacity),
             radius: set.num(Num::Radius) as f32,
@@ -3653,6 +3648,13 @@ unsafe fn frame_hit(hwnd: HWND, lparam: LPARAM) -> LRESULT {
     }
 }
 
+/// The place in the window of a message that counts from the corner of the screen.
+fn on_screen(hwnd: HWND, lparam: LPARAM) -> (f32, f32) {
+    let mut p = POINT { x: lparam.0 as i16 as i32, y: (lparam.0 >> 16) as i16 as i32 };
+    let _ = unsafe { ScreenToClient(hwnd, &mut p) };
+    (p.x as f32 / scale(hwnd), p.y as f32 / scale(hwnd))
+}
+
 extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     unsafe {
         if matches!(msg, WM_LOADED | WM_GUESS | WM_FULL | WM_FRAME | WM_DRAFT | WM_BACKDROP) {
@@ -3825,9 +3827,7 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
             WM_MOUSEHWHEEL => {
                 let delta = (wparam.0 >> 16) as i16 as f32 / 120.0;
                 with(|ui| {
-                    let mut p = POINT { x: lparam.0 as i16 as i32, y: (lparam.0 >> 16) as i16 as i32 };
-                    let _ = ScreenToClient(hwnd, &mut p);
-                    let (x, y) = (p.x as f32 / scale(hwnd), p.y as f32 / scale(hwnd));
+                    let (x, y) = on_screen(hwnd, lparam);
                     let s = &mut ui.state;
                     if !s.large || s.menu.is_some() || s.page.is_some() || ui.drag.is_some() {
                         return;
@@ -3844,9 +3844,7 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
             WM_MOUSEWHEEL => {
                 let delta = (wparam.0 >> 16) as i16 as f32 / 120.0;
                 with(|ui| {
-                    let mut p = POINT { x: lparam.0 as i16 as i32, y: (lparam.0 >> 16) as i16 as i32 };
-                    let _ = ScreenToClient(hwnd, &mut p);
-                    let (x, y) = (p.x as f32 / scale(hwnd), p.y as f32 / scale(hwnd));
+                    let (x, y) = on_screen(hwnd, lparam);
                     if let Some((what, by)) = ui.wheel(x, y, delta, wparam.0 & 8 != 0, wparam.0 & 4 != 0) {
                         // Two fingers on a touchpad send small steps, which are smooth on their own.
                         ui.roll(what, by, delta.fract() == 0.0);
