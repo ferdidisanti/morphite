@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.10.0
+
+### New: Details and Result for each file
+
+The details sidebar has one section with a Details and Result toggle. Both show the selected file, in the same order:
+
+- Type, Quality, Size, Resolution and Color for pictures
+- Length, codecs, frame rate and sound for video and audio
+
+Details shows the file as it is. Quality says "Lossless (100)", or "Lossy" with the number that made a JPG. Result shows the same lines for the new file, with the change in percent: green if it helps, red if it loses something. For example: "113 KB (-88%)" in green and "1000 x 750 (-38%)" in red.
+
+Before you start, Result comes from the options and a test run of the selected file. After the work, Morphite reads the new file, and the sidebar switches to Result. With more than one file, "All files" shows the total.
+
+### Changes
+
+- The size option reads "Max width height". The two words are tabs, so they no longer look like the number next to them.
+- The first button in the sidebar of Compress says "New compression".
+- A history list in the sidebar stays folded until it has a file, and it opens with the first one.
+
+### Update from 0.9.0
+
+Your settings and your recent list stay. Close Morphite, then run the installer or replace the old `morphite.exe`.
+
+Not tested yet: real HEIC and camera RAW photos (only sample files with the same structure), PSD files from Photoshop, RAR and password-protected files.
+
 ## 0.9.0
 
 ### New: a method for each kind of file in Compress
