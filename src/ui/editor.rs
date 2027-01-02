@@ -1869,7 +1869,7 @@ pub fn back(c: &mut Canvas, s: &State, hits: &mut Hits) {
     let r = rect(8.0, 8.0, 104.0, 28.0);
     let hover = hits.add(r, Hit::Large(false));
     let warm = c.ease_on("back", hover);
-    c.fill(r, small_radius(c), c.t.ink(0.07 + 0.08 * warm));
+    c.fill(r, round(r), c.t.ink(0.07 + 0.08 * warm));
     let ink = c.t.ink(DIM + (TEXT - DIM) * warm);
     let x = r.x + 15.0 - 2.0 * warm;
     c.lines(&[(x + 5.0, 17.0), (x, 22.0), (x + 5.0, 27.0)], 1.6, ink);
@@ -2566,7 +2566,7 @@ fn draw_rows(c: &mut Canvas, s: &mut State, hits: &mut Hits, rows: &[Row], x: f3
                     let b = rect(x + i as f32 * (wide + 8.0), y + 25.0, wide, 30.0);
                     let can = s.can_clear(all);
                     let hover = can && hits.add(b, Hit::Do(Do::Clear(all)));
-                    c.fill(b, small_radius(c), c.t.ink(if hover { 0.13 } else { 0.06 }));
+                    c.fill(b, round(b), c.t.ink(if hover { 0.13 } else { 0.06 }));
                     c.text(text, b, Regular, 12.5, Center, c.t.ink(if can { TEXT } else { 0.3 }));
                 }
             }
@@ -2620,7 +2620,7 @@ fn draw_rows(c: &mut Canvas, s: &mut State, hits: &mut Hits, rows: &[Row], x: f3
                 for (i, (text, can, what)) in items.into_iter().enumerate() {
                     let b = rect(x + i as f32 * (wide + 8.0), y, wide, 30.0);
                     let hover = can && hits.add(b, Hit::Do(what));
-                    c.fill(b, small_radius(c), c.t.ink(if hover { 0.13 } else { 0.06 }));
+                    c.fill(b, round(b), c.t.ink(if hover { 0.13 } else { 0.06 }));
                     c.text(text, b, Regular, 12.5, Center, c.t.ink(if can { TEXT } else { 0.3 }));
                 }
             }

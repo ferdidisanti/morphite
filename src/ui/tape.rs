@@ -160,7 +160,7 @@ pub fn pauses(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, w: f32
     let b = rect(x, y, w, 30.0);
     let can = s.running.is_none() && s.tapes_ready();
     let hover = can && hits.add(b, Hit::Do(Do::Pauses));
-    c.fill(b, small_radius(c), c.t.ink(if hover { 0.13 } else { 0.06 }));
+    c.fill(b, round(b), c.t.ink(if hover { 0.13 } else { 0.06 }));
     c.text("Take out the pauses", b, Regular, 12.5, Center, c.t.ink(if can { TEXT } else { 0.3 }));
     c.text("Pauses of more than 0.6 seconds go away.", rect(x, y + 33.0, w, 20.0), Regular, 11.5, Left, c.t.ink(FAINT + 0.06));
     53.0

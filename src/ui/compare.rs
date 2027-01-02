@@ -270,7 +270,7 @@ pub fn center(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
     let drop = rect(x, top, w, (c.h - 32.0 - top).max(116.0));
     c.fill(drop, c.t.radius, c.t.base.mix(c.t.ink, 0.03).alpha(c.t.panel));
     c.stroke(drop, c.t.radius, c.t.ink(0.07));
-    stage(c, s, hits, drop.inset(12.0, 12.0));
+    stage(c, s, hits, drop.inset(14.0, 12.0));
     status_line(c, s, hits, rect(x, drop.y + drop.h + 3.0, w, 26.0));
 }
 

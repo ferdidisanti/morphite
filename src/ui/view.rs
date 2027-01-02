@@ -169,6 +169,11 @@ pub fn small_radius(c: &Canvas) -> f32 {
     (c.t.radius * 0.6).min(8.0)
 }
 
+/// The corners of a button with text: both ends are half circles.
+pub fn round(r: Rect) -> f32 {
+    r.h / 2.0
+}
+
 pub fn icon_button(c: &mut Canvas, hits: &mut Hits, r: Rect, icon: char, size: f32, hit: Hit) {
     let hover = hits.add(r, hit);
     if hover {
@@ -209,7 +214,7 @@ pub fn select_box(c: &mut Canvas, hits: &mut Hits, x: f32, y: f32, label: Option
 
 /// A button in one color, with a sign before its text.
 pub fn color_button(c: &mut Canvas, r: Rect, icon: Option<char>, text: &str, size: f32, fill: Color, ink: Color) {
-    c.fill(r, small_radius(c), fill);
+    c.fill(r, round(r), fill);
     let Some(icon) = icon else { return c.text(text, r, Medium, size, Center, ink) };
     let wide = c.measure(text, Medium, size) + 2.0;
     let x = r.x + ((r.w - wide - 24.0) / 2.0).max(4.0);
@@ -231,9 +236,9 @@ pub fn list_button(c: &mut Canvas, hits: &mut Hits, x: f32, y: f32, icon: char, 
     let away = hit == Hit::ClearFiles;
     let main = matches!(hit, Hit::Options | Hit::Large(_));
     let tint = if away { c.t.status(WARM) } else { c.t.accent.alpha(1.0) };
-    c.fill(r, small_radius(c), if main { tint.alpha(0.24 + 0.16 * warm) } else { tint.alpha(0.18 * warm) });
+    c.fill(r, round(r), if main { tint.alpha(0.24 + 0.16 * warm) } else { tint.alpha(0.18 * warm) });
     if !main {
-        c.stroke(r, small_radius(c), c.t.ink(0.16).blend(tint.alpha(0.6), warm));
+        c.stroke(r, round(r), c.t.ink(0.16).blend(tint.alpha(0.6), warm));
     }
     let ink = c.t.ink(if main { TEXT } else { DIM + (TEXT - DIM) * warm });
     let sign = if main { c.t.ink(TEXT) } else { ink.blend(tint, warm) };
@@ -252,7 +257,7 @@ pub fn button(c: &mut Canvas, hits: &mut Hits, right: f32, y: f32, text: &str, h
     let r = rect(right - w, y, w, 30.0);
     let hover = hits.add(r, hit);
     let warm = c.ease_on(("button", hit), hover);
-    c.fill(r, small_radius(c), c.t.ink(0.08 + 0.07 * warm));
+    c.fill(r, round(r), c.t.ink(0.08 + 0.07 * warm));
     c.text(text, r.inset(10.0, 0.0), Regular, 12.5, Center, c.t.ink(TEXT));
     w
 }
@@ -562,7 +567,7 @@ fn main_button(c: &mut Canvas, hits: &mut Hits, right: f32, y: f32, text: &str, 
         (_, true) => c.t.accent.mix(c.t.ink, 0.15),
         _ => c.t.accent,
     };
-    c.fill(r, small_radius(c), fill);
+    c.fill(r, round(r), fill);
     let ink = if ready { c.t.accent.contrast() } else { c.t.ink(FAINT) };
     c.text(text, r, Medium, 12.5, Center, ink);
     w
@@ -1630,7 +1635,7 @@ fn settings_window(c: &mut Canvas, s: &mut State, hits: &mut Hits) {
         let button = rect(r.x + r.w - 50.0 - width, r.y + 11.0, width, 30.0);
         let hover = hits.add(button, Hit::Restore);
         if hover {
-            c.fill(button, small_radius(c), c.t.ink(0.10));
+            c.fill(button, round(button), c.t.ink(0.10));
         }
         let ink = c.t.ink(if hover { TEXT } else { DIM });
         c.icon(glyph::UNDO, rect(button.x + 8.0, button.y, 18.0, 30.0), 12.0, ink);
