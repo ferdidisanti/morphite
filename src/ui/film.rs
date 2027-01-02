@@ -1214,7 +1214,7 @@ impl State {
         Some(rect(r.x - 1.0 - wide / 2.0, r.y, wide, r.h))
     }
 
-    /// The middle of each transition, or the place of the plus where there is none.
+    /// The place of the sign for each transition, or of the plus where there is none.
     fn joints(&self, plan: &Plan) -> Vec<(usize, Option<Join>, Rect)> {
         let cuts = self.cuts();
         let one = |(i, w): (usize, &[(Track, Rect)])| {
@@ -1971,6 +1971,12 @@ pub fn dragged_card(c: &mut Canvas, s: &State) {
     c.stroke(r, 3.0, c.t.ink(0.9));
 }
 
+/// The sign of a transition: two triangles that touch.
+fn joint_sign(c: &Canvas, x: f32, y: f32, k: f32, width: f32, ink: Color) {
+    c.sketch(x, y, &[(-8.0 * k, -5.0), (0.0, 0.0), (-8.0 * k, 5.0)], true, width, ink);
+    c.sketch(x, y, &[(8.0 * k, -5.0), (0.0, 0.0), (8.0 * k, 5.0)], true, width, ink);
+}
+
 /// The light ground of a transition with slanted lines, so that the clips below it stay visible.
 fn covered(c: &Canvas, r: Rect, view: Rect, strength: f32) {
     const STEP: f32 = 5.0;
@@ -2137,6 +2143,13 @@ pub fn timeline(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
             } else if !tape || hover {
                 c.stroke(strip, 4.0, c.t.ink(if hover { 0.8 } else { 0.45 }));
             }
+            if tape {
+                continue;
+            }
+            let k = r.w / 24.0;
+            // The dark lines behind the sign keep it visible on every picture.
+            joint_sign(c, x, y, k, 4.0, c.t.base.alpha(0.75));
+            joint_sign(c, x, y, k, 1.8, frame);
             continue;
         }
         // The plus shows up when the mouse comes near.
@@ -2358,11 +2371,7 @@ pub fn action_icon(c: &mut Canvas, what: Do, r: Rect, ink: Color) {
             line(&[(-2.4, -2.2), (-0.4, 0.0), (-2.4, 2.2)]);
             return line(&[(2.6, -2.2), (0.6, 0.0), (2.6, 2.2)]);
         }
-        Do::AllJoins => {
-            // Two pictures, one over the other.
-            c.sketch(x, y, &[(-7.0, -5.5), (2.0, -5.5), (2.0, 2.0), (-7.0, 2.0)], true, 1.4, ink);
-            return line(&[(4.5, -2.0), (7.0, -2.0), (7.0, 5.5), (-2.0, 5.5), (-2.0, 4.5)]);
-        }
+        Do::AllJoins => return joint_sign(c, x, y, 0.9, 1.4, ink),
         Do::TurnClip => '\u{E7AD}',
         Do::Cut => '\u{E8C6}',
         Do::Copy => '\u{E8C8}',
