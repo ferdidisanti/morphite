@@ -56,9 +56,6 @@ pub fn convert(job: &Job) -> Res<Option<String>> {
         if job.settings.on(crate::settings::Flag::Strip) {
             pic.exif = None;
         }
-        if job.edits.is_some() {
-            super::bulk::picture(pic, job.settings)?;
-        }
         if is_deep(&pic.img) && matches!(job.to.id, "webp" | "avif" | "bmp" | "tga" | "qoi" | "ico" | "gif" | "jpg") {
             note = Some("Reduced to 8 bits per channel".to_string());
         }
@@ -93,11 +90,6 @@ fn sniff(path: &Path) -> Option<ImageFormat> {
 
 fn open(path: &Path) -> Res<BufReader<File>> {
     Ok(BufReader::with_capacity(1 << 18, File::open(path).map_err(err("Cannot open the file"))?))
-}
-
-/// True if a picture file has several frames that follow each other.
-pub fn moves(path: &Path) -> bool {
-    is_animated(path, sniff(path))
 }
 
 fn is_animated(path: &Path, kind: Option<ImageFormat>) -> bool {
@@ -380,7 +372,7 @@ fn linear_to_srgb(v: f32) -> f32 {
 }
 
 /// High range files hold linear light. All other formats here hold sRGB values.
-pub fn match_light(img: DynamicImage, want_float: bool) -> DynamicImage {
+fn match_light(img: DynamicImage, want_float: bool) -> DynamicImage {
     let is_float = matches!(img, DynamicImage::ImageRgb32F(_) | DynamicImage::ImageRgba32F(_));
     if is_float == want_float {
         return img;

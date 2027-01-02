@@ -1,6 +1,5 @@
 //! The window: messages, mouse, keyboard and dialogs. Nothing runs while the app is idle.
 
-mod bulk;
 mod editor;
 mod film;
 mod gallery;
@@ -21,7 +20,7 @@ use crate::engine::preview::{self, Guess};
 use crate::engine::{self, Event, setup};
 use crate::formats::{Cat, FORMATS, Family, Fmt, can_shrink, detect};
 use crate::keys::{Action, Combo};
-use crate::settings::{AUTO, Flag, Num, Paint, Settings, Text, Tool, save_recent};
+use crate::settings::{AUTO, Flag, Num, Paint, Settings, Tool, save_recent};
 use gfx::{Backdrop, Color, Gfx, Look, Rect, Theme};
 use loader::{Got, Loader, Shot, Want};
 use presets::PresetDo;
@@ -173,8 +172,6 @@ enum Later {
     /// Starts Morphite with an argument, then closes this window.
     Switch(PathBuf, &'static str),
     PickImage,
-    /// The picture of a watermark.
-    PickLogo,
     PickPaint(Paint),
     /// A color for the drawings.
     MixInk,
@@ -422,7 +419,6 @@ impl Ui {
                 Tool::Convert => Paint::Accent,
                 Tool::Compress => Paint::Compress,
                 Tool::Merge => Paint::Merge,
-                Tool::Bulk => Paint::Bulk,
             })),
             ink: if ink == AUTO { base.contrast() } else { Color::rgb(ink) },
             panel: set.part(Num::PanelOpacity),
@@ -497,9 +493,6 @@ impl Ui {
 
     fn paint_main(&mut self) {
         let theme = self.theme();
-        if self.state.bulk() {
-            self.state.name_files();
-        }
         let mut hits = view::Hits::new(self.hover[0]);
         let maximized = unsafe { IsZoomed(self.main).as_bool() };
         let state = &mut self.state;
@@ -553,10 +546,6 @@ impl Ui {
             (Want::Shot(path, place, true), Got::Shot(shot)) if s.made.get(s.selected) == Some(&Some(path.clone())) => {
                 s.after = Some((path, place, shot));
             }
-            (Want::Edit(path, place, set), Got::Shot(shot)) if s.bulk() && s.files.get(s.selected) == Some(&path) => {
-                s.before = Some((path, place, shot));
-                s.look = Some(set);
-            }
             (Want::Full(path, place, after), Got::Full(picture)) if s.large => {
                 s.full[after as usize] = Some((path, place, picture));
             }
@@ -577,7 +566,7 @@ impl Ui {
         s.same_sound = false;
         // Compress shows the size in the middle too.
         // Merge makes one file, and its size is about the sum.
-        let ready = s.can_start() && s.setup.is_none() && !s.merge() && !s.bulk() && (s.compress() || s.settings.on(Flag::Panel));
+        let ready = s.can_start() && s.setup.is_none() && !s.merge() && (s.compress() || s.settings.on(Flag::Panel));
         // After a conversion the real size is known.
         if !ready || s.last.is_some() {
             s.expected = Expected::Unknown;
@@ -1027,11 +1016,10 @@ impl Ui {
     /// What the user chose, or nothing if Convert has no target.
     fn plan(&self) -> Option<engine::Plan> {
         let s = &self.state;
-        let to = if s.compress() || s.bulk() { None } else { Some(s.target?) };
+        let to = if s.compress() { None } else { Some(s.target?) };
         let mut settings = s.settings.clone();
         settings.out_dir = s.out_dir().clone();
-        let names = s.bulk().then(|| engine::bulk::names(&s.files, &settings).into_iter().map(|n| n.0).collect());
-        Some(engine::Plan { to, options: s.active_options(), settings, names })
+        Some(engine::Plan { to, options: s.active_options(), settings })
     }
 
     /// Call this after a change of the options.
@@ -1215,7 +1203,7 @@ impl Ui {
                 self.start();
             }
         // The obvious next step is to pick the target, so open that menu.
-        } else if any && !self.state.bulk() && self.state.target.is_none() && self.state.settings.on(Flag::AskTarget) {
+        } else if any && self.state.target.is_none() && self.state.settings.on(Flag::AskTarget) {
             self.show_menu(MenuKind::Target);
         }
         self.redraw();
@@ -1678,7 +1666,6 @@ impl Ui {
             Knob::Num(Num::MergeSheet) => s.sheet().to_string(),
             Knob::Num(num) => num.range().number(s.settings.num(num)),
             Knob::Name => s.merge_name(),
-            Knob::Text(text) => s.settings.text(text).to_string(),
             Knob::Part => s.part(s.selected).0.to_string(),
             Knob::Preset(i) => s.settings.presets.get(i).map(|p| p.name.clone()).unwrap_or_default(),
             Knob::Option(Control::Range) => {
@@ -1692,13 +1679,12 @@ impl Ui {
             Knob::Place => panel::precise(s.place()),
             Knob::Zoom => s.shown_zoom().round().to_string(),
             Knob::Dial(d @ (Dial::From | Dial::To | Dial::Span)) => panel::precise(s.dial(d) as f64 + 1e-4),
+            Knob::Dial(Dial::Loud) if s.dial(Dial::Loud) < -60.0 => "-\u{221E}".into(),
             Knob::Dial(Dial::Speed) => (s.dial(Dial::Speed) / 100.0).to_string(),
             Knob::Dial(d) => ((s.dial(d) * 10.0).round() / 10.0).to_string(),
             Knob::Split | Knob::Pan | Knob::Ink | Knob::Pages | Knob::Options | Knob::Edge(_) | Knob::Paper | Knob::Track | Knob::TrackZoom => return,
         };
-        // A pattern or a watermark goes on where it ends.
-        let fresh = !matches!(knob, Knob::Text(_));
-        s.edit = Some(Edit { knob, end, text, fresh });
+        s.edit = Some(Edit { knob, end, text, fresh: true });
         s.caret = true;
         unsafe {
             SetTimer(Some(self.main), CARET_TIMER, GetCaretBlinkTime().clamp(200, 2000), None);
@@ -1717,11 +1703,6 @@ impl Ui {
                 p.name = name.into();
                 self.save_settings();
             }
-            return;
-        }
-        if let Knob::Text(text) = edit.knob {
-            self.state.settings.set_text(text, edit.text);
-            self.save_settings();
             return;
         }
         if matches!(edit.knob, Knob::Name | Knob::Part) {
@@ -1791,9 +1772,9 @@ impl Ui {
             Knob::Place => s.chosen_place = Some(value.clamp(first, (last - 0.1).max(0.0))),
             Knob::Zoom => s.zoom_look(s.lens.zoom * value as f32 / s.shown_zoom().max(0.1), None),
             // 2 is twice the speed, and so is 200.
-            Knob::Dial(Dial::Speed) if value < 25.0 => s.set_dial(Dial::Speed, value as f32 * 100.0),
+            Knob::Dial(Dial::Speed) if value <= 30.0 => s.set_dial(Dial::Speed, value as f32 * 100.0),
             Knob::Dial(d) => s.set_dial(d, value as f32),
-            Knob::Split | Knob::Pan | Knob::Ink | Knob::Pages | Knob::Options | Knob::Edge(_) | Knob::Text(_) | Knob::Name | Knob::Part | Knob::Preset(_) | Knob::Paper | Knob::Track | Knob::TrackZoom => {}
+            Knob::Split | Knob::Pan | Knob::Ink | Knob::Pages | Knob::Options | Knob::Edge(_) | Knob::Name | Knob::Part | Knob::Preset(_) | Knob::Paper | Knob::Track | Knob::TrackZoom => {}
         }
         if plays {
             self.play();
@@ -1806,9 +1787,6 @@ impl Ui {
         if MERGE_NUMS.contains(&num) && self.state.merge() && self.state.running.is_none() {
             self.state.outdate();
         }
-        if bulk::NUMS.contains(&num) && self.state.bulk() && self.state.running.is_none() {
-            self.options_changed();
-        }
         let s = &self.state;
         if s.running.is_none() && (s.compress() && methods || num == Num::SideBy && s.options.side > 0 || num == Num::ConvertBy) {
             self.options_changed();
@@ -1818,9 +1796,6 @@ impl Ui {
     fn paint_changed(&mut self, paint: Paint) {
         if MERGE_PAINTS.contains(&paint) && self.state.merge() && self.state.running.is_none() {
             self.state.outdate();
-        }
-        if paint == Paint::Mark && self.state.bulk() && self.state.running.is_none() {
-            self.options_changed();
         }
         self.save_settings();
     }
@@ -1867,7 +1842,7 @@ impl Ui {
                 let p = s.lens.place;
                 return s.lens.center = (center.0 - (x - from.0) / p.w, center.1 - (y - from.1) / p.h);
             }
-            Knob::Track => return s.drag_film(x),
+            Knob::Track => return s.drag_film(x, y),
             Knob::Paper => return s.settings.set_num(Num::MergePaper, merge::paper_at(r, (x, y))),
             Knob::Pages => {
                 s.held = Some((knob, 0.0));
@@ -1931,7 +1906,7 @@ impl Ui {
             Knob::Zoom => s.zoom_look(MAX_LENS.powf(part), None),
             Knob::Dial(d) => s.slide_dial(d, part),
             Knob::TrackZoom => s.show_film(part),
-            Knob::Split | Knob::Pan | Knob::Ink | Knob::Pages | Knob::Options | Knob::Edge(_) | Knob::Text(_) | Knob::Name | Knob::Part | Knob::Preset(_) | Knob::Paper | Knob::Track => {}
+            Knob::Split | Knob::Pan | Knob::Ink | Knob::Pages | Knob::Options | Knob::Edge(_) | Knob::Name | Knob::Part | Knob::Preset(_) | Knob::Paper | Knob::Track => {}
         }
     }
 
@@ -1980,8 +1955,8 @@ impl Ui {
     fn ink_cursor(&self) -> Option<PCWSTR> {
         let s = &self.state;
         let track = matches!(self.drag, Some((Knob::Track, _))) || self.drag.is_none() && self.hover[0] == Hit::Slide(Knob::Track);
-        if track && s.large && s.film_pulls() {
-            return Some(IDC_SIZEWE);
+        if track && s.large && let Some(upright) = s.film_pulls() {
+            return Some(if upright { IDC_SIZENS } else { IDC_SIZEWE });
         }
         let pulls = matches!(self.drag, Some((Knob::Ink, _)));
         if !s.edits() || !pulls && self.hover[0] != Hit::Look {
@@ -2274,9 +2249,6 @@ impl Ui {
                 if (MERGE_FLAGS.contains(&flag) || flag == Flag::Strip) && self.state.merge() && self.state.running.is_none() {
                     self.state.outdate();
                 }
-                if (bulk::FLAGS.contains(&flag) || flag == Flag::Strip) && self.state.bulk() && self.state.running.is_none() {
-                    self.options_changed();
-                }
                 if matches!(flag, Flag::Strip | Flag::Panel) && self.state.last.is_none() {
                     self.guess_soon();
                 }
@@ -2302,19 +2274,6 @@ impl Ui {
             }
             Hit::PickPaint(paint) => return Some(Later::PickPaint(paint)),
             Hit::PickImage => return Some(Later::PickImage),
-            Hit::BulkTab(tab) => {
-                self.state.bulk_tab = tab;
-                self.state.panel_scroll = self.state.panel_scroll.min(self.state.panel_room);
-            }
-            Hit::Token(token) if self.state.running.is_none() => {
-                self.state.add_token(token);
-                self.save_settings();
-                self.options_changed();
-                self.start_edit(Knob::Text(Text::Name), false);
-            }
-            Hit::PickLogo if self.state.running.is_none() => return Some(Later::PickLogo),
-            Hit::UndoRename if self.state.running.is_none() => self.undo_rename(),
-            Hit::Token(_) | Hit::PickLogo | Hit::UndoRename => {}
             Hit::SaveBeside(tool) => {
                 *self.state.settings.dir_mut(tool) = None;
                 self.save_settings();
@@ -2637,7 +2596,6 @@ impl Ui {
             Action::ToolConvert => self.open_tool(Tool::Convert),
             Action::ToolCompress => self.open_tool(Tool::Compress),
             Action::ToolMerge => self.open_tool(Tool::Merge),
-            Action::ToolBulk => self.open_tool(Tool::Bulk),
             Action::MoveEarlier if free && idle && self.state.merge() => {
                 self.state.move_file(self.state.selected, false);
                 self.redraw();
@@ -2646,7 +2604,7 @@ impl Ui {
                 self.state.move_file(self.state.selected, true);
                 self.redraw();
             }
-            Action::ChooseTarget if !self.state.compress() && !self.state.bulk() => self.show_menu(MenuKind::Target),
+            Action::ChooseTarget if !self.state.compress() => self.show_menu(MenuKind::Target),
             Action::Convert if free => self.start(),
             Action::Cancel => self.stop(),
             Action::Play if free => return self.click(0, Hit::Play),
@@ -2711,10 +2669,10 @@ impl Ui {
             let (known, longest) = match edit.knob {
                 // Windows does not allow these in a name.
                 Knob::Name => (!c.is_control() && !r#"<>:"/\|?*"#.contains(c), 120),
-                Knob::Text(Text::Mark) => (!c.is_control(), 120),
-                Knob::Text(_) => (!c.is_control() && !r#"<>:"/\|?*"#.contains(c), 120),
                 Knob::Preset(_) => (!c.is_control() && c != '|', presets::LONGEST),
                 Knob::Part => (c.is_ascii_digit() || ",;- ".contains(c), 60),
+                // Only some numbers can be below zero.
+                Knob::Dial(_) if c == '-' => (edit.fresh || edit.text.is_empty(), 9),
                 _ => (c.is_ascii_digit() || ".,:".contains(c) || size, 9),
             };
             // Ctrl+Backspace deletes everything.
@@ -2731,12 +2689,6 @@ impl Ui {
                 edit.text.pop();
             } else if edit.text.chars().count() < longest {
                 edit.text.push(c);
-            }
-            // The preview and the new names follow each letter.
-            if let Knob::Text(text) = edit.knob {
-                let now = edit.text.clone();
-                self.state.settings.set_text(text, now);
-                self.options_changed();
             }
             self.state.caret = true;
             return self.redraw();
@@ -2812,25 +2764,11 @@ impl Ui {
         self.started = std::time::Instant::now();
         self.before = before;
         let window = self.main.0 as usize;
-        let renames = self.state.bulk() && plan.settings.on(Flag::BulkRename);
         std::thread::spawn(move || {
             let post = |m: u32, w: usize, l: isize| unsafe {
                 PostMessageW(Some(HWND(window as _)), m, WPARAM(w), LPARAM(l)).is_ok()
             };
             let shown = AtomicU32::new(0);
-            if renames {
-                let pairs: Vec<_> = files.iter().zip(engine::bulk::names(&files, &plan.settings)).map(|(f, n)| (f.clone(), f.with_file_name(n.1))).collect();
-                for (i, done) in engine::bulk::rename(&pairs).into_iter().enumerate() {
-                    // A file that keeps its name is not a result.
-                    let done = done.map(|new| engine::Outcome { files: if new == pairs[i].0 { vec![] } else { vec![new] }, note: None });
-                    let raw = Box::into_raw(Box::new(Event::Done(i, done)));
-                    if !post(WM_FILE_DONE, 0, raw as isize) {
-                        drop(unsafe { Box::from_raw(raw) });
-                    }
-                }
-                post(WM_BATCH_DONE, 0, 0);
-                return;
-            }
             if merge {
                 let progress = |p: f32| {
                     let p = (p.clamp(0.0, 1.0) * 200.0) as u32;
@@ -2862,28 +2800,6 @@ impl Ui {
             });
             post(WM_BATCH_DONE, 0, 0);
         });
-        self.redraw();
-    }
-
-    /// Gives the renamed files their old names back.
-    fn undo_rename(&mut self) {
-        let back: Vec<_> = std::mem::take(&mut self.state.renamed).into_iter().map(|(old, new)| (new, old)).collect();
-        let done = engine::bulk::rename(&back);
-        let (moved, left): (Vec<_>, Vec<_>) = back.into_iter().zip(done).partition(|d| d.1.is_ok());
-        let moved: Vec<_> = moved.into_iter().map(|m| m.0).collect();
-        self.options_changed();
-        let s = &mut self.state;
-        s.follow(&moved);
-        s.recent.retain(|r| !moved.iter().any(|m| m.0 == r.path));
-        // The user can try the others again.
-        s.renamed = left.iter().map(|((new, old), _)| (old.clone(), new.clone())).collect();
-        s.status = match left.into_iter().find_map(|l| l.1.err()) {
-            Some(problem) => Status::Failed(problem),
-            None => Status::Done(format!("{} file{} got the old name back", moved.len(), if moved.len() == 1 { "" } else { "s" })),
-        };
-        if self.state.settings.on(Flag::Remember) {
-            save_recent(&self.state.recent);
-        }
         self.redraw();
     }
 
@@ -2936,14 +2852,6 @@ impl Ui {
     fn batch_done(&mut self) -> Option<Later> {
         let cancelled = self.state.running.as_ref().is_some_and(|c| c.load(Ordering::Relaxed));
         self.state.finish();
-        if self.state.bulk() && self.state.settings.on(Flag::BulkRename) {
-            let s = &mut self.state;
-            let moved: Vec<_> = s.files.iter().zip(&s.made).filter_map(|(old, new)| Some((old.clone(), new.clone()?))).collect();
-            if !moved.is_empty() {
-                s.follow(&moved);
-                s.renamed = moved;
-            }
-        }
         if cancelled && self.state.results.is_empty() {
             self.state.status = Status::Failed(engine::CANCELLED.into());
         }
@@ -3012,14 +2920,8 @@ fn finish(hwnd: HWND, later: Option<Option<Later>>) {
                         Tool::Convert => true,
                         Tool::Compress => can_shrink(f, &e),
                         Tool::Merge => engine::merge::kind(f, &e).is_some(),
-                        Tool::Bulk => true,
                     });
-                    if tool == Tool::Bulk {
-                        // Every file can get a new name.
-                        ("All files", vec!["*"])
-                    } else {
-                        ("All formats", shown.flat_map(|f| f.exts).copied().collect())
-                    }
+                    ("All formats", shown.flat_map(|f| f.exts).copied().collect())
                 }
             };
             if let Ok(files) = pick(hwnd, Some(pattern), true) {
@@ -3071,17 +2973,6 @@ fn finish(hwnd: HWND, later: Option<Option<Later>>) {
                 }
                 ui.save_settings();
             });
-        }
-        Some(Later::PickLogo) => {
-            let exts = FORMATS.iter().filter(|f| f.cat == crate::formats::Cat::Image);
-            let pattern = ("Images", exts.flat_map(|f| f.exts).copied().collect());
-            if let Some(path) = pick(hwnd, Some(pattern), false).ok().and_then(|mut f| f.pop()) {
-                with(|ui| {
-                    ui.state.settings.set_text(Text::Logo, path.display().to_string());
-                    ui.save_settings();
-                    ui.options_changed();
-                });
-            }
         }
         Some(Later::PickPaint(paint)) => {
             let now = with(|ui| {

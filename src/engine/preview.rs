@@ -241,7 +241,6 @@ fn sample(
                     work: work.0.clone(),
                     settings: &plan.settings,
                     options: &options,
-                    edits: None,
                     cancel,
                     progress: &nothing,
                 };
@@ -258,7 +257,6 @@ fn sample(
                     work: work.0.clone(),
                     settings: &plan.settings,
                     options: &options,
-                    edits: None,
                     cancel,
                     progress: &nothing,
                 };

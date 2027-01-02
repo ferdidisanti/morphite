@@ -2,7 +2,7 @@
 
 use super::draft::At;
 use super::ink::{self, Ink};
-use super::merge::{Item, Touch};
+use super::merge::{Item, SPEEDS, Touch};
 use super::{Job, Res, process};
 use crate::formats::Family;
 use crate::settings::{Flag, Num, Paint, Settings};
@@ -229,9 +229,6 @@ fn run(job: &Job, seconds: f64, args: &[String], out: &Path) -> Res<()> {
         }
     }
     cmd.arg(out);
-    if job.edits.is_some_and(|e| e.filter.contains(super::bulk::MARK)) {
-        cmd.current_dir(&job.work);
-    }
     let progress = job.progress;
     process::run(job, &mut cmd, |line| {
         if let Some(us) = line.strip_prefix("out_time_us=").and_then(|v| v.parse::<f64>().ok())
@@ -534,7 +531,6 @@ impl Wish {
         if let Some(scale) = user_scale(job.options, size) {
             filter.push(scale);
         }
-        filter.extend(job.edits.map(|e| e.filter.clone()).filter(|f| !f.is_empty()));
         let rate = quality_rate(job, job.quality());
         let sounds = || p.streams.iter().filter(|s| s.kind == Kind::Audio);
         let large = |s: &Stream| is_lossless_audio(&s.codec) || bit_rate(&s.line).is_some_and(|r| r > 200);
@@ -929,11 +925,10 @@ pub fn animation(job: &Job) -> Res<Option<String>> {
         _ => job.quality(),
     };
     let write = |side: u32| {
-        let edits = job.edits.map(|e| e.filter.clone()).filter(|f| !f.is_empty());
-        let scale = if side < full { format!("{},", longest(side)) } else { edits.map_or(String::new(), |e| e + ",") };
+        let scale = if side < full { format!("{},", longest(side)) } else { String::new() };
         let mut a = input(job.src);
-        if !scale.is_empty() && matches!(job.to.id, "png" | "webp") {
-            a.extend(["-vf".into(), scale.trim_end_matches(',').into()]);
+        if side < full && matches!(job.to.id, "png" | "webp") {
+            a.extend(["-vf".into(), longest(side)]);
         }
         a.extend(match job.to.id {
             "png" => strings(&["-f", "apng", "-plays", "0"]),
@@ -1040,6 +1035,19 @@ pub fn still_avif(job: &Job, png: &Path, has_alpha: bool, quality: u32, out: &Pa
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn speed_and_volume() {
+        let clip = |speed, loud| Clip { start: 0.0, len: 1.0, cut: false, gain: 0.0, speed, loud, goes_on: false, rise: 0.0, fall: 0.0 };
+        let product = |f: String| f.split(',').filter_map(|p| p.strip_prefix("atempo=")?.parse::<f64>().ok()).product::<f64>();
+        for speed in [0.1, 0.5, 0.75, 1.0, 1.8, 2.0, 5.0, 10.0, 30.0] {
+            assert!((product(clip(speed, 1.0).tempo()) - speed).abs() < 1e-4, "{speed}");
+        }
+        assert_eq!(clip(1.0, 1.0).tempo() + &clip(1.0, 1.0).volume(), "");
+        let gain = |volume| Touch { volume, ..Default::default() }.gain();
+        assert_eq!((gain(super::super::merge::SILENT), gain(0), gain(200)), (0.0, 1.0, 10.0));
+        assert_eq!(clip(1.0, gain(200)).volume(), "volume=10.000000,alimiter=limit=0.97:level=0,");
+    }
 
     #[test]
     fn shares_of_joined_clips() {
@@ -1181,7 +1189,7 @@ impl Clip {
             f += &format!("volume={:.2}dB,alimiter=limit=0.89:level=0,", self.gain);
         }
         if self.loud != 1.0 {
-            f += &format!("volume={:.3},", self.loud);
+            f += &format!("volume={:.6},", self.loud);
         }
         if self.loud > 1.0 {
             f += "alimiter=limit=0.97:level=0,";
@@ -1194,21 +1202,33 @@ impl Clip {
         if self.speed == 1.0 { String::new() } else { format!("setpts=PTS/{},", self.speed) }
     }
 
+    /// The same for the picture after `skim`, which already makes it faster.
+    fn slow(&self) -> String {
+        if self.speed < 1.0 { self.pace() } else { String::new() }
+    }
+
+    /// The pictures of a fast clip that the new video leaves out. Without them the other filters have less to do.
+    fn skim(&self, fps: &impl std::fmt::Display) -> String {
+        if self.speed > 1.0 { format!("{}fps={fps}:start_time=0,", self.pace()) } else { String::new() }
+    }
+
     fn tempo(&self) -> String {
-        match self.speed {
-            1.0 => String::new(),
-            // One filter goes down to half the speed.
-            s if s < 0.5 => format!("atempo=0.5,atempo={},", s / 0.5),
-            s => format!("atempo={s},"),
+        // One filter goes down to half the speed, and above double speed it would skip parts of the sound.
+        let (mut f, mut left) = (String::new(), self.speed);
+        while !(0.5..=2.0).contains(&left) {
+            let step = if left < 1.0 { 0.5 } else { 2.0 };
+            f += &format!("atempo={step},");
+            left /= step;
         }
+        if (left - 1.0).abs() > 1e-9 { f + &format!("atempo={left:.6},") } else { f }
     }
 }
 
 fn clips(items: &[Item], probes: &[Probe]) -> Res<Vec<Clip>> {
     let clip = |(i, p): (&Item, &Probe)| {
         let (start, end) = time_part(&i.part, p.seconds).map_err(|e| format!("{}: {e}", i.name()))?;
-        let speed = i.touch.speed.clamp(10, 1000) as f64 / 100.0;
-        Ok(Clip { start, len: (end - start) / speed, cut: start > 0.0 || end < p.seconds - 0.05, gain: 0.0, speed, loud: i.touch.volume.max(0) as f64 / 100.0, goes_on: false, rise: i.touch.rise.max(0) as f64 / 10.0, fall: i.touch.fall.max(0) as f64 / 10.0 })
+        let speed = i.touch.speed.clamp(SPEEDS.0, SPEEDS.1) as f64 / 100.0;
+        Ok(Clip { start, len: (end - start) / speed, cut: start > 0.0 || end < p.seconds - 0.05, gain: 0.0, speed, loud: i.touch.gain(), goes_on: false, rise: i.touch.rise.max(0) as f64 / 10.0, fall: i.touch.fall.max(0) as f64 / 10.0 })
     };
     let mut all = items.iter().zip(probes).map(clip).collect::<Res<Vec<_>>>()?;
     link(items, &mut all);
@@ -1284,7 +1304,7 @@ fn heard(item: &Item, clip: &mut Clip, level: bool, trim: bool, s: &Settings, ca
     }
     let from = crate::formats::detect(&item.path).ok_or("Unknown file type")?;
     let options = super::Options::default();
-    let job = Job { src: &item.path, from, to: from, stem: String::new(), work: PathBuf::new(), settings: s, options: &options, edits: None, cancel, progress: &|_| {} };
+    let job = Job { src: &item.path, from, to: from, stem: String::new(), work: PathBuf::new(), settings: s, options: &options, cancel, progress: &|_| {} };
     listen(&job, &item.path, clip, level, trim)?;
     let mut all = known();
     if all.len() >= 500 {
@@ -1513,6 +1533,9 @@ fn look_filter(item: &Item) -> String {
     if t.mirror {
         f += "hflip,";
     }
+    if t.flip {
+        f += "vflip,";
+    }
     if (t.light, t.contrast, t.vivid) != (0, 0, 0) {
         let part = |v: i32| v.clamp(-100, 100) as f64 / 100.0;
         f += &format!("eq=brightness={:.3}:contrast={:.3}:saturation={:.3},", part(t.light) * 0.4, 1.0 + part(t.contrast) * 0.7, 1.0 + part(t.vivid));
@@ -1534,13 +1557,6 @@ pub fn still(path: &Path, second: f64, height: u32) -> Option<image::DynamicImag
     cmd.args(["-v", "error", "-ss", &format!("{second:.3}")]).args(input(path));
     cmd.args(["-map", "0:v:0", "-frames:v", "1", "-vf", &format!("scale=-2:{height}"), "-f", "image2pipe", "-c:v", "bmp", "-"]);
     image::load_from_memory(&process::output(&mut cmd)?.0).ok()
-}
-
-/// The color matrix of a video that gets this height, and true if it has more than 8 bits.
-pub fn color_of(path: &Path, height: u32) -> (&'static str, bool) {
-    let line = probe_file(path).ok().and_then(|p| Some(p.video()?.line.clone())).unwrap_or_default();
-    let deep = ["p10", "p12", "p16", "p010"].iter().any(|t| line.contains(t));
-    (matrix(&line, height), deep)
 }
 
 /// The color matrix that a player expects from this video.
@@ -1884,7 +1900,7 @@ fn makers(path: &Path, p: &Probe, plan: &super::Plan, reached: Option<u32>, star
     if plan.to.is_none() && from.family == Family::Audio {
         options.kbps = if options.limit_bytes() > 0 { 0 } else { super::options::sound_rate(options.quality) };
     }
-    let job = Job { src: path, from, to, stem: String::new(), work: PathBuf::new(), settings: &plan.settings, options: &options, edits: None, cancel, progress: &nothing };
+    let job = Job { src: path, from, to, stem: String::new(), work: PathBuf::new(), settings: &plan.settings, options: &options, cancel, progress: &nothing };
     let first = |kind: Kind| p.streams.iter().find(|s| s.kind == kind);
     let args = |codec: Vec<String>, map: usize, form: &str| {
         let mut a = vec!["-ss".to_string(), format!("{start:.3}"), "-t".into(), format!("{seconds:.3}")];
@@ -2074,10 +2090,10 @@ fn merged_film(items: &[Item], s: &Settings, from: f64, seconds: f64, limit: u32
         let fps = merged_fps(&probes.iter().collect::<Vec<_>>(), s.num(Num::MergeFps)).min(PREVIEW_FPS);
         let mut graph = String::new();
         for (k, (i, skip)) in live.iter().enumerate() {
-            graph += &format!("[{k}:v:0]{}null[t{k}];", look_filter(&items[*i]));
+            graph += &format!("[{k}:v:0]{}{}null[t{k}];", clips[*i].skim(&fps), look_filter(&items[*i]));
             graph += &fill_frame(&format!("t{k}"), &format!("s{k}"), sizes[*i], size, Fill::new(s), &items[*i].touch);
             let len = clips[*i].len - skip;
-            let (dips, pace) = (comma(shifted(false, *skip, &dips("fade", *i))), clips[*i].pace());
+            let (dips, pace) = (comma(shifted(false, *skip, &dips("fade", *i))), clips[*i].slow());
             graph += &format!("[s{k}]{pace}fps={fps}:start_time=0,tpad=stop=-1:stop_mode=clone,trim=duration={len:.3},setpts=PTS-STARTPTS,settb=AVTB,format=yuv420p{dips}[v{k}];");
         }
         graph += &joined("v", "");
@@ -2202,10 +2218,10 @@ pub fn merge_video(job: &Job, items: &[Item]) -> Res<Option<String>> {
     let marks = chapters(job, &mut a, items.len(), items, &middle, end)?;
     let mut graph = String::new();
     for (i, (p, clip)) in probes.iter().zip(&clips).enumerate() {
-        let (turn, pace) = (look_filter(&items[i]), clip.pace());
+        let (turn, pace) = (look_filter(&items[i]), clip.slow());
         // Every clip gets the exact length that the sound and the fades count with.
         let exact = if clip.len > 0.0 { format!("tpad=stop=-1:stop_mode=clone,trim=duration={:.3},setpts=PTS-STARTPTS,", clip.len) } else { String::new() };
-        graph += &format!("[{i}:v:0]{turn}null[t{i}];");
+        graph += &format!("[{i}:v:0]{}{turn}null[t{i}];", clip.skim(&fps));
         graph += &fill_frame(&format!("t{i}"), &format!("s{i}"), sizes[i], (w, h), Fill::new(s), &items[i].touch);
         // Through black, each clip fades on its own and none overlap.
         let half = if join == 2 { (cross / 2.0).min(clip.len / 2.0) } else { 0.0 };
