@@ -7,7 +7,8 @@ use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::OnceLock;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
@@ -25,19 +26,32 @@ fn env_dir(var: &str) -> PathBuf {
     std::env::var_os(var).map(PathBuf::from).unwrap_or_default()
 }
 
-/// `ffmpeg.exe` next to this program, or else the one on PATH.
-pub fn ffmpeg() -> Option<&'static Path> {
-    static P: OnceLock<Option<PathBuf>> = OnceLock::new();
-    P.get_or_init(|| {
-        let beside = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.to_path_buf()));
-        let path = std::env::var_os("PATH").unwrap_or_default();
-        beside
-            .into_iter()
-            .chain(std::env::split_paths(&path).filter(|p| p.is_absolute()))
-            .map(|d| d.join("ffmpeg.exe"))
-            .find(|p| p.is_file())
-    })
-    .as_deref()
+/// The folder of this program.
+pub fn app_dir() -> PathBuf {
+    std::env::current_exe().ok().and_then(|e| Some(e.parent()?.to_path_buf())).unwrap_or_default()
+}
+
+/// The FFmpeg to use. The result is kept, because some conversions ask for it once per file.
+pub fn ffmpeg() -> Option<PathBuf> {
+    static LAST: Mutex<Option<PathBuf>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if !last.as_ref().is_some_and(|p| p.is_file()) {
+        *last = find_ffmpeg(&app_dir());
+    }
+    last.clone()
+}
+
+/// The FFmpeg that Morphite downloaded, then one in the folder `app`, then one on PATH, then one from winget.
+pub fn find_ffmpeg(app: &Path) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    [app.join(r"programs\ffmpeg"), app.to_path_buf()]
+        .into_iter()
+        .chain(std::env::split_paths(&path))
+        // A program that winget just installed is not on the PATH of programs that already run.
+        .chain([env_dir("LOCALAPPDATA").join(r"Microsoft\WinGet\Links")])
+        .filter(|p| p.is_absolute())
+        .map(|d| d.join("ffmpeg.exe"))
+        .find(|p| p.is_file())
 }
 
 pub fn edge() -> Option<PathBuf> {
@@ -47,9 +61,13 @@ pub fn edge() -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-/// A `LibreOffice` folder next to this program, or else the installed one.
 pub fn libreoffice() -> Option<PathBuf> {
-    let beside = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.join(r"LibreOffice\program")));
+    find_libreoffice(&app_dir())
+}
+
+/// The LibreOffice that Morphite downloaded, then a `LibreOffice` folder in `app`, then the installed one.
+pub fn find_libreoffice(app: &Path) -> Option<PathBuf> {
+    let beside = [app.join(r"programs\LibreOffice\program"), app.join(r"LibreOffice\program")];
     let usual = ["ProgramFiles", "ProgramFiles(x86)"].iter().map(|v| env_dir(v).join(r"LibreOffice\program"));
     beside.into_iter().chain(registered_libreoffice()).chain(usual).map(|d| d.join("soffice.exe")).find(|p| p.is_file())
 }
@@ -95,6 +113,27 @@ fn spawn(cmd: &mut Command) -> Res<(Child, Group)> {
         let child = cmd.spawn().map_err(err("Cannot start the helper program"))?;
         let _ = AssignProcessToJobObject(group.0, HANDLE(child.as_raw_handle()));
         Ok((child, group))
+    }
+}
+
+/// Runs a program to the end and calls `tick` four times per second. Returns the exit code and standard error.
+pub fn watch(cancel: &AtomicBool, cmd: &mut Command, mut tick: impl FnMut()) -> Res<(i32, String)> {
+    let (mut child, _group) = spawn(cmd.stdout(Stdio::null()))?;
+    loop {
+        if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+            let mut text = String::new();
+            if let Some(mut errors) = child.stderr.take() {
+                let _ = errors.read_to_string(&mut text);
+            }
+            return Ok((status.code().unwrap_or(-1), text));
+        }
+        if cancel.load(Ordering::Relaxed) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(super::CANCELLED.into());
+        }
+        tick();
+        std::thread::sleep(Duration::from_millis(250));
     }
 }
 

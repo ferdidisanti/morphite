@@ -1,8 +1,10 @@
 //! Draws the window and the menus. Each function also records which areas can be clicked.
 
 use super::gfx::{Align::*, Canvas, Color, Font::*, Rect, rect};
-use super::state::{Hit, Mark, Menu, MenuKind, State, Status, ago, file_size};
+use super::state::{Choice, FOLDER_ACTIONS, Hit, Mark, Menu, MenuKind, Phase, Setup, State, Status, Task, ago, file_size};
 use crate::engine::engines;
+use crate::engine::parts::Part;
+use crate::engine::setup::app_dir;
 use crate::formats::{Cat, Fmt, Quality, detect, quality};
 use crate::settings::{Flag, Num, Paint};
 
@@ -26,6 +28,7 @@ pub mod glyph {
     pub const KEYBOARD: char = '\u{E765}';
     pub const INFO: char = '\u{E946}';
     pub const UNDO: char = '\u{E7A7}';
+    pub const DOWNLOAD: char = '\u{E896}';
     pub const WARNING: char = '\u{E7BA}';
 }
 
@@ -53,6 +56,8 @@ const BLACK: Color = Color(0.0, 0.0, 0.0, 1.0);
 pub const TITLE_HEIGHT: f32 = 44.0;
 pub const MENU_SIZE: (f32, f32) = (600.0, 424.0);
 pub const FONT_MENU_SIZE: (f32, f32) = (300.0, 380.0);
+pub const FOLDER_MENU_SIZE: (f32, f32) = (176.0, 4.0 * FOLDER_ROW + 12.0);
+const FOLDER_ROW: f32 = 32.0;
 pub const ROW: f32 = 38.0;
 const SIDEBAR: f32 = 216.0;
 const PANEL: f32 = 268.0;
@@ -66,7 +71,10 @@ pub const FILE_ROW: f32 = 28.0;
 
 /// The part of a menu that shows the rows.
 pub fn list_area(kind: MenuKind) -> Rect {
-    if kind == MenuKind::Font {
+    if kind == MenuKind::Folder {
+        // As high as its rows, so it never scrolls.
+        rect(0.0, 0.0, FOLDER_MENU_SIZE.0, FOLDER_ACTIONS.len() as f32 * ROW)
+    } else if kind == MenuKind::Font {
         rect(0.0, HEADER + 6.0, FONT_MENU_SIZE.0, FONT_MENU_SIZE.1 - HEADER - 12.0)
     } else {
         rect(RAIL, HEADER + 6.0, LIST, MENU_SIZE.1 - HEADER - FOOTER - 12.0)
@@ -202,9 +210,19 @@ pub fn main_window(c: &mut Canvas, s: &mut State, maximized: bool, hits: &mut Hi
     let side = if s.settings.on(Flag::Sidebar) && c.w >= 620.0 { SIDEBAR } else { 0.0 };
     let details = s.settings.on(Flag::Panel) && c.w >= side + PANEL + 420.0;
     let right = c.w - if details { PANEL + 24.0 } else { 0.0 };
+    let mut noted = s.noted();
+    if !details {
+        // The note covers other things here, so it shows one program at a time.
+        noted.truncate(1);
+    }
+    let note_h = if noted.is_empty() { 0.0 } else { noted.len() as f32 * NOTE_ITEM + NOTE_END };
     center(c, s, hits, rect(side, 0.0, right - side, c.h));
     if details {
-        details_panel(c, s, hits, rect(c.w - PANEL - 14.0, TITLE_HEIGHT + 4.0, PANEL, c.h - TITLE_HEIGHT - 18.0));
+        let free = c.h - TITLE_HEIGHT - 18.0 - if note_h > 0.0 { note_h + 10.0 } else { 0.0 };
+        details_panel(c, s, hits, rect(c.w - PANEL - 14.0, TITLE_HEIGHT + 4.0, PANEL, free));
+    }
+    if note_h > 0.0 {
+        note(c, s, hits, &noted, rect(c.w - PANEL - 14.0, c.h - note_h - 14.0, PANEL, note_h));
     }
     sidebar(c, s, hits, side);
 
@@ -213,17 +231,251 @@ pub fn main_window(c: &mut Canvas, s: &mut State, maximized: bool, hits: &mut Hi
         settings_window(c, s, hits);
     }
 
-    let mut x = c.w - 44.0;
-    for (icon, hit) in [
-        (glyph::CLOSE, Hit::Close),
-        (if maximized { glyph::RESTORE } else { glyph::MAXIMIZE }, Hit::Maximize),
-        (glyph::MINIMIZE, Hit::Minimize),
-    ] {
-        icon_button(c, hits, rect(x, 8.0, 36.0, 28.0), icon, 10.0, hit);
-        x -= 40.0;
-    }
+    let size = if maximized { glyph::RESTORE } else { glyph::MAXIMIZE };
+    let x = window_buttons(c, hits, &[(glyph::CLOSE, Hit::Close), (size, Hit::Maximize), (glyph::MINIMIZE, Hit::Minimize)]);
     if s.page.is_none() {
-        layout_button(c, hits, rect(x - 6.0, 8.0, 36.0, 28.0), true, details, Hit::Toggle(Flag::Panel));
+        layout_button(c, hits, rect(x - 44.0, 8.0, 36.0, 28.0), true, details, Hit::Toggle(Flag::Panel));
+    }
+}
+
+/// Draws the buttons of the window from right to left. They touch the edges, so that the mouse finds
+/// them when it hits the corner of the screen. Returns where they start.
+fn window_buttons(c: &mut Canvas, hits: &mut Hits, buttons: &[(char, Hit)]) -> f32 {
+    let mut x = c.w;
+    for (icon, hit) in buttons {
+        x -= 46.0;
+        let r = rect(x, 0.0, 46.0, TITLE_HEIGHT);
+        let hover = hits.add(r, *hit);
+        if hover {
+            c.fill(r, 0.0, c.t.ink(0.10));
+        }
+        c.icon(*icon, r, 10.0, c.t.ink(if hover { TEXT } else { DIM }));
+    }
+    x
+}
+
+const NOTE_ITEM: f32 = 112.0;
+const NOTE_END: f32 = 38.0;
+
+/// The note in the corner about programs that are missing.
+fn note(c: &mut Canvas, s: &State, hits: &mut Hits, parts: &[Part], r: Rect) {
+    hits.add(r, Hit::Modal);
+    c.fill(r, c.t.radius, c.t.base.mix(c.t.ink, 0.07));
+    c.stroke(r, c.t.radius, c.t.ink(0.16));
+    let (x, w) = (r.x + 16.0, r.w - 32.0);
+    let mut y = r.y;
+    for &part in parts {
+        let name = part.name();
+        let (title, about) = match &s.tasks[part as usize] {
+            Task::Idle => (format!("{name} is missing"), format!("{} {}.", part.loss(), part.size())),
+            Task::Working { step, part, .. } => (format!("Installing {name}"), task_text(step, *part)),
+            Task::Failed(e) => (format!("{name} is not installed"), format!("{e}.")),
+        };
+        c.text(&title, rect(x, y + 10.0, w, 22.0), Medium, 13.0, Left, c.t.ink(TEXT));
+        c.paragraph(&about, rect(x, y + 32.0, w, 48.0), 12.0, c.t.ink(DIM));
+        let (right, line) = (r.x + r.w - 14.0, y + 80.0);
+        if let Task::Working { part: done, .. } = &s.tasks[part as usize] {
+            progress_bar(c, rect(x, y + 60.0, w, 3.0), *done);
+            button(c, hits, right, line, "Cancel", Hit::StopPart(part));
+        } else {
+            let again = matches!(s.tasks[part as usize], Task::Failed(_));
+            let text = if again { "Try again" } else { "Install" };
+            let used = main_button(c, hits, right, line, text, true, Hit::InstallPart(part));
+            button(c, hits, right - used - 8.0, line, "No", Hit::SkipPart(part));
+        }
+        y += NOTE_ITEM;
+        c.fill(rect(r.x, y + 5.0, r.w, 1.0), 0.0, c.t.ink(0.08));
+    }
+    let hide = rect(x - 8.0, y + 9.0, c.measure("Don't show again", Regular, 12.0) + 18.0, 26.0);
+    let hover = hits.add(hide, Hit::HideNote);
+    c.text("Don't show again", hide.inset(8.0, 0.0), Regular, 12.0, Left, c.t.ink(if hover { TEXT } else { DIM }));
+}
+
+fn task_text(step: &str, part: f32) -> String {
+    if part > 0.0 && step != "Checking" { format!("{step}, {}%", (part * 100.0) as u32) } else { step.into() }
+}
+
+fn progress_bar(c: &Canvas, r: Rect, part: f32) {
+    c.fill(r, r.h / 2.0, c.t.ink(0.14));
+    c.fill(rect(r.x, r.y, r.w * part.clamp(0.0, 1.0), r.h), r.h / 2.0, c.t.accent);
+}
+
+/// A button in the accent color. Returns its width.
+fn main_button(c: &mut Canvas, hits: &mut Hits, right: f32, y: f32, text: &str, ready: bool, hit: Hit) -> f32 {
+    let w = c.measure(text, Medium, 12.5) + 30.0;
+    let r = rect(right - w, y, w, 30.0);
+    let hover = ready && hits.add(r, hit);
+    let fill = match (ready, hover) {
+        (false, _) => c.t.ink(0.10),
+        (_, true) => c.t.accent.mix(c.t.ink, 0.15),
+        _ => c.t.accent,
+    };
+    c.fill(r, small_radius(c), fill);
+    let ink = if ready { c.t.accent.contrast() } else { c.t.ink(FAINT) };
+    c.text(text, r, Medium, 12.5, Center, ink);
+    w
+}
+
+pub const SETUP_WIDTH: f32 = 560.0;
+const SETUP_TOP: f32 = 118.0;
+const SETUP_ROW: f32 = 74.0;
+
+/// The height of the installer or the uninstaller window.
+pub fn setup_height(setup: &Setup) -> f32 {
+    SETUP_TOP + setup.items.len() as f32 * SETUP_ROW + 70.0
+}
+
+/// Draws the installer and the uninstaller.
+pub fn setup_window(c: &mut Canvas, s: &State, hits: &mut Hits) {
+    let Some(setup) = &s.setup else { return };
+    background(c, s, rect(0.0, 0.0, c.w, c.h));
+    let (x, w) = (24.0, c.w - 48.0);
+    let (title, about) = match (&setup.phase, setup.uninstall) {
+        (Phase::Choose, false) => ("Install Morphite", "It converts files on this PC and uploads nothing."),
+        (Phase::Choose, true) => ("Uninstall Morphite", "Choose what to delete. This cannot be undone."),
+        (Phase::Working(..), false) => ("Installing Morphite", "Programs are downloaded from their makers and checked."),
+        (Phase::Working(..), true) => ("Uninstalling Morphite", ""),
+        (Phase::Done, false) => ("Morphite is ready", "You find it in the Start menu."),
+        (Phase::Done, true) if setup.on(Choice::Program) => ("Morphite is uninstalled", "Your converted files are still there."),
+        (Phase::Done, true) => ("Done", "Morphite itself is still installed."),
+        (Phase::Failed(_), false) => ("Morphite is not installed", ""),
+        (Phase::Failed(_), true) => ("Some things are still there", ""),
+    };
+    c.text(title, rect(x, 44.0, w, 34.0), Medium, 22.0, Center, c.t.ink(TEXT));
+    c.text(about, rect(x, 80.0, w, 22.0), Regular, 13.0, Center, c.t.ink(DIM));
+
+    let card = rect(x, SETUP_TOP, w, c.h - SETUP_TOP - 70.0);
+    panel(c, card, 0.05);
+    let (left, inner) = (card.x + 18.0, card.w - 36.0);
+    let right = card.x + card.w;
+    let line = c.h - 50.0;
+    match &setup.phase {
+        Phase::Choose => {
+            for (i, item) in setup.items.iter().enumerate() {
+                let y = card.y + i as f32 * SETUP_ROW;
+                if i > 0 {
+                    c.fill(rect(card.x, y, card.w, 1.0), 0.0, c.t.ink(0.08));
+                }
+                let mut room = inner;
+                if let Some(on) = item.on {
+                    toggle(c, hits, right - 18.0, y + 27.0, on, Hit::SetupToggle(i));
+                    hits.areas.pop();
+                    hits.add(rect(card.x, y, card.w, SETUP_ROW), Hit::SetupToggle(i));
+                    room -= 56.0;
+                } else if item.choice == Choice::Folder {
+                    room -= 16.0 + button(c, hits, right - 18.0, y + 22.0, "Change", Hit::SetupFolder);
+                }
+                c.text(item.title, rect(left, y + 9.0, room, 22.0), Medium, 13.5, Left, c.t.ink(TEXT));
+                c.paragraph(&item.about, rect(left, y + 31.0, room, 36.0), 12.0, c.t.ink(DIM));
+            }
+            let text = if setup.uninstall { "Uninstall" } else { "Install" };
+            let used = main_button(c, hits, right, line, text, setup.ready(), Hit::SetupGo);
+            button(c, hits, right - used - 10.0, line, "Cancel", Hit::Close);
+        }
+        Phase::Working(step, part) => {
+            let y = card.y + card.h / 2.0 - 20.0;
+            c.text(&task_text(step, *part), rect(left, y, inner, 24.0), Regular, 14.0, Center, c.t.ink(TEXT));
+            progress_bar(c, rect(left + 40.0, y + 34.0, inner - 80.0, 4.0), *part);
+            let download = !setup.uninstall && !step.starts_with("Copying");
+            if download && *step != "Stopping" {
+                let hint = "Morphite is in place. You can also add this later in the settings.";
+                c.text(hint, rect(left, y + 52.0, inner, 22.0), Regular, 12.0, Center, c.t.ink(FAINT));
+                button(c, hits, right, line, "Skip", Hit::SetupStop);
+            }
+        }
+        Phase::Done | Phase::Failed(_) => {
+            let failed = if let Phase::Failed(e) = &setup.phase { Some(e) } else { None };
+            let mut y = card.y + 16.0;
+            for text in failed.into_iter().chain(&setup.problems) {
+                c.icon(glyph::WARNING, rect(left, y, 20.0, 20.0), 13.0, c.t.status(WARM));
+                c.paragraph(&format!("{text}."), rect(left + 30.0, y + 1.0, inner - 30.0, 54.0), 13.0, c.t.ink(TEXT));
+                y += 62.0;
+            }
+            if failed.is_none() && setup.problems.is_empty() {
+                let middle = rect(card.x, card.y, card.w, card.h);
+                c.icon(glyph::CHECK, middle, 40.0, c.t.status(GREEN));
+            } else if failed.is_none() {
+                let hint = "You can add missing programs later in the settings.";
+                c.text(hint, rect(left + 30.0, y, inner - 30.0, 22.0), Regular, 12.5, Left, c.t.ink(DIM));
+            }
+            let next = match (failed, setup.uninstall) {
+                (Some(_), _) => Some("Try again"),
+                (None, false) => Some("Open Morphite"),
+                _ => None,
+            };
+            if let Some(text) = next {
+                let used = main_button(c, hits, right, line, text, true, Hit::SetupGo);
+                button(c, hits, right - used - 10.0, line, "Close", Hit::Close);
+            } else {
+                main_button(c, hits, right, line, "Close", true, Hit::Close);
+            }
+        }
+    }
+    window_buttons(c, hits, &[(glyph::CLOSE, Hit::Close), (glyph::MINIMIZE, Hit::Minimize)]);
+}
+
+/// Draws the right-click menu of a folder.
+pub fn folder_menu(c: &mut Canvas, s: &State, menu: &Menu, hits: &mut Hits) {
+    menu_background(c, s);
+    for (i, text) in FOLDER_ACTIONS.iter().enumerate() {
+        let r = rect(6.0, 6.0 + i as f32 * FOLDER_ROW, c.w - 12.0, FOLDER_ROW);
+        let possible = match i {
+            1 => s.folder_menu > 0,
+            2 => s.folder_menu + 1 < s.settings.folders.len(),
+            _ => true,
+        };
+        hits.add(r, Hit::Row(i));
+        if i == menu.selected && possible {
+            c.fill(r, 6.0, c.t.ink(0.10));
+        }
+        let icon = ['\u{E838}', '\u{E72B}', '\u{E72A}', '\u{E74D}'][i];
+        let ink = c.t.ink(if possible { TEXT } else { 0.28 });
+        c.icon(icon, rect(r.x + 8.0, r.y, 18.0, r.h), 12.0, ink);
+        c.text(text, rect(r.x + 36.0, r.y, r.w - 40.0, r.h), Regular, 13.0, Left, ink);
+    }
+}
+
+/// Places the folders below the drop area in rows. The last one is the plus button.
+fn place_chips(c: &mut Canvas, names: &[String], width: f32) -> (Vec<Rect>, f32) {
+    let (mut x, mut y) = (0.0, 0.0);
+    let mut places = vec![];
+    for i in 0..=names.len() {
+        let w = if i < names.len() { (c.measure(&names[i], Regular, 12.5) + 44.0).min(200.0) } else { CHIP };
+        if x > 0.0 && x + w > width {
+            x = 0.0;
+            y += CHIP + 6.0;
+        }
+        places.push(rect(x, y, w, CHIP));
+        x += w + 6.0;
+    }
+    (places, y + CHIP)
+}
+
+const CHIP: f32 = 30.0;
+
+/// Draws the folders. A click picks one, a right click opens its menu, and dragging moves it.
+fn folder_chips(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, names: &[String], places: &[Rect]) {
+    for (i, place) in places.iter().enumerate() {
+        let r = rect(x + place.x, y + place.y, place.w, place.h);
+        let Some(name) = names.get(i) else {
+            let hover = hits.add(r, Hit::AddFolder);
+            c.fill(r, small_radius(c), c.t.ink(if hover { 0.12 } else { 0.05 }));
+            c.icon(glyph::ADD, r, 11.0, c.t.ink(if hover { TEXT } else { DIM }));
+            continue;
+        };
+        let selected = match i {
+            0 => s.settings.out_dir.is_none(),
+            _ => s.settings.out_dir.as_ref() == s.settings.folders.get(i - 1),
+        };
+        let hover = hits.add(r, Hit::Folder(i));
+        let held = s.folder_drag.as_ref().is_some_and(|d| d.moved && d.index == i);
+        c.fill(r, small_radius(c), if selected { c.t.accent.alpha(0.26) } else { c.t.ink(if hover { 0.12 } else { 0.05 }) });
+        if held {
+            c.stroke(r, small_radius(c), c.t.accent);
+        }
+        let ink = c.t.ink(if selected || hover { TEXT } else { DIM });
+        c.icon(glyph::FOLDER, rect(r.x + 9.0, r.y, 18.0, r.h), 13.0, ink);
+        c.text(name, rect(r.x + 33.0, r.y, r.w - 41.0, r.h), Regular, 12.5, Left, ink);
     }
 }
 
@@ -272,8 +524,8 @@ fn sidebar(c: &mut Canvas, s: &State, hits: &mut Hits, width: f32) {
     icon_button(c, hits, rect(8.0, y, 34.0, 30.0), glyph::SETTINGS, 15.0, Hit::Settings(0));
     if width > 0.0 {
         icon_button(c, hits, rect(48.0, y, 34.0, 30.0), glyph::FOLDER, 15.0, Hit::OpenFolder);
-        icon_button(c, hits, rect(88.0, y, 34.0, 30.0), glyph::KEYBOARD, 15.0, Hit::Settings(5));
-        icon_button(c, hits, rect(128.0, y, 34.0, 30.0), glyph::INFO, 15.0, Hit::Settings(6));
+        icon_button(c, hits, rect(88.0, y, 34.0, 30.0), glyph::KEYBOARD, 15.0, Hit::Settings(6));
+        icon_button(c, hits, rect(128.0, y, 34.0, 30.0), glyph::INFO, 15.0, Hit::Settings(7));
     }
 }
 
@@ -309,8 +561,13 @@ fn side_row(
 fn center(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
     let w = (area.w - 48.0).min(580.0);
     let x = (area.x + (area.w - w) / 2.0).round();
-    let drop_h = 168.0;
-    let total = 46.0 + 20.0 + 62.0 + 12.0 + drop_h + 36.0;
+    let mut names = vec!["Original folder".to_string()];
+    names.extend(s.folder_names());
+    let (places, chips_h) = place_chips(c, &names, w);
+    // A low window gets a lower drop area.
+    let rest = 46.0 + 20.0 + 62.0 + 12.0 + 12.0 + chips_h + 32.0;
+    let drop_h = (c.h - TITLE_HEIGHT - rest - 8.0).clamp(116.0, 168.0);
+    let total = rest + drop_h;
     let mut y = ((c.h - total) / 2.0).max(TITLE_HEIGHT).round();
     c.text("What should we convert?", rect(x, y, w, 46.0), Regular, 28.0, Center, c.t.ink(TEXT));
     y += 66.0;
@@ -354,7 +611,7 @@ fn center(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
     let hover = hits.add(drop, Hit::AddFiles) && !running;
     c.fill(drop, c.t.radius, c.t.base.mix(c.t.ink, if hover { 0.08 } else { 0.035 }).alpha(c.t.panel));
     c.dashes(drop, c.t.radius, if hover { c.t.accent } else { c.t.ink(0.24) });
-    let (mid, top) = (x + w / 2.0, y + 34.0);
+    let (mid, top) = (x + w / 2.0, y + (drop_h - 100.0) / 2.0);
     if s.files.is_empty() {
         drop_icon(c, mid, top, if hover { c.t.accent.mix(c.t.ink, 0.35) } else { c.t.ink(DIM) });
         c.text("Drop files here", rect(x, top + 52.0, w, 24.0), Medium, 15.0, Center, c.t.ink(TEXT));
@@ -370,31 +627,33 @@ fn center(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
             icon_button(c, hits, rect(x + w - 38.0, y + 8.0, 30.0, 30.0), glyph::REMOVE, 10.0, Hit::ClearFiles);
         }
     }
-    y += drop_h + 8.0;
+    y += drop_h + 12.0;
 
     // Where files go, and what happened.
-    let place = s.folder_label();
-    let place_w = c.measure(&place, Regular, 12.5).min(200.0);
-    let folder = rect(x, y, place_w + 38.0, 28.0);
-    let hover = hits.add(folder, Hit::Settings(4));
-    let ink = c.t.ink(if hover { TEXT } else { DIM });
-    c.icon(glyph::FOLDER, rect(folder.x + 6.0, y, 18.0, 28.0), 13.0, ink);
-    c.text(&place, rect(folder.x + 30.0, y, place_w + 4.0, 28.0), Regular, 12.5, Left, ink);
-    let left = folder.x + folder.w + 12.0;
-    let status = rect(left, y, x + w - 8.0 - left, 28.0);
+    folder_chips(c, s, hits, x, y, &names, &places);
+    y += chips_h + 6.0;
+    let status = rect(x, y, w, 26.0);
     match &s.status {
-        Status::Idle => {}
+        Status::Idle => {
+            if let Hit::Folder(i) = hits.hover {
+                let text = match i {
+                    0 => "New files go next to the original files".into(),
+                    _ => s.settings.folders.get(i - 1).map(|f| f.display().to_string()).unwrap_or_default(),
+                };
+                c.text(&text, status, Regular, 12.5, Center, c.t.ink(FAINT));
+            }
+        }
         Status::Working { done, total, progress } => {
             let percent = (progress * 100.0) as u32;
             let text = if *total > 1 { format!("{} of {total}  {percent}%", done + 1) } else { format!("{percent}%") };
-            c.text(&text, status, Regular, 12.5, Right, c.t.ink(DIM));
+            c.text(&text, status, Regular, 12.5, Center, c.t.ink(DIM));
         }
         Status::Done(text) => {
             let hover = hits.add(status, Hit::Reveal);
             let ink = if hover { c.t.ink(TEXT) } else { c.t.status(GREEN) };
-            c.text(text, status, Regular, 12.5, Right, ink);
+            c.text(text, status, Regular, 12.5, Center, ink);
         }
-        Status::Failed(text) => c.text(text, status, Regular, 12.5, Right, c.t.status(WARM)),
+        Status::Failed(text) => c.text(text, status, Regular, 12.5, Center, c.t.status(WARM)),
     }
 }
 
@@ -764,24 +1023,29 @@ enum Control {
     Folder,
     Button(String, Hit),
     Text(String),
+    /// Text, then a button.
+    Both(String, &'static str, Hit),
 }
 
 struct Row {
     title: &'static str,
-    about: &'static str,
+    about: std::borrow::Cow<'static, str>,
     control: Control,
 }
 
 fn row(title: &'static str, about: &'static str, control: Control) -> Row {
-    Row { title, about, control }
+    Row { title, about: about.into(), control }
 }
 
-pub const PAGES: [(char, &str); 7] = [
+/// The page that shows FFmpeg and LibreOffice.
+pub const PROGRAMS: usize = 5;
+pub const PAGES: [(char, &str); 8] = [
     ('\u{E9E9}', "General"),
     ('\u{E790}', "Appearance"),
     ('\u{EB9F}', "Background"),
     ('\u{E8D2}', "Text and zoom"),
     ('\u{E8AB}', "Conversion"),
+    (glyph::DOWNLOAD, "Programs"),
     (glyph::KEYBOARD, "Shortcuts"),
     (glyph::INFO, "About"),
 ];
@@ -870,6 +1134,26 @@ fn page_rows(s: &State, page: usize) -> Vec<(&'static str, Vec<Row>)> {
             ("Speed", vec![row("Use less CPU", "Half of the threads, so other apps stay fast", Toggle(Flag::Quiet))]),
         ],
         5 => {
+            let e = engines();
+            let found = |ok: bool| Text(if ok { "Found" } else { "Not found" }.into());
+            let office: Vec<&str> =
+                [(e.word, "Word"), (e.excel, "Excel"), (e.powerpoint, "PowerPoint")].iter().filter(|o| o.0).map(|o| o.1).collect();
+            vec![
+                ("Programs that Morphite uses", vec![
+                    part_row(s, Part::Ffmpeg, "Video, audio and AVIF", e.ffmpeg),
+                    part_row(s, Part::LibreOffice, "Word, Excel and PowerPoint files", e.libreoffice),
+                    if office.is_empty() {
+                        row("Microsoft Office", "A paid program, so Morphite cannot install it", found(false))
+                    } else {
+                        row("Microsoft Office", "It can replace LibreOffice, see Conversion", Text(office.join(", ")))
+                    },
+                    row("Microsoft Edge", "Web pages, Markdown and text to PDF", found(e.edge)),
+                ]),
+                ("Note", vec![row("Tell me what is missing", "A note in the corner of the window", Toggle(Flag::ProgramsNote))]),
+                ("Uninstall", vec![row("Uninstall Morphite", "You choose what to delete", Button("Uninstall".into(), Hit::Uninstall))]),
+            ]
+        }
+        6 => {
             let key = |title, keys: &str| row(title, "", Text(keys.into()));
             vec![
                 ("Conversion", vec![
@@ -888,24 +1172,31 @@ fn page_rows(s: &State, page: usize) -> Vec<(&'static str, Vec<Row>)> {
             ]
         }
         _ => {
-            let e = engines();
-            let found = |title, about, ok: bool| row(title, about, Text(if ok { "Found" } else { "Not found" }.into()));
-            vec![
-                ("Morphite", vec![
-                    row("Version", "MIT license", Text(env!("CARGO_PKG_VERSION").into())),
-                    row("Privacy", "This program has no network code", Text("Works offline".into())),
-                ]),
-                ("Programs on this PC", vec![
-                    found("FFmpeg", "Video and audio", e.ffmpeg),
-                    found("Word", "Documents", e.word),
-                    found("Excel", "Workbooks", e.excel),
-                    found("PowerPoint", "Slides", e.powerpoint),
-                    found("LibreOffice", "Documents, sheets and slides", e.libreoffice),
-                    found("Edge", "Web pages and Markdown to PDF", e.edge),
-                ]),
-            ]
+            vec![("Morphite", vec![
+                row("Version", "MIT license", Text(env!("CARGO_PKG_VERSION").into())),
+                row("Privacy", "It goes online only when you click Install for a program", Text("Works offline".into())),
+            ])]
         }
     }
+}
+
+/// FFmpeg or LibreOffice on the Programs page.
+fn part_row(s: &State, part: Part, about: &'static str, found: bool) -> Row {
+    let control = match &s.tasks[part as usize] {
+        Task::Working { step: step @ "Removing", .. } => Control::Text((*step).into()),
+        Task::Working { step, part: done, .. } => Control::Both(task_text(step, *done), "Cancel", Hit::StopPart(part)),
+        _ if part.ours(&app_dir()) => {
+            let sure = s.confirm == Some(part);
+            Control::Button(if sure { "Click again to remove" } else { "Remove" }.into(), Hit::RemovePart(part))
+        }
+        _ if found => Control::Text("Found".into()),
+        Task::Failed(_) => Control::Button("Try again".into(), Hit::InstallPart(part)),
+        Task::Idle => {
+            Control::Both(part.size().into(), "Install", Hit::InstallPart(part))
+        }
+    };
+    let about = if let Task::Failed(e) = &s.tasks[part as usize] { e.clone() } else { about.into() };
+    Row { title: part.name(), about: about.into(), control }
 }
 
 /// Says when the chosen program is missing and the other one does the work.
@@ -915,7 +1206,7 @@ fn office_note(set: &crate::settings::Settings) -> &'static str {
     match (set.num(Num::Office), e.libreoffice, office) {
         (0, false, true) => "LibreOffice is not installed, so Office is used",
         (1, true, false) => "Office is not installed, so LibreOffice is used",
-        (_, false, false) => "Install LibreOffice to convert these files",
+        (_, false, false) => "Install LibreOffice on the Programs page first",
         (0, ..) => "Open source, made by The Document Foundation",
         _ => "Uses the Office programs on this PC",
     }
@@ -960,7 +1251,7 @@ fn settings_window(c: &mut Canvas, s: &mut State, hits: &mut Hits) {
     let (x, inner) = (r.x + NAV + 24.0, r.w - NAV - 48.0);
     c.text(PAGES[page].1, rect(x, r.y + 12.0, 240.0, 30.0), Medium, 15.0, Left, c.t.ink(TEXT));
     icon_button(c, hits, rect(r.x + r.w - 42.0, r.y + 11.0, 32.0, 30.0), glyph::REMOVE, 12.0, Hit::CloseSettings);
-    if page < 5 {
+    if page < 5 || page == 5 && !s.settings.on(Flag::ProgramsNote) {
         let text = "Restore defaults";
         let width = c.measure(text, Regular, 12.5) + 40.0;
         let button = rect(r.x + r.w - 50.0 - width, r.y + 11.0, width, 30.0);
@@ -1095,6 +1386,12 @@ fn setting(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect, item: &Row) 
                 s.font_anchor = rect(edge, y, w, 30.0);
             }
         }
+        Control::Both(text, label, hit) => {
+            let used = button(c, hits, right, y, label, *hit);
+            let w = c.measure(text, Regular, 12.5) + 2.0;
+            edge = right - used - 12.0 - w;
+            c.text(text, rect(edge, y, w, 30.0), Regular, 12.5, Right, c.t.ink(DIM));
+        }
         Control::Text(text) => {
             let w = c.measure(text, Regular, 13.0) + 2.0;
             edge = right - w;
@@ -1111,6 +1408,6 @@ fn setting(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect, item: &Row) 
         c.text(item.title, rect(r.x, r.y, w, r.h), Regular, 13.5, Left, c.t.ink(TEXT));
     } else {
         c.text(item.title, rect(r.x, r.y + 8.0, w, 21.0), Regular, 13.5, Left, c.t.ink(TEXT));
-        c.text(item.about, rect(r.x, r.y + 28.0, w, 19.0), Regular, 11.5, Left, c.t.ink(FAINT + 0.06));
+        c.text(&item.about, rect(r.x, r.y + 28.0, w, 19.0), Regular, 11.5, Left, c.t.ink(FAINT + 0.06));
     }
 }
