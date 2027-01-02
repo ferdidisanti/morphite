@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.15.0
+
+### New: options for Merge
+
+The details sidebar now has the options of Merge. Morphite keeps them for the next merge, and Reset sets them back.
+
+For each file, you can choose the pages (such as 1-3, 8) or a time (such as 0:05-1:20), and turn it by 90, 180 or 270 degrees. Audio files have no turn.
+
+- **PDF:** page size (as they are, the width of the first page, A4, Letter, A3, A5, Legal), orientation, margin from 0 to 50 mm, 1, 2 or 4 pages on a sheet, page numbers, alternate pages for scanned fronts and backs, a bookmark for each file, a contents page with links, and blank backs for two-sided printing.
+- **Video:** size, shape, frame rate, bars, blur or crop for videos of another shape, a crossfade or a fade through black, fade in and out, quality, chapters, the same loudness for all, and no sound.
+- **Audio:** a crossfade or silence between files, fade in and out, bit rate, chapters, the same loudness for all, and a cut of the silence at both ends.
+
+Videos and audio files are still copied without loss if all files match and no option changes them.
+
+### New: drag files and name the result
+
+Drag a file in Merge to change its place. A line shows where it lands. Type the name of the new file in the bar. Without a name, it is still the name of the first file with "-merged".
+
+The command line has `--name`, `--part`, `--turn` and `--set` for merges. The README explains them.
+
+### Fixed
+
+- Merging videos into WebM, or audio files into Opus, failed when the files had to be encoded again.
+- Links and bookmarks inside PDFs could stop working after a merge.
+
+### Limits
+
+- With 2 or 4 pages on a sheet, the links on the pages go away.
+- The contents page shows letters outside the Western alphabet as question marks.
+
+### Update from 0.14.0
+
+Your settings and your recent list stay. Close Morphite, then run the installer or replace the old `morphite.exe`.
+
+Not tested yet: real HEIC and camera RAW photos (only sample files with the same structure), PSD files from Photoshop, RAR and password-protected files.
+
 ## 0.14.0
 
 ### New: Merge
