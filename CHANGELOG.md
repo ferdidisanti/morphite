@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.44.0
+
+### New
+
+- Convert and Compress can give new files other names. Click the name below a file, in the details or at the top of the large preview, or press F2. An empty name brings the usual one back.
+- A gear at the top of every large preview opens a small menu with the color behind the file, its opacity and the blur of the window. These options were in the side panel before.
+
+### Changed
+
+- A click on blank space in the large preview goes back to the files. A click on the file keeps the preview open. Before, it was the other way around.
+- The bottom bar is a little higher (55 pixels instead of 44). It is still one row, and a small window can need two.
+- The mouse wheel and the page keys glide instead of jumping. "Smooth motion" in the settings turns this off.
+
+### Faster
+
+Times to draw one picture on the test computer, before and now:
+
+- The compare line: 5.3 ms, now 2.3 ms.
+- Scrolling the settings: 10 ms, now 3.3 ms.
+- Scrolling a PDF: 6.5 ms, now 3.4 ms.
+- The whole window: 17 ms, now 14 ms.
+
+The handles of the tone controls in the editors now stay under the mouse while you drag them. All animations are still there.
+
+### Update from 0.43.1
+
+Your settings, your colors, your presets and your recent list stay. Close Morphite, then run the installer or replace the old `morphite.exe`.
+
+Not tested yet: real HEIC and camera RAW photos (only sample files with the same structure), PSD files from Photoshop, RAR and password-protected files.
+
 ## 0.43.1
 
 ### Fixed
