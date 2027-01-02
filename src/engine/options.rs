@@ -119,6 +119,7 @@ impl Control {
             Control::Side if sizes == Sizes::VideoWidth => &[256, 426, 640, 854, 1280, 1920, 2560, 3840, 0],
             Control::Side => &[144, 240, 360, 480, 720, 1080, 1440, 2160, 0],
             Control::Fps => &[10, 12, 15, 20, 24, 25, 30, 50, 60, 0],
+            Control::Kbps if to.family == Family::Video => &[32, 48, 64, 96, 128, 160, 192, 256, 0],
             Control::Kbps => &[64, 96, 128, 160, 192, 224, 256, 320, 0],
             Control::Dpi => &[72, 96, 150, 200, 300, 400, 600],
             Control::Limit if still(to) => &[1, 2, 3, 4, 5, 8, 10, 20, 0],
@@ -132,7 +133,7 @@ impl Control {
     /// The stops for a file that has the value `full`, or 0 if that is not known. A larger value would only waste space.
     pub fn stops_below(self, to: Fmt, sizes: Sizes, full: u32) -> Vec<u32> {
         let all = self.stops(to, sizes);
-        if full == 0 || !matches!(self, Control::Side | Control::Fps) {
+        if full == 0 || !matches!(self, Control::Side | Control::Fps | Control::Kbps) {
             return all.to_vec();
         }
         let mut list: Vec<u32> = all.iter().copied().filter(|v| *v < full).collect();
