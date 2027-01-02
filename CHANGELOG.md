@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.24.0
+
+### New in every preview
+
+- Videos and sounds play in the preview of Convert, Compress and Merge, and in the large preview. The button under the picture plays and stops, and so does K. You can change this key in the settings.
+- The volume has a slider and a button that turns the sound off and on. The sound is off at first, and Morphite remembers your choice.
+- A sound without a cover shows how loud it is over time. Click on it to go to a moment.
+- Merge plays the merged result with its shape, fades and volumes before you make it. This preview has up to 30 frames per second.
+
+### New in Merge
+
+- The size is a slider with stops. New values: Smallest, 144p, 240p, 360p, 480p, 540p and 2K.
+- The frame rate is a slider with stops too. New values: Highest, 10, 12, 15, 20 and 25. MPG has no rates below 24, so it uses 30 instead.
+- To choose the shape, drag the frame around your video, or click one of the cards. New shapes: 21:9, 2:1, 3:2, 4:3, 5:4, 3:4 and 2:3.
+
+### Changed
+
+- The quality of a merged video that needs a new encoding starts at 100 instead of 90. This also applies if you chose another value before.
+- The small preview of a merged video keeps its height while you change the shape.
+
+### Update from 0.23.0
+
+Your other settings, your colors and your recent list stay. Close Morphite, then run the installer or replace the old `morphite.exe`.
+
+Not tested yet: real HEIC and camera RAW photos (only sample files with the same structure), PSD files from Photoshop, RAR and password-protected files.
+
 ## 0.23.0
 
 ### New in the large preview of a merged PDF
