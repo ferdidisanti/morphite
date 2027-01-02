@@ -1315,8 +1315,8 @@ fn heard(item: &Item, clip: &mut Clip, level: bool, trim: bool, s: &Settings, ca
 }
 
 /// Adds the chapters as one more input, or takes the chapters of the first file away.
-fn chapters(job: &Job, a: &mut Vec<String>, input: usize, items: &[Item], starts: &[f64], end: f64) -> Res<Vec<String>> {
-    if !job.settings.on(Flag::MergeChapters) {
+fn chapters(job: &Job, flag: Flag, a: &mut Vec<String>, input: usize, items: &[Item], starts: &[f64], end: f64) -> Res<Vec<String>> {
+    if !job.settings.on(flag) {
         return Ok(strings(&["-map_chapters", "-1"]));
     }
     let mut text = String::from(";FFMETADATA1\n");
@@ -1369,8 +1369,8 @@ fn overlaps(clips: &[Clip], wish: f64) -> Vec<f64> {
 /// The sizes of `Num::MergeFrame` in the order of the slider: the value, the name, and the shorter side, if it is fixed.
 pub const FRAMES: [(i32, &str, u32); 12] = [
     (0, "First", 0),
-    (5, "Smallest", 0),
     (1, "Largest", 0),
+    (5, "Smallest", 0),
     (6, "144p", 144),
     (7, "240p", 240),
     (8, "360p", 360),
@@ -1383,9 +1383,10 @@ pub const FRAMES: [(i32, &str, u32); 12] = [
 ];
 
 /// The frame rates of `Num::MergeFps` in the order of the slider: the value, the name, and the rate, if it is fixed.
-pub const RATES: [(i32, &str, u32); 10] = [
+pub const RATES: [(i32, &str, u32); 11] = [
     (0, "First", 0),
     (4, "Highest", 0),
+    (10, "Lowest", 0),
     (5, "10", 10),
     (6, "12", 12),
     (7, "15", 15),
@@ -1440,10 +1441,17 @@ pub fn frame_size(sizes: &[(u32, u32)], frame: i32, shape: i32) -> (u32, u32) {
 
 /// The frame rate of a merged video.
 fn merged_fps(probes: &[&Probe], choice: i32) -> f64 {
-    let own = |p: &Probe| p.video().and_then(Stream::fps).filter(|f| *f > 0.0 && *f <= 120.0).unwrap_or(30.0);
+    let own = |p: &&Probe| p.video().and_then(Stream::fps).unwrap_or(0.0);
+    chosen_fps(probes.iter().map(own), choice)
+}
+
+/// The frame rate for a choice of `Num::MergeFps` and the rates of the videos. A rate that makes no sense counts as 30.
+pub fn chosen_fps(own: impl Iterator<Item = f64>, choice: i32) -> f64 {
+    let mut own = own.map(|f| if f > 0.0 && f <= 120.0 { f } else { 30.0 });
     match RATES.iter().find(|r| r.0 == choice).map_or(0, |r| r.2) {
-        0 if choice == 4 => probes.iter().map(|p| own(p)).fold(1.0, f64::max),
-        0 => own(probes[0]),
+        0 if choice == 4 => own.fold(1.0, f64::max),
+        0 if choice == 10 => own.fold(120.0, f64::min),
+        0 => own.next().unwrap_or(30.0),
         fixed => fixed as f64,
     }
 }
@@ -2181,7 +2189,7 @@ pub fn merge_video(job: &Job, items: &[Item]) -> Res<Option<String>> {
     if alike && plain && can_copy(Kind::Video, &v0.codec, to) && a0.as_ref().is_none_or(|a| can_copy(Kind::Audio, &a.0, to)) {
         let (starts, end) = timeline(&clips, &[]);
         let mut a = concat_input(job, items)?;
-        let marks = chapters(job, &mut a, 1, items, &starts, end)?;
+        let marks = chapters(job, Flag::MergeChapters, &mut a, 1, items, &starts, end)?;
         a.extend(strings(&["-map", "0:v:0"]));
         if !mute {
             a.extend(strings(&["-map", "0:a:0?"]));
@@ -2215,7 +2223,7 @@ pub fn merge_video(job: &Job, items: &[Item]) -> Res<Option<String>> {
         a.extend(clip.input(&item.path));
     }
     let middle: Vec<f64> = starts.iter().enumerate().map(|(i, s)| if i > 0 { s + over[i - 1] / 2.0 } else { *s }).collect();
-    let marks = chapters(job, &mut a, items.len(), items, &middle, end)?;
+    let marks = chapters(job, Flag::MergeChapters, &mut a, items.len(), items, &middle, end)?;
     let mut graph = String::new();
     for (i, (p, clip)) in probes.iter().zip(&clips).enumerate() {
         let (turn, pace) = (look_filter(&items[i]), clip.slow());
@@ -2345,7 +2353,7 @@ pub fn merge_audio(job: &Job, items: &[Item]) -> Res<Option<String>> {
     if same && fits && plain {
         let (starts, end) = timeline(&clips, &[]);
         a = concat_input(job, items)?;
-        let marks = chapters(job, &mut a, 1, items, &starts, end)?;
+        let marks = chapters(job, Flag::SoundChapters, &mut a, 1, items, &starts, end)?;
         a.extend(strings(&["-map", "0:a:0", "-c", "copy"]));
         a.extend(marks);
         length = end;
@@ -2372,7 +2380,7 @@ pub fn merge_audio(job: &Job, items: &[Item]) -> Res<Option<String>> {
         for (item, clip) in items.iter().zip(&clips) {
             a.extend(clip.input(&item.path));
         }
-        let marks = chapters(job, &mut a, items.len(), items, &starts, end)?;
+        let marks = chapters(job, Flag::SoundChapters, &mut a, items.len(), items, &starts, end)?;
         let n = items.len();
         let mut graph = String::new();
         for (i, clip) in clips.iter().enumerate() {
@@ -2485,6 +2493,12 @@ mod merge_tests {
         assert_eq!(live(&clips[..2], &[0.0, 12.0], &[-2.0], 11.0), [(1, 0.0)]);
         assert_eq!(small_size((1920, 1080), 640), (640, 360));
         assert_eq!(small_size((101, 51), 640), (102, 52));
+    }
+
+    #[test]
+    fn frame_rates_come_from_the_videos() {
+        let rate = |choice| chosen_fps([25.0, 60.0, 24.0, 0.0].into_iter(), choice);
+        assert_eq!([0, 4, 10, 3, 5].map(rate), [25.0, 60.0, 24.0, 60.0, 10.0]);
     }
 
     #[test]

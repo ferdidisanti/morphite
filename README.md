@@ -92,11 +92,13 @@ The details sidebar has the options. For a file with pages, Selected file sets w
 
 | New file | Options |
 |---|---|
-| PDF | Orientation (auto, portrait or landscape), page size (A4 at the start, as they are, the width of the first page, A5, A3, Letter, Legal, Tabloid), margin from 0 to 50 mm, the color of the pages, 1 to 16 pages on a sheet, and page numbers in one of eight places at the edges |
-| Video | Size (first, smallest or largest video, 144p, 240p, 360p, 480p, 540p, 720p, 1080p, 2K, 4K), shape (21:9, 2:1, 16:9, 3:2, 4:3, 5:4, 1:1, 4:5, 3:4, 2:3, 9:16), bars in any color, blur or crop for videos of another shape, frame rate (first or highest of the videos, 10, 12, 15, 20, 24, 25, 30, 60), a cut, a crossfade or a fade through black between videos, fade in and out, quality, chapters, the same loudness for all, and no sound |
-| Audio | Crossfade or silence between files, fade in and out, bit rate, chapters, the same loudness for all, and a cut of the silence at both ends |
+| PDF | Orientation (auto, portrait or landscape), page size (A4 at the start, as they are, the width of the first page, A5, A3, Letter, Legal, Tabloid), margin from 0 to 50 mm, the color of the pages, and 1 to 16 pages on a sheet |
+| Video | Size (first, largest or smallest video, 144p, 240p, 360p, 480p, 540p, 720p, 1080p, 2K, 4K), shape (21:9, 2:1, 16:9, 3:2, 4:3, 5:4, 1:1, 4:5, 3:4, 2:3, 9:16), bars in any color, blur or crop for videos of another shape, frame rate (first, highest or lowest of the videos, 10, 12, 15, 20, 24, 25, 30, 60), quality, and a chapter for each video (off at first) |
+| Audio | Crossfade or silence between files, fade in and out, bit rate, a chapter for each file, the same loudness for all, and a cut of the silence at both ends |
 
-The page size has a drawing with all papers in their true proportions, A5, A4 and A3 at the left and Letter, Legal and Tabloid at the right. Click a paper to choose it. The line below shows its size in millimeters and in inches. The page color is white, sepia, black or a color of your own, and so are the bars of a video. The page color goes under everything on the page. A page that brings its own white background, such as a scan, covers it.
+The page numbers of a PDF, and the sound and the transitions of a video, are in the editor.
+
+The page size has a drawing with all papers in their true proportions, A5, A4 and A3 at the left and Letter, Legal and Tabloid at the right. Click a paper to choose it. The line below shows its size in millimeters and in inches. The page color is black, sepia, white or a color of your own, and so are the bars of a video. The page color goes under everything on the page. A page that brings its own white background, such as a scan, covers it.
 
 #### The editor
 
@@ -116,7 +118,7 @@ The editor of a PDF shows small copies of all pages at the left. A click on one 
 
 A second click on the active tool in the bar goes back to Select.
 
-The side panel at the right has the options of the tool or of the selected drawing. Draw and Shapes show their pens and shapes as icons, and the bar remembers the last one. Below them a small picture shows how the drawing will look. Color and Style are sections that open and close like the ones in the details. The plus after the colors opens a dialog for any other color. Morphite keeps the last nine of these. Point at one and click its small x to remove it. Rest the mouse on any color, here or in the settings, to see its hex code. Drawings keep their color. Lines have a thickness and an opacity. The pen, the highlighter, lines and arrows also have ends from square to round. Texts have a font, a size, bold, italic, underline, strikethrough and an alignment. The pages and the options can both be hidden. With the Select tool and no selected drawing, the panel changes the background of the preview: its color (with a plus for your own colors), its opacity, and how much the window behind it is blurred. Settings, Appearance has these options too. Delete removes the selected drawing. Ctrl+C, Ctrl+X, Ctrl+V and Ctrl+D copy, cut, paste and duplicate it, also to another page. A right click shows the same actions. The arrow buttons in the bar, or Ctrl+Z and Ctrl+Y, undo and redo.
+The side panel at the right has the options of the tool or of the selected drawing. Draw and Shapes show their pens and shapes as icons, and the bar remembers the last one. Below them a small picture shows how the drawing will look. Color and Style are sections that open and close like the ones in the details. The plus after the colors opens a dialog for any other color. Morphite keeps the last nine of these. Point at one and click its small x to remove it. Rest the mouse on any color, here or in the settings, to see its hex code. Drawings keep their color. Lines have a thickness and an opacity. The pen, the highlighter, lines and arrows also have ends from square to round. Texts have a font, a size, bold, italic, underline, strikethrough and an alignment. The pages and the options can both be hidden. With the Select tool and no selected drawing, the panel changes the background of the preview: its color (with a plus for your own colors), its opacity, and how much the window behind it is blurred. Settings, Appearance has these options too. The section "Page numbers" puts a number in one of eight places at the edges of the pages. Delete removes the selected drawing. Ctrl+C, Ctrl+X, Ctrl+V and Ctrl+D copy, cut, paste and duplicate it, also to another page. A right click shows the same actions. The arrow buttons in the bar, or Ctrl+Z and Ctrl+Y, undo and redo.
 
 A drawing belongs to the page of its file, so it moves along when you turn the file, change the margin or put more pages on a sheet. The merge writes the drawings and texts into the new PDF as shapes. They stay sharp at every zoom, but a search does not find the texts. Your own files do not change. Morphite forgets the drawings of a file when you remove it from the list.
 
@@ -129,6 +131,7 @@ A video opens in the same editor, with the same tools and a timeline below the p
 - The icons at the right are Snapping (N), the whole video (Shift+Z) and the zoom of the timeline. With snapping, what you drag stops at the line and at the ends of the clips. Ctrl and the mouse wheel over the timeline zoom it too. The wheel alone scrolls it, and so do two fingers to the left or right on a touchpad.
 - The loudspeaker before the clips mutes the whole video.
 - Click a clip to see its options in four tabs. Video has the size and the place in the picture. Audio has the volume in decibels, a fade in and a fade out. The volume goes from no sound (-∞) over -60 dB to +20 dB, which is ten times as loud. A limiter stops loud parts from distorting. Speed goes from 0.1x to 30x with the same pitch. Its slider stops at 0.1x, 1x, 2x, 5x, 10x and 30x, with the same distance between them. You can also type the length that the clip should have, and its start and end in the file. Adjust has brightness, contrast and color strength. "Use for all" gives the options of a clip to all clips, and Reset sets them back.
+- Without a chosen clip, the options are for the whole video. Sound makes all clips equally loud or removes the sound. Transitions has a cut, a crossfade or a fade through black between the videos, and a fade in and out. Esc lets a chosen clip go.
 - Ctrl+C, Ctrl+X and Ctrl+V copy, cut and paste a clip. It goes between the two clips nearest to the line.
 - Right-click a clip or a drawing for these actions. Paste in this menu goes where you clicked.
 - With a chosen text or drawing, all of these work on it and not on the clip. A click on an empty part of the timeline lets it go.
@@ -142,7 +145,7 @@ A crossfade or a fade through black goes between different clips. The parts of a
 
 #### Pages, presets and the command line
 
-Links and bookmarks inside the PDFs keep working. The slider for pages on a sheet ends at the number of pages you have, up to 16. An odd number becomes the next even one, so 5 pages get a sheet for 6. With more than one page on a sheet the links on the pages go away. Pages that you leave out are not in the new file. Morphite keeps the options for the next merge. "Reset all options" at the bottom of the details sets them back. It is there only if an option has changed, also in Convert and Compress. It does not change the bar, the pages of a file or the metadata.
+Links and bookmarks inside the PDFs keep working. The slider for pages on a sheet ends at the number of pages you have, up to 16. An odd number becomes the next even one, so 5 pages get a sheet for 6. With more than one page on a sheet the links on the pages go away. Pages that you leave out are not in the new file. Morphite keeps the options for the next merge. "Reset all options" at the bottom of the details sets them back, with the page numbers, sound and transitions of the editor. It is there only if an option has changed, also in Convert and Compress. It does not change the bar, the pages of a file or the metadata.
 
 "Presets" next to it saves the format and all options under a name. Click a preset to use it again. Point at one to rename it, delete it, or save the current options in it. "Bring back" undoes the last deletion while the menu is open. Convert, Compress and each kind of merge have their own presets. A preset does not start the conversion.
 
@@ -156,7 +159,7 @@ morphite --merge --to pdf --name Trip --set merge_paper=2 --set merge_margin=10 
 
 Each sidebar has its own width. Drag its inner edge to change it, and double-click the edge to reset it. Both can be hidden. Rest the mouse on an icon to see its name.
 
-The gear at the bottom left opens the settings: colors, background (a color, your own image, or see-through with blur), pattern, panel opacity, font, text size, zoom (100 to 200%), shortcuts, what happens after a conversion, and the program for Office files. Start typing there to search for a setting.
+The gear at the bottom left opens the settings: colors, background (a color, your own image, or see-through with blur), pattern, panel opacity, font, text size, zoom (75 to 200%), shortcuts, what happens after a conversion, and the program for Office files. Start typing there to search for a setting.
 
 New files go next to the originals. The plus button below the drop area adds other folders. Click a folder to save there. Drag folders to sort them, and right-click one to open it or delete it from the list. Existing files are never replaced.
 

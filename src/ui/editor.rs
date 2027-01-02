@@ -1940,6 +1940,10 @@ pub enum Row {
     Font,
     /// The length, the start and the end of a clip.
     Ends,
+    /// Choices of a setting next to each other.
+    Pick(&'static str, Num, &'static [&'static str]),
+    /// The place of the page numbers, on a drawing of a page.
+    Numbers,
     /// A switch with a line about it.
     Switch(&'static str, &'static str, Flag),
     Fact(&'static str, String),
@@ -1962,12 +1966,13 @@ impl Row {
             Row::Colors(count) | Row::Backdrop(count) => count.div_ceil(5) as f32 * SPOT + 10.0,
             Row::Slider(_, dial) if !super::film::stops(*dial).is_empty() => 72.0,
             Row::Slider(..) | Row::Number(..) => 58.0,
-            Row::Pair(..) | Row::Takes | Row::Clear | Row::Font => 25.0 + 30.0 + 12.0,
+            Row::Pair(..) | Row::Pick(..) | Row::Takes | Row::Clear | Row::Font => 25.0 + 30.0 + 12.0,
             Row::Letters | Row::Acts => 30.0 + 14.0,
             Row::Ends => 34.0 * 3.0 + 10.0,
-            Row::Switch(..) => 76.0,
+            Row::Numbers => super::merge::SPOTS + 14.0,
+            Row::Switch(..) => 58.0,
             Row::Fact(..) => 30.0,
-            Row::Note(text) => if text.len() > 80 { 88.0 } else { 50.0 },
+            Row::Note(text) => if text.len() > 95 { 88.0 } else { 50.0 },
         }
     }
 }
@@ -2013,6 +2018,9 @@ fn option_rows(s: &State) -> (Vec<Row>, Vec<Section>) {
             if s.film() && e.film.clip.is_some() {
                 return (super::film::clip_tab(s), vec![]);
             }
+            if s.film() && e.film.whole_tab > 0 {
+                return (super::film::whole_tab(s), vec![]);
+            }
             let first = if s.film() { super::film::facts(s) } else { vec![Row::Note("Click a drawing or a text to change it. Drag it to another place, or pull its corners. The Delete key removes it.")] };
             let mut rows = vec![Row::Backdrop(PREVIEWS.len() + s.settings.backdrops.len() + 1), Row::Number("Opacity", Num::PreviewOpacity)];
             // Behind a solid color there is nothing to blur.
@@ -2021,7 +2029,12 @@ fn option_rows(s: &State) -> (Vec<Row>, Vec<Section>) {
             }
             let inside = format!("{}, {}%", color_name(s.settings.paint(Paint::Preview)), s.settings.num(Num::PreviewOpacity));
             let back = Section { group: Group::Backdrop, title: "Background", inside, rows };
-            return (first, vec![back]);
+            if s.film() {
+                return (first, vec![back]);
+            }
+            let place = super::merge::PLACES[s.settings.num(Num::MergeNumbers).clamp(0, 8) as usize];
+            let numbers = Section { group: Group::Numbers, title: "Page numbers", inside: place.into(), rows: vec![Row::Numbers] };
+            return (first, vec![numbers, back]);
         }
         let pair = Row::Pair("Erases", [("Whole drawing", !e.part, Do::Part(false)), ("Only a part", e.part, Do::Part(true))]);
         return (vec![pair, Row::Slider("Size", Dial::Size), Row::Takes, Row::Clear], vec![]);
@@ -2176,7 +2189,7 @@ fn draw_rows(c: &mut Canvas, s: &mut State, hits: &mut Hits, rows: &[Row], x: f3
             Row::Number(name, num) => {
                 label(c, name, y);
                 let (range, value) = (num.range(), s.settings.num(*num));
-                panel::number(c, hits, s, x + w, y + 24.0, &range.show(value), Knob::Num(*num), false);
+                panel::number(c, hits, s, x + w, y + 24.0, &super::merge::shown(*num, value), Knob::Num(*num), false);
                 let part = (value - range.min) as f32 / (range.max - range.min) as f32;
                 panel::slider(c, hits, s, rect(x + 8.0, y + 34.0, w - 78.0, 4.0), &[part], 0, Knob::Num(*num));
             }
@@ -2198,6 +2211,13 @@ fn draw_rows(c: &mut Canvas, s: &mut State, hits: &mut Hits, rows: &[Row], x: f3
                 label(c, name, y);
                 choices(c, hits, x, y + 25.0, w, &items.map(|(text, on, what)| (text, on, Hit::Do(what))));
             }
+            Row::Pick(name, num, names) => {
+                label(c, name, y);
+                let now = s.settings.num(*num);
+                let items: Vec<_> = names.iter().enumerate().map(|(i, t)| (*t, now == i as i32, Hit::Set(*num, i as i32))).collect();
+                choices(c, hits, x, y + 25.0, w, &items);
+            }
+            Row::Numbers => super::merge::spots(c, hits, x, y, w, s.settings.num(Num::MergeNumbers)),
             Row::Takes => {
                 label(c, "Works on", y);
                 // Each one is a switch of its own, so they do not touch.
@@ -2274,10 +2294,9 @@ fn draw_rows(c: &mut Canvas, s: &mut State, hits: &mut Hits, rows: &[Row], x: f3
                 }
             }
             Row::Switch(name, about, flag) => {
-                c.fill(rect(x - 15.0, y, w + 31.0, 1.0), 0.0, c.t.ink(0.08));
-                c.text(name, rect(x, y + 12.0, w - 50.0, 24.0), Regular, 12.5, Left, c.t.ink(TEXT));
-                toggle(c, hits, x + w, y + 13.0, s.settings.on(*flag), Hit::Toggle(*flag));
-                c.text(about, rect(x, y + 37.0, w, 20.0), Regular, 11.5, Left, c.t.ink(FAINT + 0.06));
+                c.text(name, rect(x, y, w - 50.0, 24.0), Regular, 12.5, Left, c.t.ink(DIM + 0.15));
+                toggle(c, hits, x + w, y + 2.0, s.settings.on(*flag), Hit::Toggle(*flag));
+                c.text(about, rect(x, y + 23.0, w, 20.0), Regular, 11.5, Left, c.t.ink(FAINT + 0.06));
             }
             Row::Fact(name, value) => {
                 label(c, name, y);
