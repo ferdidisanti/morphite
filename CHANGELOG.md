@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.13.0
+
+### New: Max size picks a quality for videos too
+
+"File size" is now called "Max size". It finds the highest quality of the slider, from 10 to 100, that fits the limit, for pictures and for videos. Result shows the number before you start, such as "Lossy (55)", and the line under the files says it after the work, such as "Quality 55".
+
+For a video, Morphite tests two short pieces, or the whole video if it is 12 seconds or shorter, and then encodes the file at that quality. A 40-second video under 8 MB came out at 7.1 MB with quality 67 in 9 seconds. If even quality 10 is too large, the bit rate and the picture size go down, and Result says "Lossy (below 10)".
+
+### New: every format shows its method
+
+The Method section of Compress shows the method of every format, also when there is only one: Theora for OGV, WMV for WMV, MPEG-2 for MPG, H.264 for AVI, FLV and 3GP, Fewer colors for GIF, AV1 for AVIF, and the sound format of an audio file.
+
+The Auto choice is gone. The recommended choice says "(Recommended)" and is chosen until you pick another: H.264 for most videos, H.265 for an H.265 video, and VP9 for WebM. MP4 and MKV offer H.264, H.265 and AV1. MOV, M4V and TS offer H.264 and H.265. WebM offers VP9 and AV1.
+
+### Fixes
+
+- A video converted with Max size, such as WebM to MP4, showed its full size in Result. The estimate copied the streams and ignored the limit. It now encodes them, and the size stays under the limit.
+- Result names the video format of the new file, such as H264 for WebM to MP4, instead of the old one.
+
+### Update from 0.12.0
+
+Your settings and your recent list stay. Close Morphite, then run the installer or replace the old `morphite.exe`.
+
+Not tested yet: real HEIC and camera RAW photos (only sample files with the same structure), PSD files from Photoshop, RAR and password-protected files.
+
 ## 0.12.0
 
 ### New: the quality that a size limit picks
