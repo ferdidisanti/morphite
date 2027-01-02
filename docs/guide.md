@@ -30,9 +30,9 @@ The drop area shows a picture of each file with its name and size. Every picture
 The sidebar lists the recent files under the tool that made them. Each tool has its own sign and color, and the top of the window shows the name of the open one. Without the sidebar, the signs of all tools are at the top. A list opens with its first file, and the arrow on a tool row folds it away. The cross on a file takes it off the list, and the cross on a tool row empties that list. The files stay on your disk. The details sidebar on the right has the title "Details" and is about the selected file:
 
 - Preview: the image, the PDF page or the video frame. Click it to open the large preview. For a sound without a cover, click the button in the corner of the preview. Drag the line on the picture to compare before and after. For images, videos and PDF pages this works before you convert, also from an image to a PDF and from a PDF to an image. Documents, slides and tables that become a PDF show their result only after the conversion. For a video, Morphite converts one second at the time of the slider and shows its first frame. In the large preview, the mouse wheel zooms up to 1600%, and dragging moves the picture.
-- Play and stop: videos and sounds play in the preview of every tool, also in the large one. GIF Maker and ASCII Maker play the result with your options. The sound is off until you click the loudspeaker or move its slider, and Morphite remembers the volume. A sound without a cover shows how loud it is, and a click on it goes to that moment. Playback stops when you go to another moment, and when you open or close the large preview.
+- Play and stop: videos and sounds play in the preview of every tool, also in the large one. GIF Maker and ASCII Maker play the result with your options in their editor. The sound is off until you click the loudspeaker or move its slider, and Morphite remembers the volume. A sound without a cover shows how loud it is, and a click on it goes to that moment. Playback stops when you go to another moment, and when you open or close the large preview.
 - Before and after while it plays: in Convert and Compress, the original and the result play at the same time. The line on the picture divides them, and Listen to changes between the two sounds at the same moment. Before you start, FFmpeg makes the result while it plays. A slow computer may need a pause for that. This preview uses the fast mode of AV1 and VP9, so for these two the picture that stands still is closer to the new file. GIF results play only after the conversion.
-- Original and Result: the selected file before and after. In PDF Maker, the first one has the name "Selected file". Result shows first. Original shows the file as it is: type, size, resolution, color, and for video and sound the length and the codecs. In Convert and Compress, Result shows two bars, the size now and the new size, with the change below them, such as "62% smaller". With more than one file, the same bars for all files are below. Before you start, the new size comes from the options and a test run of the file. In PDF Maker, Result shows the pages and the size of the new file.
+- Original and Result: the selected file before and after. In PDF Maker, Video Editor and Audio Editor, the first one has the name "Selected file". Result shows first. Original shows the file as it is: type, size, resolution, color, and for video and sound the length and the codecs. In Convert and Compress, Result shows two bars, the size now and the new size, with the change below them, such as "62% smaller". With more than one file, the same bars for all files are below. Before you start, the new size comes from the options and a test run of the file. In these three, Result shows the pages or the length, and the size of the new file.
 - Hidden info: what the file says about itself, such as the GPS location or the author. Morphite reads EXIF, XMP and PNG text in pictures, the details of a camera in HEIC and RAW photos, the tags of video and sound, and the properties of PDF, Office, OpenDocument and RTF files. The switch "Remove hidden info" removes it from the new files. In the PDF editor, the section File lists the files that have some, with the number of entries, such as photo.jpg (3).
 
 "Presets" and "Reset all options" are at the bottom of the details sidebar.
@@ -137,50 +137,54 @@ Links and bookmarks inside the PDFs keep working. The slider for pages on a shee
 
 "Presets" next to it saves the format and all options under a name. Click a preset to use it again. Point at one to rename it, delete it, or save the current options in it. "Bring back" undoes the last deletion while the menu is open. Each tool except Compare has its own presets. A preset does not start the conversion. "Delete all" in Settings, General removes all presets.
 
-On the command line, `--part`, `--turn` and `--color` (the paper of a file) belong to the file before them, and `--set` takes an option by its name in `settings.txt`:
+On the command line, `--part`, `--turn`, `--color` (the paper of a file or the bars of a video), `--join` (the transition to the next video or sound, as type, seconds and direction), `--sound` (the changes of a sound, also of the sound in a video) and `--look` (the effect on the picture of a video) belong to the file before them, and `--set` takes an option by its name in `settings.txt`:
 
 ```
 morphite --pdf --name Trip --set merge_paper=2 --set merge_margin=10 a.pdf --part 1-3 photo.jpg --turn 90 --color f4ecd8
+morphite --video a.mp4 --join slide:1.5:up b.mp4 --join crossfade c.mp4
+morphite --video a.mp4 --look vhs,lines=20 b.mp4 --sound reverse=1
+morphite --audio --to flac a.wav --sound bass=4,fade-in=2 --join smooth:3 b.wav --sound volume=-6,effect=echo,delay=500
 morphite --gif --set gif_width=640 --set gif_effect=14 --caption "Hello" --range 2-6 clip.mp4
 morphite --gif --set gif_several=1 --effects 1,14,46 --subtitles clip.srt clip.mp4
 morphite --ascii --look 5 photo.jpg clip.mp4
 morphite --edit --set photo_filter=4 --set photo_exposure=20 --crop 10,10,80,80 photo.jpg
 ```
 
-`--effects` takes the places of the effects in the row, from 1 to 69. `--look` takes the place of a ready look, from 1 to 20. `--crop` takes the left side, the top, the width and the height of the part that stays, in percent.
+`--effects` takes the places of the effects in the row, from 1 to 69. With `--ascii`, `--look` takes the place of a ready look, from 1 to 20. `--crop` takes the left side, the top, the width and the height of the part that stays, in percent.
+
+`--sound` knows `speed` (1.5 is faster), `volume` and `bass`, `middle`, `treble` in decibels, `fade-in` and `fade-out` in seconds, `pitch` in semitones, `noise` and `even` from 0 to 100, `side` from -100 (left) to 100 (right), `reverse=1` (also for the picture of a video) and `effect`. The options of an effect follow its name. They have the names of its sliders in small letters, with hyphens for spaces, such as `effect=phone,low-end=300`. `from` and `length` set its time in seconds, such as `effect=echo,from=2,length=3`. `--look` works the same way: the name of the effect, then its options.
 
 ## GIF Maker
 
 GIF Maker makes a GIF from a video, an animation or a picture. With several files, it makes one GIF from each. Pictures work without a helper program, and videos need FFmpeg.
 
-The middle shows the new GIF while you change it, with its real colors. The switch above it changes between Result and Original. The line below it goes to any moment. Under that is a row with all 70 effects on your own file: a click on one uses it. The tabs show one group of effects: Color, Retro, Light, Motion, Art and Glitch. "Maximize" opens the large preview, and the button at the bottom right makes the file. The bar shows the expected size of a GIF before you start.
+The bar above the files chooses the format: GIF, MP4 or WebP. MP4 and WebP files are smaller. The bar at the bottom shows the expected size of a GIF before you start.
 
-| Section | Options |
+All options are in the editor. "Preview and options" below the files opens it, and so does a click on the small preview. The middle shows the new GIF while you change it, with its real colors. Below it are the button that plays and stops, a line that goes to any moment, and the switch between Result and Original. For one video, the row of small pictures shows the whole film. Pull its ends to choose the part that the new file gets, or type the times. Under that is a row with all 70 effects on your own file: a click on one uses it. The buttons above it show one group of effects: Color, Retro, Light, Motion, Art and Glitch. The button next to the arrow at the top hides this row. A click next to the picture, the arrow or Esc goes back to the files.
+
+The panel at the right has five tabs. Each tab shows the options that you need most. The others are in closed sections below them. A double-click on a slider brings its default back.
+
+| Tab | Options |
 |---|---|
-| Part | The start and the end of the video. A picture has a length instead, for effects that move. |
-| Size | Shape (original, square, portrait 9:16 or landscape 16:9), the part of the picture that a new shape keeps, and a width from 16 to 4096 pixels |
-| Motion | 1 to 60 frames per second, leaving out every second frame or two of three, a speed from 0.25x to 64x, forward, backward or both ways, and playing forever, once or 2 to 100 times |
-| Effects | One effect, several in one file with 1 to 30 seconds each, or one JPG for each effect. The strength of the effect, and a filter: gray, sepia, warm, cool, vivid, cinema, vignette or invert |
+| Effects | One effect, several in one file with 1 to 30 seconds each, or one JPG for each effect. The strength of the effect. Color filter: gray, sepia, warm, cool, vivid, cinema, vignette or invert |
 | Text | A caption with emoji, its size, font, color, place, outline and motion, and subtitles from an SRT, VTT or ASS file |
-| Clear background | Removes green, blue, magenta or white. Similar colors and Soft edge say how much goes away. |
-| Colors | 2 to 256 colors, one set of colors for all pictures, one for each picture or a fixed set, and the pattern that mixes them: Sierra, Floyd-Steinberg, Bayer or none. A tolerance for small changes makes the file smaller. |
-| New file | GIF, MP4 or WebP. MP4 and WebP files are smaller. An MP4 cannot have a clear background. |
+| Motion | A speed from 0.25x to 64x, forward, backward or both ways, and 1 to 60 frames per second. A picture has a length instead, for effects that move. Repeat: forever, once or 2 to 100 times. |
+| Picture | Shape (original, square, portrait 9:16 or landscape 16:9), the part of the picture that a new shape keeps, and a width from 16 to 4096 pixels. Clear background: removes green, blue, magenta or white. Similar colors and Soft edge say how much goes away. An MP4 cannot have a clear background. |
+| File | The format, the sound of an MP4, and 2 to 256 colors. How colors mix: one set of colors for all pictures, one for each picture or a fixed set, and the pattern that mixes them: Sierra, Floyd-Steinberg, Bayer or none. Make it smaller: leaves out every second frame or two of three, and ignores small changes. |
 
 GIF players count time in hundredths of a second. Morphite spreads the rounding over the frames, so the GIF keeps its length.
 
 ## ASCII Maker
 
-ASCII Maker draws pictures and videos with letters, dots or tiles. The row below the preview has 20 ready looks on your own file. A click on one sets all options, and you can change each of them after that.
+ASCII Maker draws pictures and videos with letters, dots or tiles. The bar above the files chooses the format, and "Preview and options" opens the editor, which works like the one of GIF Maker. The row below the preview has 20 ready looks on your own file. A click on one sets all options, and you can change each of them after that.
 
-| Section | Options |
+| Tab | Options |
 |---|---|
-| Style | Classic, Detailed, Shades, Letter tiles, Sparse, Binary, Braille, Dots, Dither, Bricks, Particles, Film, Drift, and Custom with your own letters. Each style shows the options that it uses, such as 20 to 400 columns, the font, the gaps and the round corners. |
-| Color | One color, the colors of the file or one of eight palettes, stronger or weaker colors, and a dark, black, paper, own or clear background |
-| Light | Brightness, contrast, gamma, hidden shadows, irregular light, automatic levels and inverted light |
-| On the picture | Keeps the picture below the letters, with its visibility, the opacity of the letters, a fade in the shadows and five ways to mix both |
-| Edges | Draws the outlines of things with lines |
-| Effects | Animate, glow, scan lines, a curved screen, color fringe, dark corners, grain, flicker and twinkle |
-| New file | PNG, JPG, WebP or text for a picture. MP4, GIF or WebP for a video. The shorter side has the size of the file, 720, 1080 or 2160 pixels. |
+| Style | Classic, Detailed, Shades, Letter tiles, Sparse, Binary, Braille, Dots, Dither, Bricks, Particles, Film, Drift, and Custom with your own letters. The columns go from 20 to 400. Fine settings: what the style uses, such as the font, the gaps and the round corners. Edges: draws the outlines of things with lines. |
+| Color | One color, the colors of the file or one of eight palettes, stronger or weaker colors, and a dark, black, paper, own or clear background. On the picture: keeps the picture below the letters, with its visibility, the opacity of the letters, a fade in the shadows and five ways to mix both. |
+| Light | A field where you pull a point: to the right for more brightness, and up for more contrast. Automatic levels and inverted light. Fine settings: gamma, hidden shadows and irregular light. |
+| Effects | Animate, and tiles that a click turns on, each with a slider for its strength: glow, scan lines, a curved screen, color fringe, dark corners, grain, flicker and twinkle |
+| File | PNG, JPG, WebP or text for a picture. MP4, GIF or WebP for a video, with its frames per second and its sound. The shorter side has the size of the file, 720, 1080 or 2160 pixels. |
 
 With Animate, a picture becomes a video whose length you choose. A video keeps its sound in an MP4. PNG and WebP keep a clear background.
 
@@ -190,23 +194,72 @@ The new file gets "-ascii" in its name, such as photo-ascii.png.
 
 Image Editor changes pictures and saves them as new files. The original stays as it is. The new file gets "-edited" in its name, such as photo-edited.jpg. It takes every picture format that Morphite reads. An animation gives its first picture.
 
-The middle shows the result while you change it. The switch above it changes between Result and Original. The row below it has 16 filters on your own picture, and the sliders work together with the filter. The wheel or the plus button makes the picture larger, and the mouse moves it. A double-click on a slider brings its default back.
+The bar above the files chooses the format, and "Preview and options" opens the editor. The middle shows the result while you change it. The row below it has the steps back and forward, the other files, the zoom, and the switch between Result and Original. Under that are 16 filters on your own picture, and the sliders work together with the filter. The wheel or the plus button makes the picture larger, and the mouse moves it. A double-click on a slider brings its default back. A click next to the picture goes back to the files.
 
-| Section | Options |
+| Tab | Options |
 |---|---|
-| Crop and turn | A frame with eight handles, free or in the shape of the original, 1:1, 4:5, 3:2, 16:9 or 9:16. Straighten turns by up to 45 degrees and leaves no empty corners. Left and Right turn by 90 degrees, Mirror swaps left and right, and Flip swaps top and bottom. |
-| Filter | The strength of the filter. The section is there only with a filter. |
-| Light | Exposure, contrast, highlights, shadows, whites and blacks |
-| Color | Warmth, tint, vibrance, saturation and hue. Vibrance changes weak colors more than strong ones. |
-| Detail | Clarity, sharpen, remove noise and blur |
-| Effects | Dark corners, grain and fade |
-| New file | The format of the file, PNG, JPG, WebP or AVIF, the quality from 10 to 100, and the longest side in pixels. AVIF needs FFmpeg. |
+| Light | A line with five handles for the blacks, the shadows, the exposure, the highlights and the whites. Pull a handle up to make that part lighter, and down to make it darker. Contrast has a slider below it. |
+| Color | A field where you pull a point for the warmth and the tint, and sliders for vibrance, saturation and hue. Vibrance changes weak colors more than strong ones. |
+| Effects | Tiles that a click turns on, each with a slider: clarity, sharpen, less noise, blur, dark edges, grain and fade. With a filter, its strength is here too. |
+| Crop | A frame with eight handles, free or in the shape of the original, 1:1, 4:5, 3:2, 16:9 or 9:16. Straighten turns by up to 45 degrees and leaves no empty corners. Left and Right turn by 90 degrees, Mirror swaps left and right, and Flip swaps top and bottom. |
+| File | The format of the file, PNG, JPG, WebP or AVIF, the quality from 10 to 100, and the longest side in pixels. AVIF needs FFmpeg. |
 
-Click Crop to show the frame. Drag a side, a corner or the frame itself, then press Enter. You can change the frame again at any time, because the rest of the picture is only hidden until you save.
+The tab Crop shows the frame. Drag a side, a corner or the frame itself, then press Enter or open another tab. You can change the frame again at any time, because the rest of the picture is only hidden until you save.
 
-With several files, each picture has its own changes. "Use light and colors on all files" gives the filter and the sliders of the open picture to the others. The frame and the turns stay with their picture. Ctrl+Z goes back up to 200 steps for each file. Morphite forgets the changes when you close it.
+With several files, each picture has its own changes. "Use this light and color on all files" in the tab File gives the filter and the sliders of the open picture to the others. The frame and the turns stay with their picture. Ctrl+Z goes back up to 200 steps for each file. Morphite forgets the changes when you close it.
 
 Morphite calculates with 16 bits per channel, and a 16-bit PNG stays one. A PNG that you only crop, turn or mirror keeps its exact pixels. JPG saves again with quality 95. HEIC and camera RAW files become JPG, because Morphite cannot write these two formats.
+
+## Video Editor
+
+Video Editor joins videos into one, in any video format. One video works too, once you have changed it. The files join from left to right. Drag a file to another place, or press Alt+Left and Alt+Right. The target starts at the format of the first file. Files of another kind stay out, and the bar at the bottom says so.
+
+Morphite copies the streams without loss if all videos have the same format, size, frame rate and sound, and nothing else changes them. Otherwise it encodes them once at quality 100 (or the one you choose), at the size of the first video, with black bars where a picture has another shape. A video without sound gets silence.
+
+These options are for the whole video: size (first, largest or smallest video, or 144p to 4K), shape (21:9 to 9:16), bars in any color, blur or crop for videos of another shape, frame rate (first, highest or lowest of the videos, or 10 to 60), quality, and a chapter for each video (off at first).
+
+"Preview and options" below the files opens the editor. It has the drawing tools of the PDF editor and a timeline below the picture. The timeline shows each clip with small pictures and the loudness of its sound, and the drawings above them. A click or a drag on it goes to that moment.
+
+- The bar under the picture has the moment, the length, play, the loudness and the zoom of the preview.
+- The icons at the left above the timeline are Undo, Redo, Split (S), Delete left (Q), Delete right (W), Delete, Duplicate (Ctrl+D), Turn, Mirror, Mirror upside down and Play backwards. Rest the mouse on one to see its name. Delete left removes the part of the clip before the line, and Delete right the part after it.
+- The icons at the right are Snapping (N), the whole video (Shift+Z) and the zoom of the timeline. With snapping, what you drag stops at the line and at the ends of the clips. Ctrl and the mouse wheel over the timeline zoom it too. The wheel alone scrolls it, and so do two fingers to the left or right on a touchpad.
+- The loudspeaker before the clips mutes the whole video.
+- Click a clip to see its options in four tabs. Video has the size and the place in the picture, and the color of the bars next to it. The spot with the A takes the color of the whole video. Its section Colors has brightness, contrast and color strength. Audio has the volume in decibels, a fade in, a fade out, and the place between left and right. The volume goes from no sound (-∞) over -60 dB to +20 dB, which is ten times as loud. A limiter stops loud parts from distorting. The sections Tone and Sound effect have the same options as Audio Editor. Effects changes the look of the picture. Speed goes from 0.1x to 30x with the same pitch. Its slider stops at 0.1x, 1x, 2x, 5x, 10x and 30x, and the speeds around 1x have the most room. You can also type the length that the clip should have, and its start and end in the file. "Take out the pauses" removes the parts of the clip without sound, as in Audio Editor. "Use for all" gives the options of a clip to all clips, and Reset sets them back.
+- The effects for the picture are blur, glow, vignette, grain, old film, VHS, pixels and shake. Each one has its own sliders, such as the strength of the grain, the lines of VHS and the speed of the shake. An effect changes the picture of the clip, and not the drawings above it.
+- An effect of the picture or of the sound has a bar in the timeline, above the clip for the picture and below it for the sound. A click on an effect gives it to the whole clip. You can also drag an effect to a place in a clip, where it lasts 3 seconds. Pull the ends of the bar to change when the effect starts and ends. Drag the bar to move it, also to another clip that has no such effect. Delete removes the chosen effect. A split divides the effect too.
+- Play backwards turns the picture and the sound of a clip around. It works for clips of up to 10 minutes.
+- Without a chosen clip, the options are for the whole video. Picture has the options for the new video: size, shape, bars, blur or crop, frame rate and quality. Sound makes all clips equally loud, removes the sound, or takes out the pauses of all clips. Transitions has the types of transitions, and a fade in and out. Info has the facts of the video, the chapters and the metadata. Esc lets a chosen clip go.
+- Drag a transition from this tab between two clips. Or move the mouse between them and click the plus, which adds the last type that you used. A click on a type without a drag puts it at the cut nearest to the line.
+- Click the sign of a transition in the timeline to change its type, its length (0.1 to 5 seconds) and its direction. You can also pull one of its ends in the timeline to change the length. The line snaps to the cut and to both ends of the transition. "Use for all" puts it between all clips, and Remove or the Delete key leaves a plain cut. Play starts one second before it.
+- Ctrl+C, Ctrl+X and Ctrl+V copy, cut and paste a clip. It goes between the two clips nearest to the line.
+- Right-click a clip or a drawing for these actions. Paste in this menu goes where you clicked.
+- With a chosen text or drawing, all of these work on it and not on the clip. A click on an empty part of the timeline lets it go.
+- Drag the line in the sound of a clip up or down to change its volume. The number next to the mouse shows the decibels, and the line stops at 0 dB.
+- Drag a clip to move it. Drag one of its ends to make it shorter or longer. The parts of a video can also go between other videos.
+- Space plays and stops. Left and Right go one frame, with Shift one second. Home and End go to the start and the end.
+
+A text or a drawing shows for five seconds from the current moment. Change its length and its fade in the options, choose "Whole video", or drag its bar and the ends of the bar in the timeline. A drawing stays with its part of the video when you move, trim or speed up the clip. Drawings on videos start with larger letters and thicker lines than on pages.
+
+The transitions are crossfade, dissolve, blur, black, white, zoom, slide, cover, wipe, soft wipe, squeeze, split, circle, clock and pixels. Each cut has its own one or none, also between two parts of the same video. A transition lies over the cut, with one half before it and one half after it. The clips and the video keep their length. During the transition, the last picture of the first clip and the first picture of the next clip stand still. What you cut away never shows. The two parts of a split go on playing, because both are in the video. A transition covers at most half of each clip. Any change in the editor means that Morphite encodes the videos once. Ctrl+Z also undoes the changes of clips.
+
+## Audio Editor
+
+Audio Editor joins sounds into one, in any audio format. One sound works too, once you have changed it. Morphite copies the sound without loss if all files match and the format can hold it. Otherwise it encodes the sound once. WAV, AIFF and FLAC stay lossless.
+
+"Preview and options" below the files opens the editor, with the same timeline as in Video Editor. The upper part shows the whole new sound. A click or a drag on it goes to that moment. While it plays, the bars below show how loud each range is, from 40 Hz to 16 kHz, and the two bars at the right show the left and the right side in decibels.
+
+- The timeline shows each sound as a wave. The bright part is the average loudness, and the pale part the peaks. A peak that is too loud turns red, and a limiter stops it from distorting. The wave follows the volume, the fades and the transitions, but not the tone and the effects.
+- A click on a sound chooses it and moves the line there. Split, Delete left, Delete right, Duplicate, copy, paste, undo, snapping, zoom and all keys work as in Video Editor. The zoom goes far enough to see single words.
+- Play backwards turns a sound around. It works for sounds of up to 10 minutes.
+- Take out the pauses removes the silence of more than 0.6 seconds from the chosen sound, or from all sounds if none is chosen. A quarter of a second stays, so that no word loses its start. One Ctrl+Z brings all pauses back.
+- A chosen sound has four tabs. Sound has the volume, the fades, and the place between left and right. Tone has bass, middle and treble from -12 to +12 dB, less noise, and even loudness, which makes quiet parts louder and loud parts quieter. Effects has phone, radio, muffled, echo, hall, robot and rotate, which moves the sound around the listener, and the pitch from -12 to +12 semitones, which keeps the speed. Speed has the speed from 0.1x to 30x, which keeps the pitch, the length, and the start and the end in the file.
+- Each effect has a picture with one or two points that you can drag, and sliders for the same values. Echo has the delay (50 to 1500 ms), the strength and the number of repeats. Phone and radio have the lowest and the highest tone that you hear. Phone also has distortion, and radio has pressure. Muffled has its highest tone, hall its size, robot the tone of its voice, and rotate the time of one round. These four have a strength too. The bar of an effect in the timeline works as in Video Editor. An echo dies away after its end. While the sound plays, you hear each change.
+- Without a chosen sound, the options are for the whole file: its facts, the same loudness for all, the cut of the silence at both ends, the bit rate, and the transitions.
+- There are six transitions. Smooth and Even play both sounds together while one gets quieter and the other louder. Smooth keeps the loudness of two different sounds, and Even fits two sounds that are alike. Fade out and Fade in change only one of the two. Dip goes down to silence and up again. Silence puts a gap between them. They take 0.1 to 10 seconds. A transition lies over the cut, with one half before it and one half after it, and the sounds stay whole in the timeline. Two sounds overlap during a transition, so the new file gets shorter by its length. What you cut away never plays. The parts of a split sound keep the length, because each one goes on into the other. A transition covers at most half of each sound.
+- "Between files" puts the same transition between all files. One that you choose for a single cut replaces it there. The parts of a split sound get none.
+- If you change an option while the sound plays, it goes on from the same place with the change.
+
+A sound that you only split and put in another order keeps every sample in WAV, AIFF and FLAC.
 
 ## The window
 
@@ -222,7 +275,7 @@ These are the first shortcuts. You can change all of them except the last one in
 
 | Key | Action |
 |---|---|
-| Ctrl+O | Choose files |
+| Ctrl+O | Upload files to the list. They stay on your PC. |
 | Ctrl+K | Open the target menu |
 | Ctrl+1 to Ctrl+9 | Pick a row in the menu |
 | Tab | Next category |
@@ -231,10 +284,10 @@ These are the first shortcuts. You can change all of them except the last one in
 | Space | Large preview. In Compare, play or stop videos and sounds |
 | K | Play or stop the preview |
 | Left, Right | Select another file. In Compare, go to another page or second |
-| Alt+Left, Alt+Right | Move the selected file in PDF Maker |
+| Alt+Left, Alt+Right | Move the selected file in PDF Maker, Video Editor or Audio Editor |
 | Delete | Take the selected file off the list |
 | Ctrl+N | New conversion |
-| Alt+1 to Alt+7 | Open Convert, Compress, Compare, PDF Maker, GIF Maker, ASCII Maker or Image Editor |
+| Alt+1 to Alt+9 | Open Convert, Compress, Compare, PDF Maker, GIF Maker, ASCII Maker, Image Editor, Video Editor or Audio Editor |
 | Ctrl+Z, Ctrl+Y | Undo and redo in Image Editor |
 | Ctrl+B | Show or hide the sidebar |
 | Ctrl+D | Show or hide the details sidebar |

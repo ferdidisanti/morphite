@@ -1,21 +1,29 @@
-//! The options of PDF Maker, and the text fields for a name and for a part of a file.
+//! The options of PDF Maker, Video Editor and Audio Editor, and the text fields for a name and for a part of a file.
 
 use super::gfx::{Align::*, Canvas, Font::*, Rect, rect};
 use super::{art, panel};
-use super::state::{Group, Hit, Knob, PDF_NUMS, PDF_PAINTS, State};
+use super::state::{Group, Hit, Knob, State};
 use super::view::*;
+use crate::engine::media;
 use super::editor::{color_tiles, color_tile, mix_tile, own_tile};
+use crate::engine::merge::Kind;
 use crate::engine::pages::PAPERS;
 use crate::formats::{Family, detect};
 use crate::settings::{Flag, Num, Paint, Settings};
 
-/// Black, sepia and white, for the paper of a PDF. The user mixes the others.
+/// Black, sepia and white, for the paper of a PDF and for the bars of a video. The user mixes the others.
 pub const PAPER_COLORS: &[u32] = &[0x000000, 0xF4ECD8, 0xFFFFFF];
 
-/// An option.
+/// A choice, a slider or a switch among the options.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Row {
+    Pick(&'static str, Num, &'static [&'static str]),
     Slide(&'static str, Num),
+    Switch(&'static str, Flag),
+    /// A slider whose stops have names: the value, the name and a number that the row does not need.
+    Stops(&'static str, Num, &'static [(i32, &'static str, u32)]),
+    /// The shape of a video, as cards.
+    Shape(&'static str, Num),
     /// The size of the pages: from the files, or a paper from a drawing of all of them.
     Paper(&'static str, Num),
     /// A color, with the ones that the row offers.
@@ -26,17 +34,69 @@ pub enum Row {
     Cards(&'static str, Num, &'static [&'static str]),
 }
 
-/// The options in their sections.
-pub fn sections() -> Vec<(Group, &'static str, Vec<Row>)> {
+/// The options of the editors that are not in a section.
+fn in_editor(kind: Kind) -> (&'static [Num], &'static [Flag]) {
+    match kind {
+        Kind::Pages => (&[Num::PdfNumbers], &[]),
+        Kind::Video => (&[Num::MergeFade], &[Flag::MergeLevel, Flag::MergeMute]),
+        Kind::Audio => (&[], &[]),
+    }
+}
+
+/// The options in the sections that change something for this kind of merge.
+fn rows(s: &State, kind: Kind) -> Vec<Row> {
+    sections(s, kind).into_iter().flat_map(|g| g.2).collect()
+}
+
+/// The same options in their sections.
+pub fn sections(s: &State, kind: Kind) -> Vec<(Group, &'static str, Vec<Row>)> {
     use Row::*;
-    let pages = vec![
-        Cards("Orientation", Num::PdfTurn, &["Auto", "Portrait", "Landscape"]),
-        Paper("Page size", Num::PdfPaper),
-        Slide("Margin", Num::PdfMargin),
-        Color("Page color", Paint::Page, PAPER_COLORS),
-    ];
-    let layout = vec![Sheet("Pages on a sheet", Num::PdfSheet)];
-    vec![(Group::Pages, "Page format", pages), (Group::Layout, "Layout", layout), (Group::File, "File", vec![])]
+    let num = |n| s.settings.num(n);
+    match kind {
+        Kind::Pages => {
+            let pages = vec![
+                Cards("Orientation", Num::PdfTurn, &["Auto", "Portrait", "Landscape"]),
+                Paper("Page size", Num::PdfPaper),
+                Slide("Margin", Num::PdfMargin),
+                Color("Page color", Paint::Page, PAPER_COLORS),
+            ];
+            let layout = vec![Sheet("Pages on a sheet", Num::PdfSheet)];
+            vec![(Group::Pages, "Page format", pages), (Group::Layout, "Layout", layout), (Group::File, "File", vec![])]
+        }
+        Kind::Video => {
+            let mut picture = vec![
+                Stops("Size", Num::MergeFrame, &media::FRAMES),
+                Shape("Shape", Num::MergeShape),
+                Pick("Videos of another shape", Num::MergeFill, &["Bars", "Blur", "Crop"]),
+                Stops("Frame rate", Num::MergeFps, &media::RATES),
+                Slide("Quality if encoded again", Num::MergeQuality),
+            ];
+            // Only the bars have a color.
+            if num(Num::MergeFill) == 0 {
+                picture.insert(3, Color("Color of the bars", Paint::Bars, PAPER_COLORS));
+            }
+            vec![(Group::Picture, "Picture", picture), (Group::File, "File", vec![Switch("Chapter for each video", Flag::MergeChapters)])]
+        }
+        Kind::Audio => {
+            let is = |list: &[&str]| s.target.is_some_and(|t| list.contains(&t.id));
+            let mut sound = vec![];
+            // These formats keep every sample.
+            if !is(&["wav", "aiff", "flac"]) {
+                sound.push(Pick("Bit rate", Num::MergeSound, &["Best", "256", "192", "128", "96"]));
+            }
+            sound.extend([Switch("Same loudness", Flag::MergeLevel), Switch("Cut silence at both ends", Flag::MergeTrim)]);
+            let mut between = vec![Pick("Between files", Num::MergeSoundJoin, &["Nothing", "Crossfade", "Silence"])];
+            match num(Num::MergeSoundJoin) {
+                0 => {}
+                1 => between.push(Slide("Crossfade length", Num::MergeSoundCross)),
+                _ => between.push(Slide("Silence length", Num::MergeSoundCross)),
+            }
+            between.push(Slide("Fade in and out", Num::MergeFade));
+            // WAV, AIFF and AAC have no chapters.
+            let file = if is(&["wav", "aiff", "aac"]) { vec![] } else { vec![Switch("Chapter for each file", Flag::SoundChapters)] };
+            vec![(Group::Sound, "Sound", sound), (Group::Transitions, "Transitions", between), (Group::File, "File", file)]
+        }
+    }
 }
 
 /// What a closed section says about its options.
@@ -44,9 +104,23 @@ pub fn inside(s: &State, group: Group, list: &[Row]) -> String {
     let mut words: Vec<String> = vec![];
     for row in list {
         match row {
+            Row::Stops(_, Num::MergeFrame, _) => words.extend(s.merged_frame().map(|((w, h), _)| format!("{w} x {h}"))),
+            Row::Stops(_, _, stops) => words.extend(stops.iter().find(|o| o.0 == s.settings.num(Num::MergeFps)).filter(|o| o.2 > 0).map(|o| format!("{} fps", o.1))),
+            Row::Pick(_, Num::MergeFill, _) | Row::Shape(..) | Row::Cards(..) => {}
+            Row::Pick(_, Num::MergeSound, names) => words.push(match names[s.settings.num(Num::MergeSound) as usize] {
+                "Best" => "Best".into(),
+                rate => format!("{rate} kbps"),
+            }),
+            Row::Pick(_, num, names) => words.push(names[s.settings.num(*num) as usize].into()),
             Row::Paper(_, num) => words.push(paper_name(s.settings.num(*num)).into()),
+            Row::Slide(_, Num::MergeFade) if s.settings.num(Num::MergeFade) > 0 => words.push("fade in and out".into()),
             Row::Sheet(..) if s.sheet() > 1 => words.push(format!("{} on a sheet", s.sheet())),
-            Row::Slide(..) | Row::Sheet(..) | Row::Color(..) | Row::Cards(..) => {}
+            Row::Slide(..) | Row::Sheet(..) | Row::Color(..) => {}
+            Row::Switch(name, flag) if s.settings.on(*flag) => words.push(match flag {
+                Flag::MergeChapters | Flag::SoundChapters => "Chapters".into(),
+                _ => name.to_string(),
+            }),
+            Row::Switch(..) => {}
         }
     }
     if group == Group::File && s.settings.on(Flag::Strip) {
@@ -56,16 +130,36 @@ pub fn inside(s: &State, group: Group, list: &[Row]) -> String {
 }
 
 /// True if an option of the panel or of the editor has another value than at first.
-pub fn changed(s: &State) -> bool {
+pub fn changed(s: &State, kind: Kind) -> bool {
     let first = Settings::default();
-    PDF_NUMS.iter().any(|n| s.settings.num(*n) != first.num(*n)) || PDF_PAINTS.iter().any(|p| s.settings.paint(*p) != first.paint(*p))
+    let (nums, flags) = in_editor(kind);
+    if nums.iter().any(|n| s.settings.num(*n) != first.num(*n)) || flags.iter().any(|f| s.settings.on(*f) != first.on(*f)) {
+        return true;
+    }
+    rows(s, kind).iter().any(|row| match row {
+        Row::Pick(_, num, _) | Row::Cards(_, num, _) | Row::Stops(_, num, _) | Row::Shape(_, num) | Row::Slide(_, num) | Row::Sheet(_, num) | Row::Paper(_, num) => s.settings.num(*num) != first.num(*num),
+        Row::Color(_, paint, _) => s.settings.paint(*paint) != first.paint(*paint),
+        Row::Switch(_, flag) => s.settings.on(*flag) != first.on(*flag),
+    })
 }
 
-/// Sets the options of the panel and of the editor back to their first values.
+/// Sets the options of the panel and of the editor back to their first values. The other tools keep theirs.
 pub fn reset(s: &mut State) {
+    let Some(kind) = s.merge_kind() else { return };
     let first = Settings::default();
-    PDF_NUMS.iter().for_each(|n| s.settings.set_num(*n, first.num(*n)));
-    PDF_PAINTS.iter().for_each(|p| s.settings.set_paint(*p, first.paint(*p)));
+    let (nums, flags) = in_editor(kind);
+    nums.iter().for_each(|n| s.settings.set_num(*n, first.num(*n)));
+    flags.iter().for_each(|f| s.settings.set_flag(*f, first.on(*f)));
+    // An option can hide others, and they come back into view with it.
+    while changed(s, kind) {
+        for row in rows(s, kind) {
+            match row {
+                Row::Pick(_, num, _) | Row::Cards(_, num, _) | Row::Stops(_, num, _) | Row::Shape(_, num) | Row::Slide(_, num) | Row::Sheet(_, num) | Row::Paper(_, num) => s.settings.set_num(num, first.num(num)),
+                Row::Color(_, paint, _) => s.settings.set_paint(paint, first.paint(paint)),
+                Row::Switch(_, flag) => s.settings.set_flag(flag, first.on(flag)),
+            }
+        }
+    }
 }
 
 /// The names of the page sizes, in the order of `Num::PdfPaper`.
@@ -207,6 +301,39 @@ pub fn spots(c: &mut Canvas, hits: &mut Hits, x: f32, y: f32, w: f32, now: i32) 
     }
 }
 
+/// A card for each shape. Returns the height.
+fn shapes(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, w: f32, num: Num) -> f32 {
+    const CARD: f32 = 42.0;
+    const GAP: f32 = 4.0;
+    let now = s.settings.num(num);
+    let radius = small_radius(c).min(6.0);
+    let fit = |ratio: f32, w: f32, h: f32| {
+        let w = w.min(h * ratio);
+        (w, w / ratio)
+    };
+    // The first card has the shape of the first video.
+    let first = s.files.first().and_then(|f| s.facts.get(f)).filter(|f| f.ratio > 0.0);
+    let first = first.map_or(16.0 / 9.0, |f| if s.part(0).1 % 2 == 0 { f.ratio } else { 1.0 / f.ratio });
+    let all = std::iter::once((0, "First", first)).chain(media::SHAPES.iter().map(|m| (m.0, m.1, m.2.0 as f32 / m.2.1 as f32)));
+    // Twelve cards fill complete rows with each of these.
+    let columns = [12, 6, 4].into_iter().find(|n| (w + GAP) / *n as f32 - GAP >= 34.0).unwrap_or(4);
+    let step = (w + GAP) / columns as f32;
+    for (i, (value, name, ratio)) in all.enumerate() {
+        let r = rect(x + (i % columns) as f32 * step, y + (i / columns) as f32 * (CARD + GAP), step - GAP, CARD);
+        let on = value == now;
+        let hover = hits.add(r, Hit::Set(num, value));
+        c.fill(r, radius, if on { c.t.accent.alpha(0.2) } else { c.t.ink(if hover { 0.1 } else { 0.05 }) });
+        if on {
+            c.stroke(r, radius, c.t.accent.alpha(1.0));
+        }
+        let ink = c.t.ink(if on || hover { TEXT } else { DIM });
+        let (iw, ih) = fit(ratio, 20.0, 16.0);
+        c.stroke(rect(r.x + (r.w - iw) / 2.0, r.y + 13.0 - ih / 2.0, iw, ih), 1.5, ink);
+        c.text(name, rect(r.x, r.y + CARD - 19.0, r.w, 16.0), Regular, 10.5, Center, ink);
+    }
+    12usize.div_ceil(columns) as f32 * (CARD + GAP) - GAP
+}
+
 /// True if the selected file can have more than one page.
 pub fn several(s: &State) -> bool {
     let format = s.files.get(s.selected).and_then(|f| detect(f));
@@ -243,9 +370,16 @@ pub fn swatches(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, w: f
     high
 }
 
+/// How many stops of a slider are words, such as "Largest". They are buttons.
+pub const WORDS: usize = 3;
+
 /// The sign next to a switch.
 pub fn sign(flag: Flag) -> char {
     match flag {
+        Flag::MergeChapters | Flag::SoundChapters => '\u{E8FD}',
+        Flag::MergeLevel => '\u{E995}',
+        Flag::MergeMute => glyph::MUTE,
+        Flag::MergeTrim => '\u{E8C6}',
         Flag::Strip => '\u{E72E}',
         _ => glyph::CHECK,
     }
@@ -253,14 +387,14 @@ pub fn sign(flag: Flag) -> char {
 
 /// The value of a slider in words.
 pub fn shown(num: Num, value: i32) -> String {
-    num.range().show(value)
+    if num == Num::MergeFade && value == 0 { "Off".into() } else { num.range().show(value) }
 }
 
 /// Draws one option. Returns the end.
 pub fn row(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, mut y: f32, w: f32, row: Row) -> f32 {
     let label = |c: &mut Canvas, text: &str, y: f32| c.text(text, rect(x, y, w, 22.0), Regular, 12.5, Left, c.t.ink(DIM + 0.15));
     match row {
-        Row::Cards(name, num, names) => {
+        Row::Pick(name, num, names) | Row::Cards(name, num, names) => {
             label(c, name, y);
             let now = s.settings.num(num);
             let items: Vec<_> = names.iter().enumerate().map(|(i, t)| (i, *t, now == i as i32, Hit::Set(num, i as i32))).collect();
@@ -290,6 +424,40 @@ pub fn row(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, mut y: f32, w: f3
             let steps = if range.step > 1 { range.steps() } else { 0 };
             y += art::named(c, s, hits, x, y, w, name, &shown(num, value), part, steps, art::DRAWN, Knob::Num(num));
         }
+        Row::Stops(name, num, stops) => {
+            label(c, name, y);
+            let value = s.settings.num(num);
+            let now = stops.iter().find(|o| o.0 == value).unwrap_or(&stops[0]);
+            // The words get the value that they lead to.
+            let (words, fixed) = stops.split_at(WORDS);
+            let lead = s.merged_frame();
+            let more = match lead {
+                Some(((w, h), _)) if num == Num::MergeFrame => format!("{w} x {h}"),
+                // MPEG-2 has no lower rates.
+                Some((_, fps)) if fps < 23.0 && s.target.is_some_and(|t| t.id == "mpg") => "30 per second in MPG".into(),
+                Some((_, fps)) => format!("{} per second", (fps * 100.0).round() / 100.0),
+                _ => now.1.into(),
+            };
+            c.text(&more, rect(x + 80.0, y, w - 80.0, 22.0), Regular, 12.5, Right, c.t.ink(TEXT));
+            let items: Vec<_> = words.iter().map(|o| (o.1, o.0 == value, Hit::Set(num, o.0))).collect();
+            y += 26.0 + choices(c, hits, x, y + 26.0, w, &items) + 7.0;
+            // Without a fixed value, the drawing shows the one that comes out.
+            let own = lead.map_or(0.0, |((w, h), fps)| if num == Num::MergeFrame { w.min(h) as f64 } else { fps });
+            let near = |i: &usize| (fixed[*i].2 as f64 - own).abs();
+            let at = fixed.iter().position(|o| o.0 == value).or((0..fixed.len()).min_by(|a, b| near(a).total_cmp(&near(b)))).unwrap_or(0);
+            let last = fixed.len() - 1;
+            let knob = Knob::Num(num);
+            let high = art::tall(s, knob, art::DRAWN);
+            art::drawn(c, hits, s, rect(x, y, w, high), art::look_of(s, knob), at as f32 / last as f32, last as i32, knob);
+            y += high + 14.0;
+        }
+        Row::Shape(name, num) => {
+            label(c, name, y);
+            let value = s.settings.num(num);
+            let text = media::SHAPES.iter().find(|o| o.0 == value).map_or("As the first video", |o| o.1);
+            c.text(text, rect(x + 60.0, y, w - 60.0, 22.0), Regular, 12.5, Right, c.t.ink(TEXT));
+            y += 26.0 + shapes(c, s, hits, x, y + 26.0, w, num) + 14.0;
+        }
         Row::Sheet(name, num) => {
             let (now, stops) = (s.sheet(), s.sheet_stops());
             if stops.len() < 2 {
@@ -300,6 +468,9 @@ pub fn row(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, mut y: f32, w: f3
             let last = stops.len() - 1;
             let at = stops.iter().position(|n| *n == now).unwrap_or(0);
             y += art::named(c, s, hits, x, y, w, name, &now.to_string(), at as f32 / last as f32, last as i32, art::DRAWN, Knob::Num(num));
+        }
+        Row::Switch(name, flag) => {
+            y += art::switch(c, hits, x, y, w, sign(flag), name, "", s.settings.on(flag), Hit::Toggle(flag)) + 8.0;
         }
     }
     y

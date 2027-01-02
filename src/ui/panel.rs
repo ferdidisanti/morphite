@@ -9,6 +9,7 @@ use super::compare;
 use super::loader::{FULL, LARGE, LEAF, Want};
 use super::state::{Expected, less, Full, Group, Hit, Knob, Loaded, Mark, PAGE_GAP, Scroll, State, detent, file_size};
 use super::view::*;
+use crate::engine::merge::Kind;
 use crate::engine::preview::{Pixels, clock};
 use crate::formats::{Family, detect};
 use crate::settings::{AUTO, Flag, Num, Paint};
@@ -20,7 +21,7 @@ pub fn want_pictures(s: &mut State) {
     let Some(file) = s.files.get(s.selected).cloned() else { return };
     let picture = detect(&file).is_some_and(has_picture);
     let mut wants = vec![];
-    if s.sounds() && !s.pdf() && s.facts.contains_key(&file) && s.wave.as_ref().is_none_or(|w| w.0 != file) {
+    if s.sounds() && !s.merge() && s.facts.contains_key(&file) && s.wave.as_ref().is_none_or(|w| w.0 != file) {
         wants.push(Want::Wave(file.clone()));
     }
     if let Some(other) = s.files.get(1).filter(|_| s.paired() && s.sounds()).cloned()
@@ -33,7 +34,7 @@ pub fn want_pictures(s: &mut State) {
         return s.wants.splice(0..0, wants).for_each(drop);
     }
     // The preview of a merge comes from its own thread.
-    if picture && !s.pdf() && s.facts.contains_key(&file) {
+    if picture && !s.merge() && !s.studio() && s.facts.contains_key(&file) {
         // The cover of a song is the same at every second.
         let place = if s.sounds() { 0.0 } else { s.place() };
         if !s.before.as_ref().is_some_and(|b| b.0 == file && b.1 == place) {
@@ -102,12 +103,12 @@ pub fn sharpest(s: &State, i: usize, large: bool, view: Option<(Rect, f32)>) -> 
     Some(enough.or(full).unwrap_or(&shot.large))
 }
 
-/// What the preview shows: the selected file, or the PDF that PDF Maker makes.
+/// What the preview shows: the selected file, or the file that an editor makes.
 pub fn preview_name(s: &State) -> String {
     if s.compare() {
         return compare::title(s);
     }
-    if !s.pdf() {
+    if !s.merge() {
         return s.shown_name(s.selected);
     }
     match (s.made.first().cloned().flatten(), s.target) {
@@ -119,8 +120,8 @@ pub fn preview_name(s: &State) -> String {
 
 /// The seconds and the pages that the slider of the preview goes through.
 fn lengths(s: &State) -> (f64, u32) {
-    if s.pdf() {
-        return s.draft.as_ref().map_or((0.0, 0), |d| (0.0, d.pages));
+    if s.merge() {
+        return s.draft.as_ref().map_or((0.0, 0), |d| (d.seconds, d.pages));
     }
     s.pair_lengths().or(s.current_facts().map(|f| (f.seconds, f.pages))).unwrap_or_default()
 }
@@ -239,18 +240,32 @@ pub fn wave(c: &mut Canvas, s: &State, hits: &mut Hits, view: Rect, all: &[f32],
     let h = view.h.min(320.0);
     let r = rect(view.x, view.y + (view.h - h) / 2.0, view.w, h);
     c.fill(r, small_radius(c), c.t.ink(0.04));
-    hits.add(r, Hit::Slide(Knob::Place));
+    // In a merge, a click opens the editor.
+    if s.merge() && s.large {
+        hits.add(r, Hit::Modal);
+    } else if !s.merge() {
+        hits.add(r, Hit::Slide(Knob::Place));
+    }
     let inner = r.inset(8.0, 8.0);
     let at = |second: f64| inner.x + inner.w * (second / seconds).clamp(0.0, 1.0) as f32;
     let place = s.place();
+    let starts = s.draft.as_ref().filter(|_| s.merge()).map_or(&[][..], |d| &d.starts);
+    let (from, to) = if starts.is_empty() {
+        (0.0, place)
+    } else {
+        (starts.get(s.selected).copied().unwrap_or(0.0), starts.get(s.selected + 1).copied().unwrap_or(seconds))
+    };
     let count = (inner.w / 3.0).floor().max(1.0) as usize;
     for i in 0..count {
         let part = |i: usize| (i * all.len() / count).min(all.len() - 1);
         let loud = all[part(i)..part(i + 1).max(part(i) + 1).min(all.len())].iter().fold(0.0f32, |a, b| a.max(*b));
         let second = (i as f64 + 0.5) / count as f64 * seconds;
         let h = (loud * inner.h).max(1.5);
-        let color = if second < place { c.t.accent.alpha(1.0) } else { c.t.ink(0.34) };
+        let color = if second >= from && second < to { c.t.accent.alpha(1.0) } else { c.t.ink(0.34) };
         c.fill(rect(inner.x + i as f32 * 3.0, inner.y + (inner.h - h) / 2.0, 2.0, h), 1.0, color);
+    }
+    for start in starts.iter().skip(1) {
+        c.fill(rect(at(*start) - 0.5, r.y + 3.0, 1.0, r.h - 6.0), 0.0, c.t.ink(0.3));
     }
     if place > 0.0 || s.playing.is_some() {
         c.fill(rect(at(place) - 1.0, r.y + 3.0, 2.0, r.h - 6.0), 1.0, c.t.ink(TEXT));
@@ -259,7 +274,7 @@ pub fn wave(c: &mut Canvas, s: &State, hits: &mut Hits, view: Rect, all: &[f32],
 
 /// Draws the selected picture, or says why there is none. With a result, a line divides before and after.
 pub fn shot(c: &mut Canvas, s: &mut State, hits: &mut Hits, view: Rect, large: bool) {
-    let merge = s.pdf();
+    let merge = s.merge();
     let pair = s.paired();
     if pair && s.sounds() {
         return compare::waves(c, s, hits, view);
@@ -268,6 +283,9 @@ pub fn shot(c: &mut Canvas, s: &mut State, hits: &mut Hits, view: Rect, large: b
         if let Some(problem) = &d.problem {
             c.fill(view, small_radius(c), c.t.ink(0.04));
             return c.paragraph(problem, view.inset(14.0, 12.0), if large { 14.0 } else { 12.0 }, c.t.status(WARM));
+        }
+        if !d.loud.is_empty() {
+            return wave(c, s, hits, view, &d.loud, d.seconds);
         }
     }
     if pair {
@@ -350,6 +368,11 @@ pub fn shot(c: &mut Canvas, s: &mut State, hits: &mut Hits, view: Rect, large: b
         // A white page needs an edge on a light panel.
         c.stroke(shown, radius, c.t.ink(0.14));
     }
+    if merge && s.film() && s.draft.as_ref().is_some_and(|d| !d.sizes.is_empty()) {
+        c.clip(shown);
+        super::editor::inks(c, s, 0, place);
+        c.unclip();
+    }
     let only_before = compare && pictures[0].is_some() && pictures[1].is_none();
     if large {
         hits.add(shown, Hit::Look);
@@ -414,11 +437,14 @@ pub fn shot(c: &mut Canvas, s: &mut State, hits: &mut Hits, view: Rect, large: b
 fn no_picture(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect, large: bool) {
     let file = s.files.get(s.selected);
     // A sound without a cover shows how loud it is.
-    if let Some((_, all)) = s.wave.as_ref().filter(|w| !w.1.is_empty() && s.before.is_some() && Some(&w.0) == file) {
+    if let Some((_, all)) = s.wave.as_ref().filter(|w| !s.merge() && !w.1.is_empty() && s.before.is_some() && Some(&w.0) == file) {
         return wave(c, s, hits, r, all, s.play_length());
     }
     let size = if large { 14.0 } else { 12.0 };
-    if s.pdf() {
+    if s.merge() {
+        if !s.in_pages() {
+            c.fill(r, small_radius(c), c.t.ink(0.04));
+        }
         return c.text("Making the preview...", r, Regular, size, Center, c.t.ink(FAINT));
     }
     if let Some(text) = file.and_then(|f| s.facts.get(f)).and_then(|f| f.text.as_ref()) {
@@ -600,28 +626,32 @@ pub fn details_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect, 
 
     // Preview.
     if file.is_some() {
-        if s.pdf() {
+        if s.merge() {
             title(c, &preview_name(s), y);
         } else {
             super::merge::title(c, s, hits, rect(x, y + 7.0, w, 28.0), 13.5, true);
         }
         y += 38.0;
         let ratio = facts.as_ref().map_or(1.5, |f| if f.ratio > 0.0 { f.ratio } else { 1.5 });
+        let first = s.files.first().and_then(|f| s.facts.get(f)).map_or(1.5, |f| if f.ratio > 0.0 { f.ratio } else { 1.5 });
         // A sound with a cover shows the cover, and one without it shows how loud it is.
         let cover = s.before.as_ref().is_some_and(|b| b.2.is_some());
-        let h = match s.pdf() {
-            false if s.sounds() && !cover => 96.0,
+        let h = match s.merge_kind() {
+            None if s.sounds() && !cover => 96.0,
             // The same height for every page, so that nothing below moves while an option changes.
-            true => (all.h * 0.44).clamp(220.0, 480.0),
+            Some(Kind::Pages) => (all.h * 0.44).clamp(220.0, 480.0),
+            Some(Kind::Audio) => 96.0,
+            // It follows the first file and not the shape, so that nothing below moves while the shape changes.
+            Some(Kind::Video) => (w / first).clamp(w / 16.0 * 9.0, 236.0),
             // A wide panel gets a larger picture.
-            false => (w / ratio).clamp(90.0, (w * 0.6).clamp(190.0, 260.0)),
+            None => (w / ratio).clamp(90.0, (w * 0.6).clamp(190.0, 260.0)),
         };
         let r = rect(x, y, w, h.round());
         let hover = hits.add(r, Hit::Large(true));
         // The large preview covers this one, or it shows through.
         if !s.large || s.settings.num(Num::PreviewOpacity) < 100 {
             let kept = s.large.then(|| (std::mem::take(&mut s.lens), std::mem::take(&mut s.scroll)));
-            if s.pdf() && s.in_pages() && s.draft.as_ref().is_none_or(|d| d.problem.is_none()) {
+            if s.merge() && s.in_pages() && s.draft.as_ref().is_none_or(|d| d.problem.is_none()) {
                 document(c, s, hits, r, false);
                 if s.draft.is_none() {
                     // The first picture has no size yet, so any page will do.
@@ -629,11 +659,11 @@ pub fn details_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect, 
                     c.text("Making the preview...", r, Regular, 12.0, Center, c.t.ink(FAINT));
                 }
             } else {
-                if s.pdf() && s.in_pages() {
+                if s.merge() && s.in_pages() {
                     // After an error, the next change tries again.
                     s.leaf_wants[0] = vec![0];
                 }
-                shot(c, s, hits, r, false);
+                if s.studio() { super::studio::small(c, s, r) } else { shot(c, s, hits, r, false) }
             }
             if let Some(kept) = kept {
                 (s.lens, s.scroll) = kept;
@@ -648,7 +678,7 @@ pub fn details_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect, 
         }
         y += r.h + 6.0;
         // The merged PDF scrolls instead.
-        y += if s.pdf() && s.in_pages() { 6.0 } else { place_slider(c, s, hits, x, y, w) + 6.0 };
+        y += if s.studio() || s.merge() && s.in_pages() { 6.0 } else { place_slider(c, s, hits, x, y, w) + 6.0 };
         if s.play_length() > 0.0 {
             play_button(c, s, hits, rect(x, y - 2.0, 44.0, 28.0));
             volume(c, s, hits, x + w, y - 2.0);
@@ -681,6 +711,8 @@ pub fn details_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect, 
         }
         let hint = if s.pdf() {
             "Add two or more files to see their order and the PDF that they make."
+        } else if s.merge() {
+            "Add files to see their order and the file that they make."
         } else if s.compress() {
             "Add a file to see its preview and how small it gets."
         } else {
@@ -694,16 +726,16 @@ pub fn details_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect, 
         divider(c, y);
     }
     let result = s.show_result;
-    let selected = if s.pdf() { "Selected file" } else { "Original" };
+    let selected = if s.merge() { "Selected file" } else { "Original" };
     choices(c, hits, x, y + 12.0, w, &[(selected, !result, Hit::ShowResult(false)), ("Result", result, Hit::ShowResult(true))]);
     y += 54.0;
     let facts = facts.unwrap_or_default();
-    if result && s.pdf() {
+    if result && s.merge() {
         y = merge_rows(c, s, x, y, w);
     } else if result {
         y = result_rows(c, s, x, y, w);
     } else {
-        if s.pdf() {
+        if s.merge() {
             pair(c, &mut y, "Place", &format!("{} of {}", s.selected + 1, s.files.len()), ink);
         }
         pair(c, &mut y, "Type", &format.kind(), ink);
@@ -823,28 +855,31 @@ fn fact(c: &mut Canvas, x: f32, w: f32, y: &mut f32, label: &str, value: &str, c
     *y += LINE;
 }
 
-/// The one PDF that PDF Maker makes: its pages and its size.
+/// The one file that an editor makes: its length or pages, its size, and how the files join.
 fn merge_rows(c: &mut Canvas, s: &State, x: f32, mut y: f32, w: f32) -> f32 {
     let ink = c.t.ink(TEXT);
     let faint = c.t.ink(FAINT);
     let Some(to) = s.target else {
-        c.paragraph("Add a file to see the new PDF.", rect(x, y, w, 40.0), 12.5, faint);
+        c.paragraph("Choose the format of the new file.", rect(x, y, w, 40.0), 12.5, faint);
         return y + 44.0;
     };
     let made = s.made.first().cloned().flatten();
     fact(c, x, w, &mut y, "Type", &to.kind(), ink, None);
-    if let Some(pages) = s.new_pages() {
-        fact(c, x, w, &mut y, "Pages", &pages.to_string(), ink, None);
+    match (s.merge_kind(), s.merged_length()) {
+        (Some(Kind::Pages), Some(pages)) => fact(c, x, w, &mut y, "Pages", &format!("{pages}"), ink, None),
+        (Some(_), Some(seconds)) if seconds > 0.0 => fact(c, x, w, &mut y, "Length", &clock(seconds), ink, None),
+        _ => {}
     }
     match (&made, s.new_sizes.first()) {
         (Some(_), Some(&after)) if after > 0 => fact(c, x, w, &mut y, "Size", &file_size(after), ink, None),
         _ if let Expected::About(bytes) = s.expected => fact(c, x, w, &mut y, "Size", &s.about(bytes), ink, None),
         _ if s.expected == Expected::Working => fact(c, x, w, &mut y, "Size", "Calculating...", faint, None),
-        _ => fact(c, x, w, &mut y, "Size", "When the PDF is ready", faint, None),
+        _ => fact(c, x, w, &mut y, "Size", "When the file is ready", faint, None),
     }
-    let how = match &made {
-        Some(_) => s.notes.first().cloned().unwrap_or_default(),
-        None => "Text and pictures keep their quality. Pictures and documents become pages first".into(),
+    let how = match (&made, s.merge_kind()) {
+        (Some(_), _) => s.notes.first().cloned().unwrap_or_default(),
+        (None, Some(Kind::Pages)) => "Text and pictures keep their quality. Pictures and documents become pages first".into(),
+        (None, _) => "Copied without loss if all files match and no option changes them. Otherwise encoded once".into(),
     };
     if !how.is_empty() {
         y += 4.0;
@@ -872,12 +907,14 @@ fn result_rows(c: &mut Canvas, s: &State, x: f32, mut y: f32, w: f32) -> f32 {
     let after = match (mark, &made, &s.guess_first, s.expected) {
         (Some(Mark::Kept), ..) => Some(before),
         (_, Some(_), ..) => s.new_sizes.get(s.selected).copied(),
-        (_, _, Some((path, bytes)), Expected::About(_)) if s.files.get(s.selected) == Some(path) => Some(*bytes),
+        (_, _, _, Expected::About(bytes)) if s.studio() && !many => Some(bytes),
+        (_, _, Some((path, bytes)), Expected::About(_)) if !s.studio() && s.files.get(s.selected) == Some(path) => Some(*bytes),
         _ => None,
     };
     let later = match s.expected {
         Expected::Working => "Calculating...",
         _ if s.compress() => "Known after compressing",
+        _ if s.studio() => "Known when the file is ready",
         _ => "Known after converting",
     };
     if mark == Some(Mark::Failed) {
@@ -886,6 +923,13 @@ fn result_rows(c: &mut Canvas, s: &State, x: f32, mut y: f32, w: f32) -> f32 {
     } else {
         let note = if mark == Some(Mark::Kept) { "Already small" } else { later };
         y = size_change(c, x, y, w, before, after.filter(|_| mark != Some(Mark::Kept)).ok_or((after, note)), false);
+    }
+    if let Some(now) = s.stage().filter(|_| s.studio() && !s.studio.original && mark != Some(Mark::Failed)) {
+        fact(c, x, w, &mut y, "Pixels", &format!("{} x {}", now.size.0, now.size.1), c.t.ink(TEXT), None);
+        if let Some((columns, rows)) = now.grid {
+            fact(c, x, w, &mut y, "Letters", &format!("{columns} x {rows}"), c.t.ink(TEXT), None);
+        }
+        y += 8.0;
     }
     if many {
         c.fill(rect(x, y + 2.0, w, 1.0), 0.0, c.t.ink(0.08));
@@ -969,7 +1013,22 @@ pub fn preview_back(c: &mut Canvas, s: &State) {
     c.fill(all, 0.0, color.alpha(part));
 }
 
-/// The selected picture over the whole window, with its zoom.
+/// Shows or hides the timeline below a video.
+fn timeline_button(c: &Canvas, hits: &mut Hits, r: Rect, on: bool) {
+    let hover = hits.add(r, Hit::Do(Do::Pages));
+    if hover {
+        c.fill(r, small_radius(c), c.t.ink(0.10));
+    }
+    let color = c.t.ink(if hover { TEXT } else { DIM });
+    let frame = rect((r.x + r.w / 2.0 - 7.5).round(), (r.y + r.h / 2.0 - 6.5).round(), 15.0, 13.0);
+    c.stroke(frame, 3.0, color);
+    c.fill(rect(frame.x + 1.0, frame.y + 8.0, 13.0, 1.0), 0.0, color);
+    if on {
+        c.fill(rect(frame.x + 1.0, frame.y + 9.0, 13.0, 3.0), 0.0, color.alpha(0.35));
+    }
+}
+
+/// The selected file over the whole window, with its zoom.
 pub fn large_preview(c: &mut Canvas, s: &mut State, hits: &mut Hits) {
     hits.add(rect(0.0, TITLE_HEIGHT, c.w, c.h - TITLE_HEIGHT), Hit::Large(false));
     let side = large_parts(c, s, hits);
@@ -996,12 +1055,33 @@ pub fn large_preview(c: &mut Canvas, s: &mut State, hits: &mut Hits) {
 fn large_parts(c: &mut Canvas, s: &mut State, hits: &mut Hits) -> f32 {
     preview_back(c, s);
     let ink = preview_ink(c, s);
-    if s.pdf() && s.in_pages() {
+    if s.merge() && s.in_pages() {
         // Also after an error, so that the next change tries again.
         s.leaf_wants[0] = vec![0];
     }
+    if s.studio() {
+        let side = if s.settings.on(Flag::EditorOptions) { (s.settings.num(Num::OptionsWidth) as f32).min(c.w - 330.0) } else { 0.0 };
+        let room = c.w - side;
+        let light = c.t.accent.alpha(0.13);
+        c.shade(rect(0.0, 0.0, room, TITLE_HEIGHT), 0.0, light, light.alpha(0.03));
+        let old = std::mem::replace(&mut c.t.ink, ink);
+        editor::back(c, hits);
+        timeline_button(c, hits, rect(editor::BACK + 14.0, 8.0, 36.0, 28.0), s.settings.on(Flag::EditorPages));
+        let left = editor::title_at(0.0, true);
+        super::merge::title(c, s, hits, rect(left, 8.0, (editor::title_end(c, side) - left).max(0.0), 28.0), 14.0, false);
+        c.t.ink = old;
+        if side == 0.0 {
+            super::home::small_export(c, s, hits, rect(c.w - 188.0 - editor::EXPORT, 8.0, editor::EXPORT, 28.0));
+        }
+        super::studio::editor(c, s, hits, rect(0.0, TITLE_HEIGHT, room, c.h - TITLE_HEIGHT));
+        if side > 0.0 {
+            editor::side_panel(c, s, hits, side);
+        }
+        return side;
+    }
     let height = c.h - TITLE_HEIGHT - editor::BAR;
-    if s.pdf() && s.in_pages() && s.draft.as_ref().is_some_and(|d| d.problem.is_none() && d.pages > 0) {
+    let film = s.timed() && s.draft.as_ref().is_none_or(|d| d.problem.is_none());
+    if film || s.merge() && s.in_pages() && s.draft.as_ref().is_some_and(|d| d.problem.is_none() && d.pages > 0) {
         editor::editor(c, s, hits);
         let side = s.editor.side.w;
         // The bar at the top has the color of the panels, not of the background.
@@ -1013,13 +1093,17 @@ fn large_parts(c: &mut Canvas, s: &mut State, hits: &mut Hits) -> f32 {
         editor::back(c, hits);
         c.t.ink = old;
         let many = s.draft.as_ref().is_some_and(|d| d.pages > 1);
-        let left = editor::title_at(side, many);
+        let left = editor::title_at(side, many || film);
 
         if s.draft.as_ref().is_some_and(|d| d.pages > 1) {
             if side == 0.0 {
                 c.t.ink = ink;
             }
             layout_button(c, hits, rect(editor::BACK + 14.0, 8.0, 36.0, 28.0), false, side > 0.0, Hit::Do(Do::Pages));
+        }
+        if film {
+            c.t.ink = ink;
+            timeline_button(c, hits, rect(editor::BACK + 14.0, 8.0, 36.0, 28.0), s.settings.on(Flag::EditorPages));
         }
         c.t.ink = old;
         // At the right are the tools or the buttons.

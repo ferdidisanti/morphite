@@ -2,6 +2,7 @@
 
 pub mod archive;
 pub mod draft;
+pub mod effects;
 mod image;
 pub mod ink;
 mod letters;

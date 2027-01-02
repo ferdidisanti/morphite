@@ -5,6 +5,7 @@ use super::gfx::{Color, Align::*, Backdrop, Canvas, Font::*, Rect, rect};
 use super::loader::Want;
 use super::state::{Hit, Knob, Mark, State, file_size};
 use super::view::*;
+use crate::engine::merge::Kind;
 use crate::engine::pages::Layout;
 use crate::engine::preview::clock;
 use crate::settings::Num;
@@ -73,7 +74,7 @@ fn break_rows(shapes: &[f32], w: f32, size: f32) -> Vec<(usize, usize, f32)> {
 
 /// The page that a file gets in the new PDF, unless it shares a sheet: the size of the paper, and of the picture on it.
 fn paper(s: &State, i: usize) -> Option<((f32, f32), (f32, f32))> {
-    if !s.pdf() {
+    if s.merge_kind() != Some(Kind::Pages) {
         return None;
     }
     let layout = Layout::new(&s.settings);
@@ -91,7 +92,7 @@ fn paper(s: &State, i: usize) -> Option<((f32, f32), (f32, f32))> {
 
 /// The page of the new PDF that stands for a file: where the file starts. Nothing if the file's own picture will do.
 fn leaf(s: &State, i: usize) -> Option<(u32, usize)> {
-    if !s.pdf() {
+    if s.merge_kind() != Some(Kind::Pages) {
         return None;
     }
     let file = &s.files[i];
@@ -153,9 +154,9 @@ fn sheet(c: &Canvas, s: &State, own: usize, b: &Backdrop, r: Rect, radius: f32) 
     page
 }
 
-/// The quarter turns of a file, which only PDF Maker has.
+/// The quarter turns of a page or a video.
 fn turn(s: &State, i: usize) -> i32 {
-    if s.pdf() { s.part(i).1 } else { 0 }
+    if s.merge() && s.merge_kind() != Some(Kind::Audio) { s.part(i).1 } else { 0 }
 }
 
 /// Draws the picture of a file as it goes into the new file: turned, and on its paper. Returns its place.
@@ -267,8 +268,8 @@ pub fn gallery(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
         // A sound without a cover shows its wave. Long or many sounds would keep the PC busy.
         let sound = detect(file).is_some_and(|f| f.cat == Cat::Audio) && s.thumbs.get(file).is_some_and(|t| t.1.is_none());
         let short = s.facts.get(file).is_some_and(|f| f.seconds > 0.0 && f.seconds < 1200.0);
-        if sound && short && s.files.len() <= 24 && !s.waves.contains_key(file) {
-            s.wants.push(Want::Loud(file.clone()));
+        if sound && short && s.files.len() <= 24 && !s.tapes.contains_key(file) {
+            s.wants.push(Want::Tape(file.clone()));
         }
     }
     // Pictures out of sight only use memory.
@@ -297,12 +298,12 @@ pub fn held_tile(c: &mut Canvas, s: &State) {
 }
 
 /// The loudness of a sound from its start to its end.
-fn sound_wave(c: &Canvas, wave: &[f32], r: Rect, color: Color) {
+fn sound_wave(c: &Canvas, wave: &[[f32; 2]], r: Rect, color: Color) {
     let area = r.inset((r.w * 0.09).max(8.0), r.h * 0.24);
     let count = (area.w / 5.0).floor().max(4.0) as usize;
     let loud = |i: usize| {
         let part = |i: usize| i * wave.len() / count;
-        wave[part(i)..part(i + 1).max(part(i) + 1).min(wave.len())].iter().fold(0.0f32, |a, b| a.max(*b))
+        wave[part(i)..part(i + 1).max(part(i) + 1).min(wave.len())].iter().fold(0.0f32, |a, b| a.max(b[0]))
     };
     let all: Vec<f32> = (0..count).map(loud).collect();
     let most = all.iter().fold(0.05f32, |a, b| a.max(*b));
@@ -319,8 +320,8 @@ fn tile(c: &mut Canvas, s: &State, hits: &mut Hits, i: usize, r: Rect) {
     let hover = hits.add(whole, Hit::File(i));
     let cross = rect(r.x + r.w - 28.0, r.y + 4.0, 24.0, 24.0);
     let over_cross = s.running.is_none() && hits.add(cross, Hit::RemoveFile(i));
-    // PDF Maker can turn each file. The mouse drags a file to another place.
-    let turns = s.pdf() && s.running.is_none();
+    // The user can turn each page or video. The mouse drags a file to another place.
+    let turns = s.merge() && s.running.is_none() && s.merge_kind() != Some(Kind::Audio);
     let button = rect(r.x + r.w - 56.0, r.y + 4.0, 24.0, 24.0);
     let over_turn = turns && hits.add(button, Hit::Turn(i));
     let radius = small_radius(c);
@@ -354,7 +355,7 @@ fn tile(c: &mut Canvas, s: &State, hits: &mut Hits, i: usize, r: Rect) {
         } else {
             let color = format.map_or(c.t.ink(FAINT), |f| c.t.status(super::art::category_color(f.cat)));
             c.shade(r, radius, color.alpha(0.16), color.alpha(0.04));
-            match s.waves.get(file).filter(|w| !w.is_empty()) {
+            match s.tapes.get(file).filter(|w| !w.is_empty()) {
                 Some(wave) => sound_wave(c, wave, r, color),
                 None => {
                     let icon = format.map_or('\u{E8A5}', |f| category_icon(f.cat));
@@ -370,17 +371,17 @@ fn tile(c: &mut Canvas, s: &State, hits: &mut Hits, i: usize, r: Rect) {
     }
 
     let name = format.map_or("", |f| f.name);
-    let badge = if s.pdf() { format!("{}  {name}", i + 1) } else { name.to_string() };
+    let badge = if s.merge() { format!("{}  {name}", i + 1) } else { name.to_string() };
     let w = c.measure(&badge, Medium, 10.5) + 12.0;
     if w < r.w - 8.0 {
         // A page number can stand in the corner of the label.
-        let low = s.pdf() && s.settings.num(Num::PdfNumbers) == 4;
+        let low = s.merge_kind() == Some(Kind::Pages) && s.settings.num(Num::PdfNumbers) == 4;
         let place = rect(r.x + 5.0, if low { r.y + r.h - 23.0 } else { r.y + 5.0 }, w, 18.0);
         c.fill(place, 4.0, BLACK.alpha(0.58));
         c.text(&badge, place, Medium, 10.5, Center, WHITE.alpha(0.92));
     }
     let label = rect(r.x - 2.0, r.y + r.h + 2.0, r.w + 4.0, 20.0);
-    let renames = !s.pdf() && s.running.is_none();
+    let renames = !s.merge() && s.running.is_none();
     let over_name = renames && hits.add(label, Hit::Rename(i));
     let any = hover || over_cross || over_turn || over_name;
     if any && s.running.is_none() {
@@ -403,7 +404,7 @@ fn tile(c: &mut Canvas, s: &State, hits: &mut Hits, i: usize, r: Rect) {
         c.icon(icon, rect(x - 11.0, y - 11.0, 22.0, 22.0), 11.0, color);
     }
 
-    let typed = s.edit.as_ref().is_some_and(|e| e.knob == Knob::Name && !e.end) && i == s.selected && !s.pdf() && !s.large;
+    let typed = s.edit.as_ref().is_some_and(|e| e.knob == Knob::Name && !e.end) && i == s.selected && !s.merge() && !s.large;
     let ink = c.t.ink(if any || i == s.selected { TEXT } else { DIM + 0.16 });
     if typed {
         super::merge::field(c, s, hits, rect(label.x, label.y - 1.0, label.w, 23.0), "", "", Knob::Name);
@@ -436,12 +437,12 @@ fn tile(c: &mut Canvas, s: &State, hits: &mut Hits, i: usize, r: Rect) {
             about += &format!(", {} page{}", f.pages, if f.pages == 1 { "" } else { "s" });
         }
     }
-    if s.pdf() {
+    if s.merge() {
         let (part, turn) = s.part(i);
         if !part.is_empty() {
-            about = format!("Pages: {part}");
+            about = format!("{}: {part}", if s.merge_kind() == Some(Kind::Pages) { "Pages" } else { "Part" });
         }
-        if turn > 0 {
+        if turn > 0 && s.merge_kind() != Some(Kind::Audio) {
             about += &format!(", turned {}\u{B0}", turn * 90);
         }
     }

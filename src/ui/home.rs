@@ -62,9 +62,6 @@ pub fn center(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
     if s.compare() {
         return super::compare::center(c, s, hits, area);
     }
-    if s.studio() {
-        return super::studio::center(c, s, hits, area);
-    }
     let w = (area.w - 40.0).min(1240.0);
     let x = (area.x + (area.w - w) / 2.0).round();
     let y = TITLE_HEIGHT + 8.0;
@@ -73,7 +70,8 @@ pub fn center(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
     let wide = w >= 740.0;
     let lines = match s.tool {
         Tool::Compress => 1,
-        Tool::Pdf => if w >= 520.0 { 1 } else { 2 },
+        Tool::Pdf | Tool::Video | Tool::Audio => if w >= 520.0 { 1 } else { 2 },
+        Tool::Gif | Tool::Ascii | Tool::Photo => 1,
         _ => if wide || !s.bar_options() { 1 } else { 2 },
     };
     let bar = rect(x, y, w, 14.0 + 48.0 * lines as f32);
@@ -88,8 +86,19 @@ pub fn center(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
             s.anchors.0 = row;
             aim(c, s, hits, row);
         }
-        Tool::Pdf => {
-            let end = lead(c, row, "Make one PDF named");
+        Tool::Gif | Tool::Ascii | Tool::Photo => match super::studio::formats(s) {
+            Some((num, names)) => {
+                let now = s.settings.num(num).min(names.len() as i32 - 1);
+                let items: Vec<_> = names.iter().enumerate().map(|(i, n)| (*n, now == i as i32, Hit::Set(num, i as i32))).collect();
+                // A small window has no room for the words.
+                let words = c.measure("Save as", Regular, 15.0) + 16.0;
+                let from = if words + segments_width(c, &items) <= row.w { lead(c, row, "Save as") + 16.0 } else { row.x };
+                segmented(c, hits, from, row.y + 5.0, &items);
+            }
+            None => _ = lead(c, row, "Save one PNG file for each effect"),
+        },
+        Tool::Pdf | Tool::Video | Tool::Audio => {
+            let end = if s.pdf() { lead(c, row, "Make one PDF named") } else { sentence(c, s, hits, row, "Make one") };
             super::merge::name_line(c, s, hits, rect(next(end + 20.0).x, next(end).y + 3.0, next(end + 20.0).w, 34.0));
         }
         _ => {
@@ -335,13 +344,13 @@ fn list_row(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect) {
         right -= list_width(c, name);
         list_button(c, hits, right, r.y, glyph::EXPAND, name, Hit::Options);
         right -= 6.0;
-        let mut names = ["Clear list", "Add files"];
+        let mut names = ["Clear list", "Upload"];
         if list_width(c, names[0]) + list_width(c, names[1]) + 12.0 > right - left {
             names = ["", ""];
         }
         left += list_button(c, hits, left, r.y, glyph::DELETE, names[0], Hit::ClearFiles) + 12.0;
         right -= list_width(c, names[1]);
-        list_button(c, hits, right, r.y, glyph::ADD, names[1], Hit::AddFiles);
+        list_button(c, hits, right, r.y, glyph::UPLOAD, names[1], Hit::AddFiles);
         right -= 14.0;
     }
     if right - left >= wide {
@@ -355,7 +364,7 @@ fn go_sign(s: &State, hit: Hit) -> Option<char> {
         Hit::Start if s.large => Some(glyph::EXPORT),
         Hit::Start => Some(glyph::FORWARD),
         Hit::Reveal => Some(glyph::FOLDER),
-        Hit::AddFiles => Some(glyph::ADD),
+        Hit::AddFiles => Some(glyph::UPLOAD),
         _ => None,
     }
 }
@@ -389,11 +398,11 @@ fn order(s: &State) -> (String, Hit) {
         (Tool::Gif | Tool::Ascii | Tool::Photo, _) => (s.studio_verb(), Hit::Start),
         (Tool::Compress, _) => (format!("Compress {files}"), Hit::Start),
         (_, None) => ("Choose the new format".into(), Hit::Target),
-        (Tool::Pdf, _) if s.can_start() => match n {
-            1 => ("Make the PDF".into(), Hit::Start),
-            _ => (format!("Make one PDF from {files}"), Hit::Start),
+        (Tool::Pdf | Tool::Video | Tool::Audio, Some(to)) if s.can_start() => match n {
+            1 => (format!("Make the {}", to.name), Hit::Start),
+            _ => (format!("Make one {} from {files}", to.name), Hit::Start),
         },
-        (Tool::Pdf, _) => ("Add another file".into(), Hit::AddFiles),
+        (Tool::Pdf | Tool::Video | Tool::Audio, _) => ("Upload another file".into(), Hit::AddFiles),
         (_, Some(to)) => (format!("Convert {files} to {}", to.name), Hit::Start),
     }
 }
@@ -437,7 +446,7 @@ pub fn export(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect) {
     }
     let (mut text, hit, part) = now(s);
     let mut go = rect(r.x + 14.0, r.y + r.h - 54.0, r.w - 28.0, 42.0);
-    if hit == Hit::Reveal && !s.pdf() {
+    if hit == Hit::Reveal && !s.merge() {
         // The next files. An editor may still hold work, so it has no such button.
         let r = rect(go.x, go.y, 92.0, go.h);
         let hover = hits.add(r, Hit::New);
@@ -450,7 +459,9 @@ pub fn export(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect) {
         c.fill(go, round(go), c.t.ink(0.06));
         return c.text("Nothing has changed yet", go, Medium, 13.0, Center, c.t.ink(DIM));
     }
-    if let Some(to) = s.target.filter(|_| hit == Hit::Start) {
+    if s.studio() && hit == Hit::Start {
+        text = s.studio_export();
+    } else if let Some(to) = s.target.filter(|_| hit == Hit::Start) {
         text = format!("Export as {}", to.name);
     }
     go_button(c, s, hits, go, &text, hit, part);
@@ -462,7 +473,7 @@ pub fn small_export(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect) {
     let text = match hit {
         Hit::Start => "Export",
         Hit::Reveal => "Show file",
-        Hit::AddFiles => "Add files",
+        Hit::AddFiles => "Upload",
         _ => &text,
     };
     go_button(c, s, hits, r, text, hit, part);
@@ -515,7 +526,7 @@ pub fn expected(s: &State) -> Option<(String, Option<String>)> {
     } else {
         None
     };
-    (!s.pdf() && after > 0).then(|| (s.about(after), change))
+    (!s.merge() && after > 0).then(|| (s.about(after), change))
 }
 
 /// The text next to the button: a problem, a result, what the mouse is on, or what to expect.
@@ -529,6 +540,8 @@ fn words(s: &State, hits: &Hits) -> Words {
             Tool::Pdf => "Making the PDF".into(),
             Tool::Gif | Tool::Ascii => "Drawing the pictures".into(),
             Tool::Photo => "Saving the pictures".into(),
+            Tool::Video => "Making the video".into(),
+            Tool::Audio => "Making the sound".into(),
             _ => "Converting".into(),
         }),
         Status::Idle => {}
@@ -541,8 +554,8 @@ fn words(s: &State, hits: &Hits) -> Words {
     }
     match s.expected {
         Expected::About(_) if let Some((size, change)) = expected(s) => (Some((size, None)), change),
-        Expected::Working if !s.pdf() => say("Estimating the size...".into()),
-        _ if s.pdf() && s.files.len() > 1 => say("Drag the files to change their order".into()),
+        Expected::Working if !s.merge() => say("Estimating the size...".into()),
+        _ if s.merge() && s.files.len() > 1 => say("Drag the files to change their order".into()),
         _ => (None, None),
     }
 }
@@ -591,6 +604,8 @@ fn start(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
         Tool::Ascii => ("Drop videos or pictures to draw them with letters".into(), "Letters, dots, tiles or particles, with 20 ready looks and a live preview"),
         Tool::Photo => ("Drop pictures to edit them".into(), "Crop, turn, change light and colors, and put on a filter. The original stays as it is"),
         Tool::Pdf => ("Drop files to make one PDF".into(), "PDFs, pictures and documents. Then put them in order, draw and write on the pages"),
+        Tool::Video => ("Drop videos to edit them".into(), "Cut, join and change them in a timeline, with transitions, effects and sound"),
+        Tool::Audio => ("Drop sounds to edit them".into(), "Cut and join them in a timeline, change their tone and voice, and put on effects"),
         Tool::Compare => ("Drop two files to compare them".into(), "Pictures, videos, PDFs or sounds, next to each other"),
     };
     let size = if w < 480.0 { 19.0 } else { 25.0 };
@@ -602,7 +617,7 @@ fn start(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
     c.text(about, rect(x + 12.0, at + 38.0, w - 24.0, 22.0), Regular, 13.0, Center, color);
     at += text_h;
     let press = |c: &mut Canvas, r: Rect, text: &str, warm: f32| {
-        color_button(c, r, Some(glyph::ADD), text, 14.0, accent.mix(WHITE, 0.16 * warm), accent.contrast());
+        color_button(c, r, Some(glyph::UPLOAD), text, 14.0, accent.mix(WHITE, 0.16 * warm), accent.contrast());
     };
     if compare {
         let each = ((w - 60.0) / 2.0).min(170.0);
@@ -614,7 +629,7 @@ fn start(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
         }
         return;
     }
-    press(c, rect(mid - 85.0, at, 170.0, 44.0), "Choose files", open);
+    press(c, rect(mid - 85.0, at, 170.0, 44.0), "Upload files", open);
     at += button_h;
     if extra {
         examples(c, s, hits, rect(x + 20.0, at, w - 40.0, extra_h));

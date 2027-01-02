@@ -7,7 +7,8 @@ use super::panel::{self, head, number, precise};
 use super::photo::PhotoDo;
 use super::state::{Group, Hit, Knob, State};
 use super::view::*;
-use super::{art, home, presets};
+use super::{art, home};
+use super::loader::Want;
 use crate::engine::options::{Control, place_of};
 use crate::engine::preview::{Pixels, clock};
 use crate::engine::photo;
@@ -39,6 +40,8 @@ pub struct Studio {
     pub strip_room: f32,
     /// The longest side of the preview in pixels.
     limit: u32,
+    /// The open tab of the options, for each of the three tools.
+    pub tabs: [usize; 3],
 }
 
 impl Default for Studio {
@@ -56,6 +59,7 @@ impl Default for Studio {
             strip_at: 0.0,
             strip_room: 0.0,
             limit: 640,
+            tabs: [0; 3],
         }
     }
 }
@@ -72,6 +76,9 @@ impl Studio {
         self.seek = (self.seek.0.wrapping_add(1), place);
     }
 }
+
+/// The place of the tab with the frame.
+const CROP: usize = 3;
 
 /// The widths that the slider stops at.
 const WIDTHS: [i32; 23] = [16, 64, 120, 160, 240, 320, 360, 400, 480, 540, 600, 640, 720, 800, 960, 1080, 1280, 1440, 1600, 1920, 2560, 3200, 4096];
@@ -92,8 +99,51 @@ impl State {
         matches!(self.tool, Tool::Gif | Tool::Ascii | Tool::Photo)
     }
 
+    /// The names of the tabs in the options, and the open one.
+    pub fn studio_tabs(&self) -> (&'static [&'static str], usize) {
+        match self.tool {
+            Tool::Gif => (&["Effects", "Text", "Motion", "Picture", "File"], self.studio.tabs[0]),
+            Tool::Ascii => (&["Style", "Color", "Light", "Effects", "File"], self.studio.tabs[1]),
+            _ => (&["Light", "Color", "Effects", "Crop", "File"], self.studio.tabs[2]),
+        }
+    }
+
+    pub fn open_tab(&mut self, i: usize) {
+        let tool = match self.tool {
+            Tool::Gif => 0,
+            Tool::Ascii => 1,
+            _ => 2,
+        };
+        self.studio.tabs[tool] = i;
+        self.editor.options_at = 0.0;
+        if self.crops() {
+            self.studio.original = false;
+        }
+        // The frame needs the whole picture.
+        self.lens.zoom = 1.0;
+    }
+
+    /// True while the frame that chooses a part of the picture is on screen.
+    pub fn crops(&self) -> bool {
+        self.photo() && self.large && self.studio.tabs[2] == CROP && !self.studio.original
+    }
+
+    /// GIF Maker makes one picture for each effect.
+    fn stills(&self) -> bool {
+        self.tool == Tool::Gif && self.settings.num(Num::GifMany) == 2
+    }
+
+    /// The new file has clear parts.
+    fn see_through(&self) -> bool {
+        match self.tool {
+            Tool::Gif => self.settings.num(Num::GifKey) > 0,
+            Tool::Ascii => self.settings.num(Num::AsciiBack) == 4,
+            _ => false,
+        }
+    }
+
     /// The preview of the selected file, once it is there.
-    fn stage(&self) -> Option<&Shown> {
+    pub fn stage(&self) -> Option<&Shown> {
         self.studio.shown.as_ref().filter(|s| Some(&s.path) == self.files.get(self.selected))
     }
 
@@ -115,7 +165,7 @@ impl State {
             range: self.options.range.filter(|_| self.files.len() == 1),
             effects: self.studio.effects.clone(),
             crop: self.photos.crop.0,
-            whole: self.photo() && self.photos.cropping,
+            whole: self.crops(),
             ..Order::new(self.tool, self.settings.clone())
         }
     }
@@ -140,7 +190,7 @@ impl State {
         let path = self.files.get(self.selected)?.clone();
         let held = matches!(self.held, Some((Knob::Place | Knob::Option(Control::Range), _)));
         // The settings cover the preview, and the work needs all of the computer.
-        let playing = self.studio.playing && !held && self.page.is_none() && self.running.is_none();
+        let playing = self.studio.playing && self.large && !held && self.page.is_none() && self.running.is_none();
         Some(Ask { path, order: self.studio_order(), limit: self.studio.limit, playing, original: self.studio.original, seek: self.studio.seek })
     }
 
@@ -273,6 +323,15 @@ impl State {
         self.options.range = None;
     }
 
+    /// The words on the same button in the editor.
+    pub fn studio_export(&self) -> String {
+        match self.studio_to() {
+            Some(to) if self.files.len() == 1 && !self.stills() => format!("Export as {}", to.name),
+            Some(_) if self.stills() => self.studio_verb(),
+            _ => format!("Export {} files", self.files.len()),
+        }
+    }
+
     /// The word for what the button makes.
     pub fn studio_verb(&self) -> String {
         let Some(to) = self.studio_to() else { return String::new() };
@@ -342,78 +401,47 @@ pub fn typed(num: Num, value: i32) -> String {
     }
 }
 
-/// The middle of the window: the preview with its buttons, the strip, and the button that makes the file.
-pub fn center(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
-    let w = (area.w - 40.0).min(1500.0);
-    let x = (area.x + (area.w - w) / 2.0).round();
-    let top = TITLE_HEIGHT + 8.0;
-    let foot = home::foot(c, s, hits, x, w);
-    let all = rect(x, top, w, (foot - 16.0 - top).max(160.0));
-    c.fill(all, c.t.radius, c.t.base.mix(c.t.ink, 0.03).alpha(c.t.panel));
-    c.stroke(all, c.t.radius, c.t.ink(0.07));
-    // A low window keeps the preview and leaves the strip out.
-    let strip_h = if all.h > 380.0 { STRIP } else { 0.0 };
-    let (ix, iw) = (x + 14.0, w - 28.0);
-    title_row(c, s, hits, rect(ix, top + 8.0, iw, 32.0));
-    let line = top + all.h - strip_h - 44.0;
-    let place = rect(ix, top + 46.0, iw, (line - 8.0 - top - 46.0).max(40.0));
-    if !s.large || s.settings.num(Num::PreviewOpacity) < 100 {
-        view(c, s, hits, place);
+/// The editor without its options: the preview, the row below it, the part of the film and the strip.
+pub fn editor(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
+    // A low window keeps the picture. The strip goes first, then the part.
+    let strip_h = if s.settings.on(Flag::EditorPages) && area.h > 470.0 && !s.crops() { STRIP } else { 0.0 };
+    let band_h = if s.moves() && s.files.len() == 1 && s.studio_length() > 0.1 && !s.stills() && area.h > 330.0 { BAND } else { 0.0 };
+    let low = PLAYER + band_h + strip_h;
+    view(c, s, hits, rect(area.x + 24.0, area.y + 14.0, area.w - 48.0, (area.h - low - 24.0).max(40.0)));
+    let mut y = area.y + area.h - low;
+    // A click next to a button must not close the editor.
+    hits.add(rect(area.x, y, area.w, low), Hit::Modal);
+    c.fill(rect(area.x, y, area.w, low), 0.0, c.t.base.mix(c.t.ink, 0.05).alpha(1.0));
+    c.fill(rect(area.x, y, area.w, 1.0), 0.0, c.t.ink(0.10));
+    player(c, s, hits, rect(area.x + 14.0, y + 6.0, area.w - 28.0, 34.0));
+    y += PLAYER;
+    if band_h > 0.0 {
+        band(c, s, hits, rect(area.x + 14.0, y, area.w - 28.0, band_h - 8.0));
+        y += band_h;
     }
-    buttons(c, s, hits, rect(ix, line, iw, 34.0), false);
     s.studio.strip = Rect::default();
     if strip_h > 0.0 {
-        let y = line + 44.0;
-        c.fill(rect(x + 1.0, y, w - 2.0, 1.0), 0.0, c.t.ink(0.07));
-        strip(c, s, hits, rect(ix, y + 1.0, iw, STRIP - 1.0));
+        c.fill(rect(area.x, y, area.w, 1.0), 0.0, c.t.ink(0.07));
+        strip(c, s, hits, rect(area.x + 14.0, y + 1.0, area.w - 28.0, STRIP - 1.0));
     }
 }
 
-/// The preview over the whole window.
-pub fn large(c: &mut Canvas, s: &mut State, hits: &mut Hits) {
-    hits.add(rect(0.0, TITLE_HEIGHT, c.w, c.h - TITLE_HEIGHT), Hit::Modal);
-    panel::preview_back(c, s);
-    let ink = panel::preview_ink(c, s);
-    let old = std::mem::replace(&mut c.t.ink, ink);
-    super::editor::back(c, hits);
-    let left = super::editor::title_at(0.0, false);
-    super::merge::title(c, s, hits, rect(left, 8.0, (c.w - 190.0 - left).max(0.0), 28.0), 14.0, false);
-    view(c, s, hits, rect(16.0, TITLE_HEIGHT + 4.0, c.w - 32.0, c.h - TITLE_HEIGHT - 58.0));
-    let w = (c.w - 32.0).min(900.0);
-    buttons(c, s, hits, rect((c.w - w) / 2.0, c.h - 44.0, w, 34.0), true);
-    c.t.ink = old;
-}
-
-/// The name of the new file, its size, and the arrows to the other files.
-fn title_row(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect) {
-    let (mut x, mut end) = (r.x, r.x + r.w);
-    if s.files.len() > 1 {
-        icon_button(c, hits, rect(x, r.y + 2.0, 26.0, 28.0), glyph::LEFT, 11.0, Hit::Step(-1));
-        let text = format!("{} of {}", s.selected + 1, s.files.len());
-        let w = c.measure(&text, Regular, 12.5) + 8.0;
-        c.text(&text, rect(x + 26.0, r.y, w, r.h), Regular, 12.5, Center, c.t.ink(DIM));
-        icon_button(c, hits, rect(x + 26.0 + w, r.y + 2.0, 26.0, 28.0), glyph::RIGHT, 11.0, Hit::Step(1));
-        x += 26.0 + w + 26.0 + 10.0;
+/// The small picture in the details. A click opens the editor.
+pub fn small(c: &mut Canvas, s: &mut State, r: Rect) {
+    s.studio.limit = 640;
+    if let Some(problem) = &s.studio.problem {
+        return c.text(problem, r, Regular, 12.0, Center, c.t.status(WARM));
     }
-    let items = [("Result", !s.studio.original, Hit::Original(false)), ("Original", s.studio.original, Hit::Original(true))];
-    let wide = segments_width(c, &items);
-    segmented(c, hits, end - wide, r.y + 1.0, &items);
-    end -= wide + 14.0;
-    if let Some(now) = s.stage() {
-        let mut text = format!("{} x {}", now.size.0, now.size.1);
-        if let Some((w, h)) = now.grid {
-            text += &format!(", {w} x {h} cells");
-        }
-        if now.count > 1 {
-            text += &format!(", {} frames", now.count);
-        }
-        let w = c.measure(&text, Regular, 12.5) + 4.0;
-        if end - x > w + 140.0 {
-            c.text(&text, rect(end - w, r.y, w, r.h), Regular, 12.5, Right, c.t.ink(DIM));
-            end -= w + 14.0;
-        }
+    let Some(now) = s.stage() else {
+        return c.text("Making the preview...", r, Regular, 12.0, Center, c.t.ink(FAINT));
+    };
+    let (w, h) = (now.picture.w.max(1) as f32, now.picture.h.max(1) as f32);
+    let k = (r.w / w).min(r.h / h);
+    let place = rect(r.x + (r.w - w * k) / 2.0, r.y + (r.h - h * k) / 2.0, w * k, h * k);
+    if s.see_through() || now.clear {
+        checks(c, place);
     }
-    super::merge::title(c, s, hits, rect(x + 4.0, r.y + 2.0, (end - x - 4.0).max(0.0), 28.0), 14.0, false);
+    c.picture_pixels(&now.picture, place, place, place, small_radius(c), w.max(h) <= 200.0);
 }
 
 /// The picture as large as possible. A click plays or stops it.
@@ -433,13 +461,12 @@ fn view(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect) {
     let (w, h) = (now.picture.w.max(1) as f32, now.picture.h.max(1) as f32);
     let k = (r.w / w).min(r.h / h);
     let place = rect((r.x + (r.w - w * k) / 2.0).round(), (r.y + (r.h - h * k) / 2.0).round(), (w * k).round(), (h * k).round());
-    let set = &s.settings;
-    if if s.tool == Tool::Gif { set.num(Num::GifKey) > 0 } else { set.num(Num::AsciiBack) == 4 } {
+    if s.see_through() {
         checks(c, place);
     }
     c.picture_pixels(&now.picture, place, place, place, 6.0, w.max(h) <= 200.0);
     let films = now.count > 1;
-    let hover = hits.add(place, if films { Hit::Play } else { Hit::Large(!s.large) });
+    let hover = hits.add(place, if films { Hit::Play } else { Hit::Modal });
     if films {
         let warm = c.ease_on("stage", hover || !s.studio.playing);
         if warm > 0.01 {
@@ -456,7 +483,7 @@ fn photo_view(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect) {
         return c.text("Making the preview...", r, Regular, 13.0, Center, c.t.ink(FAINT));
     };
     let (w, h) = (now.picture.w.max(1) as f32, now.picture.h.max(1) as f32);
-    let crops = s.photos.cropping && !s.studio.original;
+    let crops = s.crops();
     // The handles of the frame need some room.
     s.lens.arrange(if crops { r.inset(12.0, 12.0) } else { r }, w / h);
     let (place, seen) = (s.lens.place, s.lens.shown);
@@ -487,62 +514,115 @@ fn checks(c: &Canvas, r: Rect) {
     c.unclip();
 }
 
-/// The buttons for the files, and the place in the film.
-fn buttons(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect, large: bool) {
+/// The height of the row below the preview, and of the part of the film.
+const PLAYER: f32 = 46.0;
+const BAND: f32 = 54.0;
+
+/// The row below the preview: the steps back or the film, the other files, the zoom, and the file as it was.
+fn player(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect) {
     let (mut x, mut end) = (r.x, r.x + r.w);
-    if !large {
-        let names = if r.w > 620.0 { ["Clear list", "Add files", "Maximize"] } else { ["", "", ""] };
-        end -= list_width(c, names[2]);
-        list_button(c, hits, end, r.y + 2.0, glyph::EXPAND, names[2], Hit::Large(true));
-        end -= 14.0;
-        if s.running.is_none() {
-            x += list_button(c, hits, x, r.y + 2.0, glyph::DELETE, names[0], Hit::ClearFiles) + 6.0;
-            x += list_button(c, hits, x, r.y + 2.0, glyph::ADD, names[1], Hit::AddFiles) + 14.0;
-        }
-    }
+    let items = [("Result", !s.studio.original, Hit::Original(false)), ("Original", s.studio.original, Hit::Original(true))];
+    let wide = segments_width(c, &items);
+    segmented(c, hits, end - wide, r.y + 2.0, &items);
+    end -= wide + 14.0;
     if s.photo() {
-        let crops = s.photos.cropping;
-        // A small window has the frame and the steps only.
-        let small = end - x <= 250.0;
-        let name = if small { "" } else if crops { "Done" } else { "Crop" };
-        if end - x > 104.0 {
-            // The buttons for the picture are in the middle.
-            let zoom = format!("{}%", (s.lens.zoom * 100.0).round());
-            let wide = list_width(c, name) + 6.0 + 68.0 + if small { 0.0 } else { 14.0 + 100.0 };
-            let mut at = ((x + end - wide) / 2.0).max(x);
-            at += list_button(c, hits, at, r.y + 2.0, if crops { glyph::CHECK } else { '\u{E7A8}' }, name, Hit::Photo(PhotoDo::Crop(!crops))) + 6.0;
+        if end - x > 90.0 {
             for (icon, again) in [('\u{E7A7}', false), ('\u{E7A6}', true)] {
-                let b = rect(at, r.y + 2.0, 32.0, 30.0);
+                let b = rect(x, r.y + 2.0, 32.0, 30.0);
                 if s.photo_steps(again) && s.running.is_none() {
                     icon_button(c, hits, b, icon, 13.0, Hit::Photo(PhotoDo::Undo(again)));
                 } else {
                     c.icon(icon, b, 13.0, c.t.ink(0.2));
                 }
-                at += 34.0;
+                x += 34.0;
             }
-            if !crops && !small {
-                at += 14.0;
-                icon_button(c, hits, rect(at, r.y + 2.0, 28.0, 30.0), '\u{E738}', 11.0, Hit::LookZoom(-1));
-                let b = rect(at + 28.0, r.y + 2.0, 44.0, 30.0);
-                let hover = hits.add(b, Hit::LookZoom(0));
-                c.text(&zoom, b, Regular, 12.5, Center, c.t.ink(if hover { TEXT } else { DIM }));
-                icon_button(c, hits, rect(at + 72.0, r.y + 2.0, 28.0, 30.0), glyph::ADD, 11.0, Hit::LookZoom(1));
-            }
+            x += 8.0;
         }
+        if !s.crops() && end - x > super::editor::ZOOM + 20.0 {
+            super::editor::zoom(c, s, hits, end, r.y);
+            end -= super::editor::ZOOM + 12.0;
+        }
+    }
+    if s.files.len() > 1 && end - x > 130.0 {
+        let text = format!("{} of {}", s.selected + 1, s.files.len());
+        let w = c.measure(&text, Regular, 12.5) + 8.0;
+        // The film needs the middle, so the files are at the right there.
+        let at = if s.photo() { (r.x + (r.w - w) / 2.0 - 26.0).clamp(x, end - w - 52.0) } else { end - w - 52.0 };
+        icon_button(c, hits, rect(at, r.y + 3.0, 26.0, 28.0), glyph::LEFT, 11.0, Hit::Step(-1));
+        c.text(&text, rect(at + 26.0, r.y, w, r.h), Regular, 12.5, Center, c.t.ink(DIM));
+        icon_button(c, hits, rect(at + 26.0 + w, r.y + 3.0, 26.0, 28.0), glyph::RIGHT, 11.0, Hit::Step(1));
+        end = at - 12.0;
+    }
+    if s.photo() {
         return;
     }
-    let Some(now) = s.stage().filter(|n| n.count > 1 && end - x > 150.0) else { return };
-    let b = rect(x, r.y + 3.0, 36.0, 28.0);
+    let Some(now) = s.stage().filter(|n| n.count > 1 && end - x > 170.0) else { return };
+    let b = rect(x, r.y + 2.0, 40.0, 30.0);
     let hover = hits.add(b, Hit::Play);
-    let k = if hover { 1.4 } else { 1.0 };
-    c.fill(b, small_radius(c), if s.studio.playing { c.t.accent.alpha(0.28 * k) } else { c.t.ink(0.075 * k) });
-    c.icon(if s.studio.playing { PAUSE } else { glyph::PLAY }, b, 12.0, c.t.ink(TEXT));
-    x += 52.0;
+    if hover {
+        c.fill(b, small_radius(c), c.t.ink(0.10));
+    }
+    c.icon(if s.studio.playing { PAUSE } else { glyph::PLAY }, b, 15.0, c.t.ink(if hover { 1.0 } else { TEXT }));
+    x += 54.0;
     let part = s.studio_place();
-    let text = format!("{} of {}", clock(part * now.seconds), clock(now.seconds));
-    let w = c.measure(&text, Regular, 12.0) + 8.0;
-    c.text(&text, rect(end - w, r.y, w, r.h), Regular, 12.0, Right, c.t.ink(DIM));
+    let text = format!("{} / {}", clock(part * now.seconds), clock(now.seconds));
+    let w = c.measure(&text, Regular, 12.5) + 8.0;
+    c.text(&text, rect(end - w, r.y, w, r.h), Regular, 12.5, Right, c.t.ink(DIM));
     panel::slider(c, hits, s, rect(x, r.y + 15.0, (end - w - 14.0 - x).max(20.0), 4.0), &[part as f32], 0, Knob::Place);
+}
+
+/// The whole film in small pictures. The mouse pulls the ends of the part that the new file gets.
+fn band(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect) {
+    const COUNT: u32 = 14;
+    let last = s.studio_length();
+    let knob = Knob::Option(Control::Range);
+    let (a, b) = s.options.range.unwrap_or((0.0, last));
+    let y = r.y + (r.h - 24.0) / 2.0;
+    let side = panel::number_width(c, s, &precise(last), knob, true).max(54.0);
+    number(c, hits, s, r.x + side, y, &precise(a), knob, false);
+    number(c, hits, s, r.x + r.w, y, &precise(b), knob, true);
+    let track = rect(r.x + side + 18.0, r.y, (r.w - 2.0 * side - 36.0).max(20.0), r.h);
+    let hover = hits.add(rect(track.x - 8.0, r.y, track.w + 16.0, r.h), Hit::Slide(knob));
+    let warm = c.ease_on((knob, "warm"), hover || s.held.is_some_and(|h| h.0 == knob));
+    c.fill(track, 5.0, c.t.ink(0.08));
+    let Some(path) = s.files.get(s.selected).cloned() else { return };
+    let wide = track.w / COUNT as f32;
+    for n in 0..COUNT {
+        // Video Editor numbers its own pictures from 0.
+        let key = (path.clone(), 100_000 + n);
+        match s.stills.get(&key) {
+            Some(Some(p)) => {
+                let t = rect(track.x + n as f32 * wide, track.y, wide, track.h);
+                let k = (t.w / p.w.max(1) as f32).max(t.h / p.h.max(1) as f32);
+                let (w, h) = (p.w as f32 * k, p.h as f32 * k);
+                c.picture_part(p, rect(t.x + (t.w - w) / 2.0, t.y + (t.h - h) / 2.0, w, h), track, t, 5.0);
+            }
+            Some(None) => {}
+            None => s.wants.push(Want::Still(path.clone(), 100_000 + n, ((n as f64 + 0.5) / COUNT as f64 * last * 1000.0) as u32)),
+        }
+    }
+    let at = [a, b].map(|t| track.x + track.w * (t / last).clamp(0.0, 1.0) as f32);
+    let shade = c.t.base.mix(BLACK, 0.5).alpha(0.72);
+    c.fill(rect(track.x, track.y, at[0] - track.x, track.h), 0.0, shade);
+    c.fill(rect(at[1], track.y, track.x + track.w - at[1], track.h), 0.0, shade);
+    let accent = c.t.accent.alpha(1.0);
+    c.stroke(rect(at[0], track.y, at[1] - at[0], track.h), 5.0, accent);
+    for (x, icon) in [(at[0] - 9.0, glyph::LEFT), (at[1], glyph::RIGHT)] {
+        let grip = rect(x, track.y - warm, 9.0, track.h + 2.0 * warm);
+        c.fill(grip, 3.0, accent);
+        c.icon(icon, grip, 7.0, accent.contrast());
+    }
+    let play = track.x + track.w * (a + (b - a) * s.studio_place()).max(0.0) as f32 / last as f32;
+    c.fill(rect(play - 1.0, track.y - 2.0, 2.0, track.h + 4.0), 1.0, WHITE);
+}
+
+/// What the pictures on the strip are.
+pub fn strip_name(s: &State) -> &'static str {
+    match s.tool {
+        Tool::Ascii => "looks",
+        Tool::Photo => "filters",
+        _ => "effects",
+    }
 }
 
 /// The height of the strip, and the size of its pictures.
@@ -632,15 +712,25 @@ pub enum Row {
     Cards(&'static str, Num, &'static [&'static str]),
     Switch(Flag, char, &'static str, &'static str),
     Color(&'static str, Paint, &'static [u32]),
-    /// The part of the file.
-    Range,
     /// A text field with its hint.
     Text(&'static str, &'static str, Knob),
     Subtitles,
     Palettes,
     Note(&'static str),
-    /// Buttons next to each other, with a name above them.
-    Acts(&'static str, Vec<(&'static str, bool, Hit)>),
+    /// A button over the whole width.
+    Act(String, Hit),
+    /// The styles of ASCII Maker with their drawings.
+    Styles,
+    /// Two numbers in one field: the first from left to right, and the second from the bottom to the top.
+    Pad([(&'static str, Num); 2]),
+    /// The five parts of the light from dark to bright, as handles on one line.
+    Curve,
+    /// Effects that a click turns on, each with the number that it gets then. The ones that are on have a slider.
+    Extras(Vec<(&'static str, Num, i32)>),
+    /// The shapes of the frame.
+    Shapes,
+    /// Turns and mirrors the picture.
+    Turns,
 }
 
 const TEXT_COLORS: &[u32] = &[0xFFFFFF, 0x000000, 0xFFE14D, 0xFF5A5F, 0x4DD0FF];
@@ -649,337 +739,339 @@ const GROUND_COLORS: &[u32] = &[0x0D0D12, 0x14213D, 0x3B0A2A, 0x0B3D2E, 0xFFFFFF
 /// The styles in the order of `Style::ALL`.
 const STYLES: [&str; 14] = ["Classic", "Detailed", "Shades", "Letter tiles", "Sparse", "Binary", "Braille", "Dots", "Dither", "Bricks", "Particles", "Film", "Drift", "Custom"];
 
-pub type Section = (Group, &'static str, String, Vec<Row>);
+/// The options that few people need. They are closed at first, and the text next to the title says what is inside.
+type Section = (Group, &'static str, String, Vec<Row>);
 
-/// The options that have an effect now, in their sections. A closed section shows the text next to its title.
-fn sections(s: &State) -> Vec<Section> {
-    use Row::*;
-    if s.photo() {
-        return super::photo::sections(s);
+/// The options of the open tab.
+fn page(s: &State) -> (Vec<Row>, Vec<Section>) {
+    let tab = s.studio_tabs().1;
+    match s.tool {
+        Tool::Gif => gif_page(s, tab),
+        Tool::Ascii => ascii_page(s, tab),
+        _ => (super::photo::rows(s, tab), vec![]),
     }
-    let set = &s.settings;
-    let num = |n: Num| set.num(n);
-    let moves = s.moves();
-    let part = || match (s.files.len(), s.options.range) {
-        (1, Some((a, b))) => format!("{} to {}", precise(a), precise(b)),
-        _ => "All".into(),
-    };
-    let time = |also: bool| match moves {
-        true if s.files.len() > 1 => Some((Group::Part, "Part", part(), vec![Note("A part can be chosen for one file at a time")])),
-        true => Some((Group::Part, "Part", part(), vec![Range])),
-        false => also.then(|| (Group::Part, "Length", shown(Num::StillLength, num(Num::StillLength)), vec![Slide("Seconds", Num::StillLength)])),
-    };
-    let to = s.studio_to().map_or("", |t| t.id);
-    if s.tool == Tool::Gif {
-        let stills = num(Num::GifMany) == 2;
-        let mut size = vec![Cards("Shape", Num::GifShape, &["Original", "Square", "Portrait", "Landscape"])];
-        if num(Num::GifShape) > 0 {
-            size.push(Slide("Position of the part", Num::GifShift));
-        }
-        size.push(Slide("Width", Num::GifWidth));
-        let mut rows = vec![];
-        rows.extend(time(true).filter(|_| !stills));
-        rows.push((Group::Size, "Size", format!("{} px", num(Num::GifWidth)), size));
-        if !stills {
-            let mut motion = vec![
-                Slide("Frames per second", Num::GifFps),
-                Pick("Leave out frames", Num::GifSkip, &["None", "Every 2nd", "2 of 3"]),
-            ];
-            if moves {
-                motion.push(Slide("Speed", Num::GifSpeed));
-                motion.push(Cards("Direction", Num::GifMotion, &["Forward", "Backward", "Both ways"]));
-            }
-            if to != "mp4" {
-                motion.push(Pick("Play it", Num::GifLoop, &["Forever", "Once", "Several times"]));
-                if num(Num::GifLoop) == 2 {
-                    motion.push(Slide("How often", Num::GifTimes));
-                }
-            }
-            rows.push((Group::Motion, "Motion", format!("{} fps, {}", num(Num::GifFps), shown(Num::GifSpeed, num(Num::GifSpeed))), motion));
-        }
-        let mut look = vec![Pick("Use", Num::GifMany, &["One effect", "Several in one file", "One picture each"])];
-        let effect = match num(Num::GifMany) {
-            0 => EFFECTS[num(Num::GifEffect) as usize].name.to_string(),
-            _ => format!("{} effects", s.studio.effects.len()),
-        };
-        if num(Num::GifMany) > 0 && s.studio.effects.is_empty() {
-            look.push(Note("Choose the effects below the preview. They play in the order of your clicks."));
-        }
-        if num(Num::GifMany) == 1 {
-            look.push(Slide("Time for each effect", Num::GifEach));
-        }
-        if num(Num::GifEffect) > 0 || num(Num::GifMany) > 0 {
-            look.push(Slide("Strength", Num::GifStrength));
-        }
-        look.push(Pick("Filter", Num::GifFilter, &FILTERS));
-        if num(Num::GifFilter) > 0 {
-            look.push(Slide("Strength of the filter", Num::GifFilterPart));
-        }
-        rows.push((Group::Effects, "Effects", effect, look));
-        let mut text = vec![Text("Caption", "Write something", Knob::Caption)];
-        if !set.caption.is_empty() || s.edit.as_ref().is_some_and(|e| e.knob == Knob::Caption) {
-            text.extend([
-                Slide("Size", Num::GifTextSize),
-                Pick("Font", Num::GifTextFont, &["Bold", "Impact", "Typewriter"]),
-                Pick("Place", Num::GifTextPlace, &["Top", "Middle", "Bottom"]),
-                Pick("Motion", Num::GifTextMove, &["Still", "Runs", "Rises", "Fades", "Blinks"]),
-                Color("Color", Paint::GifText, TEXT_COLORS),
-                Switch(Flag::GifOutline, '\u{E8D2}', "Dark edge", "Keeps the text easy to read"),
-            ]);
-        }
-        if moves {
-            text.push(Subtitles);
-        }
-        rows.push((Group::Text, "Text", set.caption.clone(), text));
-        const KEYS: &[&str] = &["Off", "Green", "Blue", "Magenta", "White"];
-        let mut key = vec![Pick("Color that becomes clear", Num::GifKey, KEYS)];
-        if num(Num::GifKey) > 0 {
-            key.extend([Slide("Similar colors", Num::GifKeyNear), Slide("Soft edge", Num::GifKeySoft)]);
-            if to == "mp4" {
-                key.push(Note("An MP4 cannot be clear, so the background becomes black."));
-            }
-        }
-        rows.push((Group::Key, "Clear background", KEYS[num(Num::GifKey) as usize].into(), key));
-        if to == "gif" {
-            rows.push((Group::Colors, "Colors", num(Num::GifColors).to_string(), vec![
-                Slide("Most colors", Num::GifColors),
-                Pick("Choose them for", Num::GifPalette, &["Whole GIF", "Each frame", "Fixed"]),
-                Pick("Dots between colors", Num::GifDither, &["Fine", "Soft", "Pattern", "None"]),
-                Slide("Ignore small changes", Num::GifCalm),
-            ]));
-        }
-        if !stills {
-            let mut file = vec![Pick("Format", Num::GifFormat, &["GIF", "MP4", "WebP"])];
-            if to == "mp4" && moves {
-                file.push(Switch(Flag::KeepSound, glyph::VOLUME, "Keep the sound", "Forward, up to 4x, and with one effect"));
-            }
-            rows.push((Group::Output, "New file", to.to_uppercase(), file));
-        }
-        return rows;
-    }
-
-    let style = Style::ALL[num(Num::AsciiStyle) as usize];
-    let animate = set.on(Flag::AsciiAnimate);
-    let mut rows = vec![];
-    let mut look = vec![Pick("", Num::AsciiStyle, &STYLES)];
-    match style {
-        Style::Dither => look.push(Pick("Pattern", Num::AsciiPattern, &["Fine", "Large", "Noise"])),
-        Style::Custom => look.push(Text("Letters, from light to dark", " .:-=+*#%@", Knob::Letters)),
-        _ => {}
-    }
-    if style != Style::Film {
-        look.push(Slide("Columns", Num::AsciiColumns));
-    }
-    if style.typed() || style == Style::Tiles {
-        look.push(Pick("Font", Num::AsciiFont, &["Consolas", "Courier", "Cascadia"]));
-    }
-    if style.typed() {
-        look.push(Slide("Width of a letter", Num::AsciiSpacing));
-    }
-    if style.shaped() {
-        look.extend([Slide("Gap", Num::AsciiGap), Slide("Soft edges", Num::AsciiSoft)]);
-        // Dots are always round.
-        if !matches!(style, Style::Dots | Style::Braille) {
-            look.push(Slide("Round corners", Num::AsciiRound));
-        }
-    }
-    match style {
-        Style::Tiles => look.extend([
-            Pick("Color of the letters", Num::AsciiLetter, &["Auto", "White", "Black"]),
-            Slide("Tiles in color", Num::AsciiColored),
-            Slide("Contrast of the letters", Num::AsciiOpposite),
-        ]),
-        Style::Particles => look.extend([
-            Slide("Amount", Num::AsciiAmount),
-            Slide("Flow", Num::AsciiFlow),
-            Slide("Splash", Num::AsciiSplash),
-            Slide("Gather", Num::AsciiGather),
-            Slide("Depth", Num::AsciiDepth),
-            Switch(Flag::AsciiMelt, '\u{E74B}', "Melt", "Some particles sink"),
-        ]),
-        Style::Film => look.extend([
-            Slide("Film grain", Num::AsciiFilmGrain),
-            Slide("Glow", Num::AsciiFilmGlow),
-            Slide("Blur", Num::AsciiFilmBlur),
-            Slide("Color fringe", Num::AsciiFilmFringe),
-            Slide("Warmth", Num::AsciiFilmWarmth),
-        ]),
-        Style::Drift => look.extend([
-            Slide("Amount", Num::AsciiDrift),
-            Slide("Distance", Num::AsciiDistance),
-            Slide("Direction", Num::AsciiDirection),
-            Slide("Shimmer", Num::AsciiShimmer),
-            Slide("Pixel size", Num::AsciiPixel),
-        ]),
-        _ => {}
-    }
-    rows.push((Group::Style, "Style", STYLES[style as usize].into(), look));
-
-    const COLORS: &[&str] = &["One color", "Original", "Palette"];
-    const GROUNDS: &[&str] = &["Dark", "Black", "Paper", "Own color", "Clear"];
-    let mut color = vec![];
-    if style != Style::Film {
-        color.push(Pick("", Num::AsciiColor, COLORS));
-        match num(Num::AsciiColor) {
-            0 => color.push(Color("Color", Paint::AsciiInk, INK_COLORS)),
-            2 => color.push(Palettes),
-            _ => {}
-        }
-    }
-    color.push(Slide("Stronger colors", Num::AsciiBoost));
-    color.push(Pick("Background", Num::AsciiBack, GROUNDS));
-    if num(Num::AsciiBack) == 3 {
-        color.push(Color("Background color", Paint::AsciiBack, GROUND_COLORS));
-    }
-    rows.push((Group::Ink, "Color", COLORS[num(Num::AsciiColor) as usize].into(), color));
-
-    let mut tone = vec![
-        Slide("Brightness", Num::AsciiBright),
-        Slide("Contrast", Num::AsciiContrast),
-        Slide("Gamma", Num::AsciiGamma),
-        Slide("Hide shadows", Num::AsciiShadows),
-    ];
-    if style.cells() {
-        tone.push(Slide("Irregular", Num::AsciiRough));
-    }
-    tone.push(Switch(Flag::AsciiLevels, '\u{E9E9}', "Auto levels", "Uses the full range of light"));
-    tone.push(Switch(Flag::AsciiInvert, '\u{E793}', "Invert", ""));
-    rows.push((Group::Tone, "Light", String::new(), tone));
-
-    if style != Style::Film {
-        let mut keep = vec![Switch(Flag::AsciiKeep, '\u{E8B9}', "Keep the picture below", "")];
-        if set.on(Flag::AsciiKeep) {
-            keep.push(Slide("Picture", Num::AsciiVisible));
-            keep.push(Pick("Mix", Num::AsciiBlend, &["Normal", "Overlay", "Soft light", "Screen", "Multiply"]));
-        }
-        keep.extend([Slide("Letters", Num::AsciiOpacity), Slide("Fade in shadows", Num::AsciiFade)]);
-        rows.push((Group::Below, "On the picture", if set.on(Flag::AsciiKeep) { "On" } else { "Off" }.into(), keep));
-    }
-    if style.typed() || matches!(style, Style::Tiles | Style::Bricks | Style::Dots | Style::Shades) {
-        let mut trace = vec![Switch(Flag::AsciiTrace, '\u{E7A8}', "Follow the edges", "Lines trace the shapes")];
-        if set.on(Flag::AsciiTrace) {
-            trace.extend([Slide("Strength", Num::AsciiEdges), Slide("Smooth", Num::AsciiSmooth)]);
-        }
-        rows.push((Group::Trace, "Edges", if set.on(Flag::AsciiTrace) { "On" } else { "Off" }.into(), trace));
-    }
-    let mut extra = vec![Switch(Flag::AsciiAnimate, glyph::PLAY, "Animate", "A picture becomes a video")];
-    extra.extend([
-        Slide("Glow", Num::AsciiBloom),
-        Slide("Scan lines", Num::AsciiLines),
-        Slide("Curved screen", Num::AsciiCurve),
-        Slide("Color fringe", Num::AsciiFringe),
-        Slide("Dark corners", Num::AsciiVignette),
-        Slide("Grain", Num::AsciiGrain),
-    ]);
-    if animate || moves {
-        extra.extend([Slide("Flicker", Num::AsciiFlicker), Slide("Twinkle", Num::AsciiTwinkle)]);
-    }
-    rows.push((Group::Extra, "Effects", if animate { "Animated" } else { "" }.into(), extra));
-    rows.extend(time(animate));
-    let mut file = vec![];
-    if moves || animate {
-        file.push(Pick("Format", Num::AsciiFilm, &["MP4", "GIF", "WebP"]));
-    } else {
-        file.push(Pick("Format", Num::AsciiStill, if style.text() { &["PNG", "JPG", "WebP", "Text"] } else { &["PNG", "JPG", "WebP"] }));
-    }
-    if to != "txt" {
-        file.push(Pick("Shorter side", Num::AsciiSize, &["As the file", "720 px", "1080 px", "4K"]));
-    }
-    if moves || animate {
-        file.push(Slide("Frames per second", Num::AsciiFps));
-    }
-    if moves && to == "mp4" {
-        file.push(Switch(Flag::KeepSound, glyph::VOLUME, "Keep the sound", ""));
-    }
-    rows.push((Group::Output, "New file", to.to_uppercase(), file));
-    rows
 }
 
-/// The options at the right side of the window, with the presets below them.
-pub fn options(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect, covered: f32) {
-    s.panel_area = all;
-    c.fill(all, 0.0, c.t.base.mix(c.t.ink, 0.05).alpha(c.t.panel));
-    if c.t.borders {
-        c.fill(rect(all.x, all.y, 1.0, all.h), 0.0, c.t.ink(0.11));
-    }
-    c.text("Options", rect(all.x + 16.0, 8.0, 90.0, 28.0), Medium, 14.0, Left, c.t.ink(TEXT));
-    let mut area = rect(all.x, TITLE_HEIGHT, all.w, (all.h - TITLE_HEIGHT - covered).max(1.0));
-    if presets::has_footer(s) {
-        area.h = (area.h - presets::FOOTER).max(1.0);
-        presets::footer(c, s, hits, rect(area.x, area.y + area.h, area.w, presets::FOOTER));
-    }
-    c.clip(area);
-    hits.range = Some((area.y, area.y + area.h));
-    let (x, w) = (area.x + 16.0, area.w - 32.0);
-    let top = area.y - s.panel_scroll;
-    let mut y = top;
-    if s.files.len() > 1 && s.photo() {
-        c.text("The changes are for the open picture", rect(x, y + 6.0, w, 22.0), Regular, 12.0, Left, c.t.ink(FAINT + 0.08));
-        y += 34.0;
-        let all = format!("Use light and colors on all {} files", s.files.len());
-        y += choices(c, hits, x, y, w, &[(&all, false, Hit::Photo(PhotoDo::All))]) + 8.0;
-    } else if s.files.len() > 1 {
-        let text = format!("These options are for all {} files", s.files.len());
-        c.text(&text, rect(x, y + 6.0, w, 22.0), Regular, 12.0, Left, c.t.ink(FAINT + 0.08));
-        y += 36.0;
-    }
-    for (group, title, inside, rows) in sections(s) {
-        if head(c, s, hits, x, &mut y, w, group, title, &inside) {
-            for item in rows {
-                y += row(c, s, hits, x, y, w, &item);
+fn gif_page(s: &State, tab: usize) -> (Vec<Row>, Vec<Section>) {
+    use Row::*;
+    let set = &s.settings;
+    let num = |n: Num| set.num(n);
+    let to = s.studio_to().map_or("", |t| t.id);
+    let (mut rows, mut more) = (vec![], vec![]);
+    match tab {
+        0 => {
+            rows.push(Cards("Effects in a file", Num::GifMany, &["One", "In a row", "A file each"]));
+            if num(Num::GifMany) > 0 && s.studio.effects.is_empty() {
+                rows.push(Note("Choose the effects below the preview. They play in the order of your clicks."));
+            }
+            if num(Num::GifMany) == 1 {
+                rows.push(Slide("Time for each effect", Num::GifEach));
+            }
+            if num(Num::GifEffect) > 0 || num(Num::GifMany) > 0 {
+                rows.push(Slide("Strength", Num::GifStrength));
+            } else {
+                rows.push(Note("Choose an effect below the preview. The strip shows your own file in each one."));
+            }
+            let mut filter = vec![Pick("", Num::GifFilter, &FILTERS)];
+            if num(Num::GifFilter) > 0 {
+                filter.push(Slide("Strength of the filter", Num::GifFilterPart));
+            }
+            more.push((Group::Filter, "Color filter", FILTERS[num(Num::GifFilter) as usize].into(), filter));
+        }
+        1 => {
+            rows.push(Text("Caption", "Write something", Knob::Caption));
+            if !set.caption.is_empty() || s.edit.as_ref().is_some_and(|e| e.knob == Knob::Caption) {
+                rows.extend([
+                    Slide("Size", Num::GifTextSize),
+                    Pick("Place", Num::GifTextPlace, &["Top", "Middle", "Bottom"]),
+                    Cards("Motion", Num::GifTextMove, &["Still", "Runs", "Rises", "Fades", "Blinks"]),
+                    Color("Color", Paint::GifText, TEXT_COLORS),
+                ]);
+                const FONTS: &[&str] = &["Bold", "Impact", "Typewriter"];
+                more.push((Group::Font, "Font", FONTS[num(Num::GifTextFont) as usize].into(), vec![
+                    Pick("", Num::GifTextFont, FONTS),
+                    Switch(Flag::GifOutline, '\u{E8D2}', "Dark edge", "Keeps the text easy to read"),
+                ]));
+            }
+            if s.moves() {
+                rows.push(Subtitles);
+            }
+        }
+        2 if s.stills() => rows.push(Note("With one file for each effect, the new files are pictures. They have no motion.")),
+        2 => {
+            if s.moves() {
+                rows.push(Slide("Speed", Num::GifSpeed));
+                rows.push(Cards("Direction", Num::GifMotion, &["Forward", "Backward", "Both ways"]));
+            } else {
+                rows.push(Slide("Length", Num::StillLength));
+            }
+            rows.push(Slide("Frames per second", Num::GifFps));
+            if to != "mp4" {
+                const LOOPS: &[&str] = &["Forever", "Once", "Several times"];
+                let mut repeat = vec![Pick("", Num::GifLoop, LOOPS)];
+                if num(Num::GifLoop) == 2 {
+                    repeat.push(Slide("How often", Num::GifTimes));
+                }
+                more.push((Group::Repeat, "Repeat", LOOPS[num(Num::GifLoop) as usize].into(), repeat));
+            }
+        }
+        3 => {
+            rows.push(Cards("Shape", Num::GifShape, &["Original", "Square", "Portrait", "Landscape"]));
+            if num(Num::GifShape) > 0 {
+                rows.push(Slide("Position of the part", Num::GifShift));
+            }
+            rows.push(Slide("Width", Num::GifWidth));
+            const KEYS: &[&str] = &["Off", "Green", "Blue", "Magenta", "White"];
+            let mut key = vec![Pick("Color that becomes clear", Num::GifKey, KEYS)];
+            if num(Num::GifKey) > 0 {
+                key.extend([Slide("Similar colors", Num::GifKeyNear), Slide("Soft edge", Num::GifKeySoft)]);
+                if to == "mp4" {
+                    key.push(Note("An MP4 cannot be clear, so the background becomes black."));
+                }
+            }
+            more.push((Group::Key, "Clear background", KEYS[num(Num::GifKey) as usize].into(), key));
+        }
+        _ => {
+            if s.stills() {
+                rows.push(Note("Each effect gives one PNG file."));
+            } else {
+                rows.push(Pick("Format", Num::GifFormat, &["GIF", "MP4", "WebP"]));
+            }
+            if to == "mp4" && s.moves() {
+                rows.push(Switch(Flag::KeepSound, glyph::VOLUME, "Keep the sound", "Forward, up to 4x, and with one effect"));
+            }
+            if to == "gif" {
+                rows.push(Slide("Colors", Num::GifColors));
+                more.push((Group::Colors, "How colors mix", String::new(), vec![
+                    Pick("Choose the colors for", Num::GifPalette, &["Whole GIF", "Each frame", "Fixed"]),
+                    Pick("Dots between colors", Num::GifDither, &["Fine", "Soft", "Pattern", "None"]),
+                ]));
+                more.push((Group::Smaller, "Make it smaller", String::new(), vec![
+                    Pick("Leave out frames", Num::GifSkip, &["None", "Every 2nd", "2 of 3"]),
+                    Slide("Ignore small changes", Num::GifCalm),
+                ]));
             }
         }
     }
-    panel::finish_panel(c, s, hits, area, top, y);
+    (rows, more)
+}
+
+fn ascii_page(s: &State, tab: usize) -> (Vec<Row>, Vec<Section>) {
+    use Row::*;
+    let set = &s.settings;
+    let num = |n: Num| set.num(n);
+    let to = s.studio_to().map_or("", |t| t.id);
+    let style = Style::ALL[num(Num::AsciiStyle) as usize];
+    let moves = s.moves() || set.on(Flag::AsciiAnimate);
+    let (mut rows, mut more) = (vec![], vec![]);
+    match tab {
+        0 => {
+            rows.push(Styles);
+            match style {
+                Style::Dither => rows.push(Pick("Pattern", Num::AsciiPattern, &["Fine", "Large", "Noise"])),
+                Style::Custom => rows.push(Text("Letters, from light to dark", " .:-=+*#%@", Knob::Letters)),
+                _ => {}
+            }
+            if style != Style::Film {
+                rows.push(Slide("Columns", Num::AsciiColumns));
+            }
+            let mut fine = vec![];
+            if style.typed() || style == Style::Tiles {
+                fine.push(Pick("Font", Num::AsciiFont, &["Consolas", "Courier", "Cascadia"]));
+            }
+            if style.typed() {
+                fine.push(Slide("Width of a letter", Num::AsciiSpacing));
+            }
+            if style.shaped() {
+                fine.extend([Slide("Gap", Num::AsciiGap), Slide("Soft edges", Num::AsciiSoft)]);
+                // Dots are always round.
+                if !matches!(style, Style::Dots | Style::Braille) {
+                    fine.push(Slide("Round corners", Num::AsciiRound));
+                }
+            }
+            match style {
+                Style::Tiles => fine.extend([
+                    Pick("Color of the letters", Num::AsciiLetter, &["Auto", "White", "Black"]),
+                    Slide("Tiles in color", Num::AsciiColored),
+                    Slide("Contrast of the letters", Num::AsciiOpposite),
+                ]),
+                Style::Particles => fine.extend([
+                    Slide("Amount", Num::AsciiAmount),
+                    Slide("Flow", Num::AsciiFlow),
+                    Slide("Splash", Num::AsciiSplash),
+                    Slide("Gather", Num::AsciiGather),
+                    Slide("Depth", Num::AsciiDepth),
+                    Switch(Flag::AsciiMelt, '\u{E74B}', "Melt", "Some particles sink"),
+                ]),
+                Style::Film => fine.extend([
+                    Slide("Film grain", Num::AsciiFilmGrain),
+                    Slide("Glow", Num::AsciiFilmGlow),
+                    Slide("Blur", Num::AsciiFilmBlur),
+                    Slide("Color fringe", Num::AsciiFilmFringe),
+                    Slide("Warmth", Num::AsciiFilmWarmth),
+                ]),
+                Style::Drift => fine.extend([
+                    Slide("Amount", Num::AsciiDrift),
+                    Slide("Distance", Num::AsciiDistance),
+                    Slide("Direction", Num::AsciiDirection),
+                    Slide("Shimmer", Num::AsciiShimmer),
+                    Slide("Pixel size", Num::AsciiPixel),
+                ]),
+                _ => {}
+            }
+            more.push((Group::Style, "Fine settings", STYLES[style as usize].into(), fine));
+            if style.typed() || matches!(style, Style::Tiles | Style::Bricks | Style::Dots | Style::Shades) {
+                let mut trace = vec![Switch(Flag::AsciiTrace, '\u{E7A8}', "Follow the edges", "Lines trace the shapes")];
+                if set.on(Flag::AsciiTrace) {
+                    trace.extend([Slide("Strength", Num::AsciiEdges), Slide("Smooth", Num::AsciiSmooth)]);
+                }
+                more.push((Group::Trace, "Edges", if set.on(Flag::AsciiTrace) { "On" } else { "Off" }.into(), trace));
+            }
+        }
+        1 => {
+            if style != Style::Film {
+                rows.push(Pick("Letters", Num::AsciiColor, &["One color", "Original", "Palette"]));
+                match num(Num::AsciiColor) {
+                    0 => rows.push(Color("Color", Paint::AsciiInk, INK_COLORS)),
+                    2 => rows.push(Palettes),
+                    _ => {}
+                }
+            }
+            rows.push(Slide("Stronger colors", Num::AsciiBoost));
+            rows.push(Pick("Background", Num::AsciiBack, &["Dark", "Black", "Paper", "Own color", "Clear"]));
+            if num(Num::AsciiBack) == 3 {
+                rows.push(Color("Background color", Paint::AsciiBack, GROUND_COLORS));
+            }
+            if style != Style::Film {
+                let mut keep = vec![Switch(Flag::AsciiKeep, '\u{E8B9}', "Keep the picture below", "")];
+                if set.on(Flag::AsciiKeep) {
+                    keep.push(Slide("Picture", Num::AsciiVisible));
+                    keep.push(Pick("Mix", Num::AsciiBlend, &["Normal", "Overlay", "Soft light", "Screen", "Multiply"]));
+                }
+                keep.extend([Slide("Letters", Num::AsciiOpacity), Slide("Fade in shadows", Num::AsciiFade)]);
+                more.push((Group::Below, "On the picture", if set.on(Flag::AsciiKeep) { "On" } else { "Off" }.into(), keep));
+            }
+        }
+        2 => {
+            rows.push(Pad([("Brightness", Num::AsciiBright), ("Contrast", Num::AsciiContrast)]));
+            rows.push(Switch(Flag::AsciiLevels, '\u{E9E9}', "Auto levels", "Uses the full range of light"));
+            rows.push(Switch(Flag::AsciiInvert, '\u{E793}', "Invert", ""));
+            let mut tone = vec![Slide("Gamma", Num::AsciiGamma), Slide("Hide shadows", Num::AsciiShadows)];
+            if style.cells() {
+                tone.push(Slide("Irregular", Num::AsciiRough));
+            }
+            more.push((Group::Tone, "Fine settings", String::new(), tone));
+        }
+        3 => {
+            if !s.moves() {
+                rows.push(Switch(Flag::AsciiAnimate, glyph::PLAY, "Animate", "Makes a video of it"));
+            }
+            let mut list = vec![
+                ("Glow", Num::AsciiBloom, 40),
+                ("Scan lines", Num::AsciiLines, 50),
+                ("Old screen", Num::AsciiCurve, 50),
+                ("Color fringe", Num::AsciiFringe, 40),
+                ("Dark corners", Num::AsciiVignette, 45),
+                ("Grain", Num::AsciiGrain, 35),
+            ];
+            if moves {
+                list.extend([("Flicker", Num::AsciiFlicker, 40), ("Twinkle", Num::AsciiTwinkle, 50)]);
+            }
+            rows.push(Extras(list));
+        }
+        _ => {
+            if moves {
+                rows.push(Pick("Format", Num::AsciiFilm, &["MP4", "GIF", "WebP"]));
+            } else {
+                rows.push(Pick("Format", Num::AsciiStill, if style.text() { &["PNG", "JPG", "WebP", "Text"] } else { &["PNG", "JPG", "WebP"] }));
+            }
+            if to != "txt" {
+                rows.push(Pick("Shorter side", Num::AsciiSize, &["As the file", "720 px", "1080 px", "4K"]));
+            }
+            if moves {
+                if !s.moves() {
+                    rows.push(Slide("Length", Num::StillLength));
+                }
+                rows.push(Slide("Frames per second", Num::AsciiFps));
+            }
+            if s.moves() && to == "mp4" {
+                rows.push(Switch(Flag::KeepSound, glyph::VOLUME, "Keep the sound", ""));
+            }
+        }
+    }
+    (rows, more)
+}
+
+/// The formats that the bar above the files offers, with the setting that holds the chosen one.
+pub fn formats(s: &State) -> Option<(Num, &'static [&'static str])> {
+    Some(match s.tool {
+        Tool::Gif if s.stills() => return None,
+        Tool::Gif => (Num::GifFormat, &["GIF", "MP4", "WebP"]),
+        Tool::Ascii if s.moves() || s.settings.on(Flag::AsciiAnimate) => (Num::AsciiFilm, &["MP4", "GIF", "WebP"]),
+        Tool::Ascii if Style::ALL[s.settings.num(Num::AsciiStyle) as usize].text() => (Num::AsciiStill, &["PNG", "JPG", "WebP", "Text"]),
+        Tool::Ascii => (Num::AsciiStill, &["PNG", "JPG", "WebP"]),
+        _ => (Num::PhotoFormat, super::photo::formats()),
+    })
+}
+
+/// The options at the right side of the editor, with the button that makes the file below them.
+pub fn options(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect) {
+    super::editor::panel_title(c, all, art::tool_name(s.tool));
+    let mut area = rect(all.x, TITLE_HEIGHT, all.w, all.h - TITLE_HEIGHT);
+    let foot = home::export_height(s);
+    area.h -= foot;
+    home::export(c, s, hits, rect(area.x, area.y + area.h, area.w, foot));
+    let (names, now) = s.studio_tabs();
+    super::editor::tab_row(c, hits, rect(area.x, area.y, area.w, 40.0), names, now, Hit::StudioTab);
+    (area.y, area.h) = (area.y + 40.0, area.h - 40.0);
+    let at = s.editor.options_at;
+    let (x, w) = (area.x + 16.0, area.w - 32.0);
+    c.clip(area);
+    hits.range = Some((area.y, area.y + area.h));
+    let mut y = area.y + 16.0 - at;
+    let (rows, more) = page(s);
+    for item in &rows {
+        y += row(c, s, hits, x, y, w, item);
+    }
+    y += 4.0;
+    for (group, title, inside, rows) in &more {
+        if rows.is_empty() {
+            continue;
+        }
+        if head(c, s, hits, x, &mut y, w, *group, title, inside) {
+            for item in rows {
+                y += row(c, s, hits, x, y, w, item);
+            }
+        }
+    }
+    hits.range = None;
+    c.unclip();
+    s.editor.options = area;
+    super::side::end_options(c, s, area, y, at);
 }
 
 /// Draws an option. Returns its height with the space below.
 fn row(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, w: f32, item: &Row) -> f32 {
     let label = |c: &mut Canvas, text: &str| c.text(text, rect(x, y, w, 22.0), Regular, 12.5, Left, c.t.ink(DIM + 0.15));
     match item {
-        Row::Slide(name, num) => {
-            let (range, value) = (num.range(), s.settings.num(*num));
-            let (part, steps) = match stops(*num) {
-                Some(list) => {
-                    let list: Vec<u32> = list.into_iter().map(|v| v as u32).collect();
-                    (place_of(&list, value as u32), 0)
-                }
-                None => ((value - range.min) as f32 / (range.max - range.min) as f32, if range.steps() <= 12 { range.steps() } else { 0 }),
-            };
-            // Many options are below each other, so their drawings are low.
-            art::named(c, s, hits, x, y, w, name, &shown(*num, value), part, steps, art::LOW, Knob::Num(*num))
-        }
+        Row::Slide(name, num) => slide(c, s, hits, x, y, w, name, *num),
         Row::Pick(name, num, names) => {
             let now = s.settings.num(*num).min(names.len() as i32 - 1);
             let items: Vec<_> = names.iter().enumerate().map(|(i, n)| (*n, now == i as i32, Hit::Set(*num, i as i32))).collect();
             let from = if name.is_empty() { 0.0 } else { 26.0 };
             label(c, name);
-            from + choices(c, hits, x, y + from, w, &items) + 14.0
+            from + choices(c, hits, x, y + from, w, &items) + 16.0
         }
         Row::Cards(name, num, names) => {
             label(c, name);
             let now = s.settings.num(*num);
             let items: Vec<_> = names.iter().enumerate().map(|(i, t)| (i, *t, now == i as i32, Hit::Set(*num, i as i32))).collect();
-            26.0 + art::cards(c, hits, x, y + 26.0, w, *num, &items) + 13.0
+            26.0 + art::cards(c, hits, x, y + 26.0, w, *num, &items) + 15.0
         }
         Row::Switch(flag, icon, name, about) => art::switch(c, hits, x, y, w, *icon, name, about, s.settings.on(*flag), Hit::Toggle(*flag)) + 10.0,
         Row::Color(name, paint, colors) => {
             label(c, name);
-            27.0 + swatches(c, s, hits, x, y + 27.0, w, colors, s.settings.paint(*paint), |color| Hit::Paint(*paint, color), Hit::PickPaint(*paint)) + 12.0
-        }
-        Row::Range => {
-            let last = s.studio_length();
-            if last <= 0.1 {
-                return 0.0;
-            }
-            let knob = Knob::Option(Control::Range);
-            let (a, b) = s.options.range.unwrap_or((0.0, last));
-            c.text("From", rect(x, y + 1.0, w, 24.0), Regular, 12.5, Left, c.t.ink(DIM + 0.15));
-            let used = number(c, hits, s, x + w, y + 1.0, &precise(b), knob, true);
-            c.text("to", rect(x + w - used - 22.0, y + 1.0, 20.0, 24.0), Regular, 12.0, Center, c.t.ink(FAINT));
-            number(c, hits, s, x + w - used - 24.0, y + 1.0, &precise(a), knob, false);
-            art::trim(c, hits, s, rect(x, y + 31.0, w, art::DRAWN), [(a / last) as f32, (b / last) as f32], 0, None, knob);
-            31.0 + art::DRAWN + 14.0
+            27.0 + swatches(c, s, hits, x, y + 27.0, w, colors, s.settings.paint(*paint), |color| Hit::Paint(*paint, color), Hit::PickPaint(*paint)) + 14.0
         }
         Row::Text(name, hint, knob) => {
             label(c, name);
@@ -1020,19 +1112,95 @@ fn row(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, w: f32, item:
                     c.stroke(r.inset(-2.0, -2.0), 8.0, if i == now { c.t.accent.alpha(1.0) } else { c.t.ink(0.4) });
                 }
             }
-            27.0 + 2.0 * 35.0 + 8.0
+            27.0 + 2.0 * 35.0 + 10.0
         }
-        Row::Acts(name, items) => {
-            let from = if name.is_empty() { 0.0 } else { 26.0 };
-            label(c, name);
-            from + choices(c, hits, x, y + from, w, items) + 14.0
-        }
+        Row::Act(name, hit) => choices(c, hits, x, y, w, &[(name.as_str(), false, *hit)]) + 14.0,
         Row::Note(text) => {
             let h = c.paragraph_height(text, w, 12.0);
             c.paragraph(text, rect(x, y, w, h + 4.0), 12.0, c.t.ink(FAINT + 0.08));
             h + 14.0
         }
+        Row::Styles => {
+            let now = s.settings.num(Num::AsciiStyle);
+            // The tile has room for one word.
+            let name = |i: usize| if i == 3 { "Tiles" } else { STYLES[i] };
+            let items: Vec<_> = (0..STYLES.len()).map(|i| (name(i), now == i as i32, Hit::Set(Num::AsciiStyle, i as i32))).collect();
+            tiles(c, hits, x, y, w, &items, |c, i, r, ink| art::style_picture(c, i, r, ink)) + 8.0
+        }
+        Row::Extras(list) => {
+            let on = |num: Num| s.settings.num(num) != 0;
+            let items: Vec<_> = list.iter().map(|(name, num, first)| (*name, on(*num), Hit::Set(*num, if on(*num) { 0 } else { *first }))).collect();
+            let mut used = tiles(c, hits, x, y, w, &items, |c, i, r, ink| art::extra_picture(c, list[i].1, r, ink)) + 10.0;
+            for (name, num, _) in list.iter().filter(|e| on(e.1)) {
+                used += slide(c, s, hits, x, y + used, w, name, *num);
+            }
+            used
+        }
+        Row::Pad(nums) => art::two_way(c, s, hits, x, y, w, *nums) + 12.0,
+        Row::Curve => art::light_curve(c, s, hits, x, y, w, super::photo::CURVE) + 12.0,
+        Row::Shapes => {
+            label(c, "Shape");
+            let now = s.settings.num(Num::PhotoShape);
+            let items: Vec<_> = super::photo::SHAPES.iter().enumerate().map(|(i, p)| (p.0, now == i as i32, Hit::Set(Num::PhotoShape, i as i32))).collect();
+            26.0 + tiles(c, hits, x, y + 26.0, w, &items, |c, i, r, ink| {
+                let (mx, my) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+                match super::photo::SHAPES[i].1 {
+                    // The frame that the user pulls to any shape.
+                    None if i == 0 => c.dashes(rect(mx - 12.0, my - 9.0, 24.0, 18.0), 2.0, ink),
+                    None => c.icon('\u{E8B9}', r, 15.0, ink),
+                    Some(k) => {
+                        let (w, h) = if k > 1.0 { (24.0, 24.0 / k) } else { (22.0 * k, 22.0) };
+                        c.stroke(rect(mx - w / 2.0, my - h / 2.0, w, h), 2.0, ink);
+                    }
+                }
+            }) + 10.0
+        }
+        Row::Turns => {
+            label(c, "Turn and mirror");
+            let items = [("Left", PhotoDo::Turn(false)), ("Right", PhotoDo::Turn(true)), ("Mirror", PhotoDo::Mirror(false)), ("Flip", PhotoDo::Mirror(true))].map(|(name, what)| (name, false, Hit::Photo(what)));
+            26.0 + tiles(c, hits, x, y + 26.0, w, &items, |c, i, r, ink| art::turn_picture(c, i, r, ink)) + 10.0
+        }
     }
+}
+
+/// A slider with its name and its number.
+#[allow(clippy::too_many_arguments)]
+fn slide(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, w: f32, name: &str, num: Num) -> f32 {
+    let (range, value) = (num.range(), s.settings.num(num));
+    let (part, steps) = match stops(num) {
+        Some(list) => {
+            let list: Vec<u32> = list.into_iter().map(|v| v as u32).collect();
+            (place_of(&list, value as u32), 0)
+        }
+        None => ((value - range.min) as f32 / (range.max - range.min) as f32, if range.steps() <= 12 { range.steps() } else { 0 }),
+    };
+    art::named(c, s, hits, x, y, w, name, &shown(num, value), part, steps, art::LOW, Knob::Num(num)) + 3.0
+}
+
+/// Four small tiles in a row, each with a drawing and its name below. Returns the height.
+fn tiles(c: &mut Canvas, hits: &mut Hits, x: f32, y: f32, w: f32, items: &[(&str, bool, Hit)], draw: impl Fn(&mut Canvas, usize, Rect, Color)) -> f32 {
+    const GAP: f32 = 7.0;
+    const HIGH: f32 = 40.0;
+    let columns = ((w + GAP) / 62.0).floor().clamp(3.0, 7.0) as usize;
+    // One tile alone in the last row looks lost.
+    let columns = if items.len() % columns == 1 { columns + 1 } else { columns };
+    let wide = (w + GAP) / columns as f32 - GAP;
+    for (i, (name, on, hit)) in items.iter().enumerate() {
+        let r = rect(x + (i % columns) as f32 * (wide + GAP), y + (i / columns) as f32 * (HIGH + 25.0), wide, HIGH);
+        let hover = hits.add(rect(r.x, r.y, r.w, HIGH + 19.0), *hit);
+        let (warm, lit) = (c.ease_on((hit, "warm"), hover), c.ease_on((name, "on"), *on));
+        let accent = c.t.accent.alpha(1.0);
+        c.fill(r, 6.0, c.t.ink(0.055 + 0.05 * warm).blend(accent.alpha(0.20), lit));
+        if *on {
+            c.stroke(r, 6.0, accent);
+        }
+        let ink = c.t.ink(DIM + 0.1 + 0.25 * warm).blend(accent.mix(c.t.ink, 0.3).alpha(1.0), lit);
+        c.clip(r);
+        draw(c, i, r, ink);
+        c.unclip();
+        c.text(name, rect(r.x - 4.0, r.y + HIGH + 1.0, wide + 8.0, 18.0), if *on { Medium } else { Regular }, 11.0, Center, c.t.ink(if *on || hover { TEXT } else { DIM + 0.1 }));
+    }
+    items.len().div_ceil(columns) as f32 * (HIGH + 25.0)
 }
 
 /// The subtitles among dropped files, and the other files.
@@ -1078,6 +1246,48 @@ mod tests {
         }
         assert_eq!(STYLES, Style::ALL.map(Style::name));
         assert_eq!(s.sample_orders().len(), 20);
+    }
+
+    #[test]
+    fn the_tabs_hold_every_option_once() {
+        for (tool, (a, b)) in [(Tool::Gif, GIF_NUMS), (Tool::Ascii, ASCII_NUMS), (Tool::Photo, (Num::PhotoShape, Num::PhotoSide))] {
+            let mut s = with(tool);
+            let mut found = std::collections::HashSet::new();
+            // Some options only show with others, so this tries the values of the first ones too.
+            for look in 0..Style::ALL.len() as i32 {
+                for on in [0, 1, 2, 3] {
+                    s.settings.caption = "a".into();
+                    s.files = vec![if on == 1 { "a.mp4".into() } else { "a.png".into() }, "b.png".into()];
+                    for num in [Num::GifFilter, Num::GifLoop, Num::GifKey, Num::GifShape, Num::GifEffect, Num::GifFormat, Num::AsciiColor, Num::PhotoFormat, Num::PhotoFilter] {
+                        s.settings.set_num(num, on.min(num.range().max));
+                    }
+                    // One file for each effect has no motion.
+                    s.settings.set_num(Num::GifMany, on % 2);
+                    s.settings.set_num(Num::AsciiStyle, look);
+                    s.settings.set_num(Num::AsciiBack, on + 1);
+                    ASCII_FLAGS.iter().for_each(|f| s.settings.set_flag(*f, on != 0));
+                    for tab in 0..5 {
+                        s.studio.tabs = [tab; 3];
+                        let (rows, more) = page(&s);
+                        for row in rows.iter().chain(more.iter().flat_map(|m| &m.3)) {
+                            match row {
+                                Row::Slide(_, n) | Row::Pick(_, n, _) | Row::Cards(_, n, _) => _ = found.insert(*n as usize),
+                                Row::Styles => _ = found.insert(Num::AsciiStyle as usize),
+                                Row::Palettes => _ = found.insert(Num::AsciiPalette as usize),
+                                Row::Shapes => _ = found.insert(Num::PhotoShape as usize),
+                                Row::Pad(two) => two.iter().for_each(|n| _ = found.insert(n.1 as usize)),
+                                Row::Curve => super::super::photo::CURVE.iter().for_each(|n| _ = found.insert(n.1 as usize)),
+                                Row::Extras(list) => list.iter().for_each(|n| _ = found.insert(n.1 as usize)),
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+            }
+            let strip = [Num::GifEffect as usize, Num::PhotoFilter as usize];
+            let lost: Vec<_> = (a as usize..=b as usize).filter(|n| !found.contains(n) && !strip.contains(n)).collect();
+            assert!(lost.is_empty(), "{tool:?} {lost:?}, the first is {}", a as usize);
+        }
     }
 
     #[test]

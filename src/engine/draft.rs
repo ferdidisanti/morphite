@@ -1,9 +1,9 @@
-//! Draws the pages of the new PDF before PDF Maker makes it.
+//! Shows what PDF Maker, Video Editor and Audio Editor would make: one page, one frame, or the loudness of the sound over time.
 //! One thread does the work. A new wish replaces the one that waits, so the picture follows a slider.
 
-use super::merge::{self, Item};
+use super::merge::{self, Item, Kind};
 use super::preview::{Pixels, pixels};
-use super::{Job, Res, WorkDir, err, image, make_work_dir, office, pages, process};
+use super::{Job, Res, WorkDir, err, image, make_work_dir, media, office, pages, process};
 use crate::formats::{self, Family};
 use crate::settings::Settings;
 use lopdf::Document;
@@ -18,7 +18,7 @@ use std::time::SystemTime;
 pub enum At {
     /// Where this file starts.
     File(usize),
-    /// A page from 0.
+    /// A page from 0, or a second.
     Place(f64),
 }
 
@@ -32,13 +32,21 @@ pub struct Ask {
     pub limit: u32,
 }
 
+pub enum Look {
+    Picture(Pixels),
+    Sound(media::tape::Heard),
+}
+
 pub struct Drawn {
-    pub picture: Pixels,
+    pub look: Look,
     pub place: f64,
+    /// The pages of a PDF, or 0.
     pub pages: u32,
-    /// The page where each file starts.
+    /// The length of a video or of a sound.
+    pub seconds: f64,
+    /// The page or the second where each file starts.
     pub starts: Vec<f64>,
-    /// The sizes of the pages in points, the places of each file on its first sheet, and the pages before they share sheets.
+    /// For pages: their sizes in points, the places of each file on its first sheet, and the pages before they share sheets.
     pub sizes: Vec<(f32, f32)>,
     pub cells: Vec<Vec<[f32; 4]>>,
     /// The pages of the files on each new page.
@@ -163,16 +171,26 @@ struct Desk {
     /// The last joined document with the items and the layout that made it.
     joined: Option<(Vec<Item>, pages::Layout, pages::Joined)>,
     ready: Vec<Ready>,
+    reel: media::Reel,
     count: usize,
 }
 
 impl Desk {
     fn draw(&mut self, ask: &Ask, cancel: &AtomicBool) -> Res<Drawn> {
         let first = ask.items.first().and_then(|i| formats::detect(&i.path)).ok_or("Unknown file type")?;
-        if !merge::fits(first, &super::engines_for(&ask.settings)) {
-            return Err("No preview for these files".into());
+        match merge::kind(first, &super::engines_for(&ask.settings)) {
+            Some(Kind::Pages) => self.page(ask, cancel),
+            Some(Kind::Video) => {
+                let shot = self.reel.frame(&ask.items, &ask.settings, ask.at, ask.limit)?;
+                Ok(Drawn { look: Look::Picture(pixels(shot.picture)), place: shot.place, pages: 0, seconds: shot.seconds, starts: shot.starts, sizes: vec![], cells: vec![], puts: vec![], content: 0, limit: ask.limit })
+            }
+            Some(Kind::Audio) => {
+                let mut heard = media::tape::listen_all(&ask.items, &ask.settings, cancel)?;
+                let (seconds, starts) = (heard.seconds, std::mem::take(&mut heard.starts));
+                Ok(Drawn { look: Look::Sound(heard), place: 0.0, pages: 0, seconds, starts, sizes: vec![], cells: vec![], puts: vec![], content: 0, limit: ask.limit })
+            }
+            None => Err("No preview for these files".into()),
         }
-        self.page(ask, cancel)
     }
 
     fn job_dir(&mut self) -> Res<PathBuf> {
@@ -267,7 +285,7 @@ impl Desk {
         let picture = image::look(&file, ask.limit, 0.0);
         let _ = std::fs::remove_file(&file);
         let picture = picture.ok_or("Cannot draw this page")?;
-        Ok(Drawn { picture: pixels(picture), place: place as f64, pages, starts, sizes, cells, puts, content, limit: ask.limit })
+        Ok(Drawn { look: Look::Picture(pixels(picture)), place: place as f64, pages, seconds: 0.0, starts, sizes, cells, puts, content, limit: ask.limit })
     }
 }
 
