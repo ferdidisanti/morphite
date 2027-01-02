@@ -3,12 +3,12 @@
 use super::gfx::{Align::*, Canvas, Color, Font::*, Rect, rect};
 use super::gallery::has_picture;
 use super::loader::{LARGE, Want};
-use super::state::{Expected, Full, Hit, Knob, Loaded, MAX_LENS, State, detent, file_size};
+use super::state::{Expected, Full, Hit, Knob, Loaded, MAX_LENS, Mark, State, detent, file_size};
 use super::view::*;
 use crate::engine::options::{Axis, Control, place_of};
 use super::state::quality_place;
-use crate::engine::preview::{Pixels, clock};
-use crate::formats::{Quality, detect};
+use crate::engine::preview::{Facts, Pixels, clock};
+use crate::formats::{Family, Fmt, detect};
 use crate::settings::{Flag, Num};
 
 const LINE: f32 = 23.0;
@@ -25,6 +25,9 @@ pub fn want_pictures(s: &mut State) {
         } else if s.need_full && shrunk(&s.before) && !loaded(&s.full[0], &file, place) {
             wants.push(Want::Full(file, place, false));
         }
+    }
+    if let Some(made) = s.made.get(s.selected).cloned().flatten().filter(|m| !s.facts.contains_key(m)) {
+        wants.push(Want::Facts(made));
     }
     if let Some(made) = s.made.get(s.selected).cloned().flatten().filter(|_| s.can_compare()) {
         let place = s.place_after();
@@ -302,68 +305,42 @@ pub fn details_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect, 
         y += 4.0;
     }
 
-    // Result.
-    if y > top {
-        divider(c, y);
-        title(c, "Result", y);
-    } else {
-        y -= 34.0;
-    }
-    y += 38.0;
-    if let Some((level, how)) = s.verdict() {
-        let color = c.t.status(if level == Quality::Lossy { WARM } else { GREEN });
-        pair(c, &mut y, "Quality", level.label(), color);
-        if !how.is_empty() {
-            pair(c, &mut y, "Settings", &how, ink);
+    // The selected file as it is, or as it becomes.
+    let Some(format) = file.as_ref().and_then(|f| detect(f)) else {
+        if y > top {
+            divider(c, y);
+            y += 16.0;
         }
-        if let Some(last) = &s.last {
-            let change = format!("{} to {}", file_size(last.before), file_size(last.after));
-            pair(c, &mut y, "Size", &change, ink);
-            pair(c, &mut y, "Time", &format!("{:.1} s", last.seconds), ink);
-        } else if !s.files.is_empty() {
-            let text = match s.expected {
-                Expected::Working => "Calculating...".into(),
-                Expected::Unknown => if s.compress() { "After compressing" } else { "After converting" }.into(),
-                Expected::About(bytes) => {
-                    let all = s.sizes.iter().sum::<u64>().max(1);
-                    if s.compress() && bytes * 100 >= all * 99 {
-                        "Already small".into()
-                    } else if s.compress() {
-                        format!("About {}, {} smaller", file_size(bytes), super::state::less(all, bytes))
-                    } else {
-                        format!("About {} ({}%)", file_size(bytes), (bytes as f64 / all as f64 * 100.0).round())
-                    }
-                }
-            };
-            let strong = matches!(s.expected, Expected::About(_));
-            let color = c.t.ink(if strong { TEXT } else { FAINT });
-            pair(c, &mut y, "Expected", &text, color);
-        }
-    } else {
         let hint = if s.compress() {
             "Add a file to see its preview and how small it gets."
-        } else if file.is_some() {
-            "Choose a target format to see its options, its quality and the expected size."
         } else {
             "Add a file to see its preview, its options and its details."
         };
         c.paragraph(hint, rect(x, y, w, 60.0), 12.5, c.t.ink(FAINT));
-        y += 54.0;
-    }
-    y += 9.0;
-
-    // Details.
-    if let Some(format) = file.as_ref().and_then(|f| detect(f)) {
+        y += 63.0;
+        return finish_panel(c, s, hits, area, top, y);
+    };
+    if y > top {
         divider(c, y);
-        title(c, "Details", y);
-        y += 38.0;
+    }
+    let result = s.show_result;
+    segmented(c, hits, x, y + 12.0, &[("Details", !result, Hit::ShowResult(false)), ("Result", result, Hit::ShowResult(true))]);
+    y += 54.0;
+    let facts = facts.unwrap_or_default();
+    if result {
+        y = result_rows(c, s, x, y, w, format, &facts);
+    } else {
         pair(c, &mut y, "Type", &format.kind(), ink);
+        if let Some(q) = &facts.quality {
+            pair(c, &mut y, "Quality", q, ink);
+        }
         pair(c, &mut y, "Size", &file_size(s.sizes.get(s.selected).copied().unwrap_or(0)), ink);
-        let facts = facts.unwrap_or_default();
-        let searched = facts.meta.is_some();
         for (label, value) in &facts.rows {
             pair(c, &mut y, label, value, ink);
         }
+    }
+    let searched = facts.meta.is_some();
+    {
         y += 9.0;
         divider(c, y);
         let strip = s.settings.on(Flag::Strip);
@@ -385,7 +362,11 @@ pub fn details_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect, 
             y += 20.0;
         }
     }
+    finish_panel(c, s, hits, area, top, y);
+}
 
+/// Ends the drawing of the panel and keeps its scroll position inside its content.
+fn finish_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect, top: f32, y: f32) {
     hits.range = None;
     c.unclip();
     let content = (y - top).round();
@@ -394,6 +375,149 @@ pub fn details_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect, 
     s.panel_changed = scroll != s.panel_scroll;
     s.panel_scroll = scroll;
     scroll_bar(c, area, content, scroll);
+}
+
+/// One line of facts. `extra` is a short change such as "(-40%)" in its own color.
+#[allow(clippy::too_many_arguments)]
+fn fact(c: &mut Canvas, x: f32, w: f32, y: &mut f32, label: &str, value: &str, color: Color, extra: Option<(String, Color)>) {
+    c.text(label, rect(x, *y, 92.0, 22.0), Regular, 12.5, Left, c.t.ink(FAINT + 0.06));
+    let mut right = x + w;
+    if let Some((text, tint)) = &extra {
+        let tw = c.measure(text, Regular, 12.5) + 2.0;
+        c.text(text, rect(right - tw, *y, tw, 22.0), Regular, 12.5, Right, *tint);
+        right -= tw + 4.0;
+    }
+    c.text(value, rect(x + 74.0, *y, right - x - 74.0, 22.0), Regular, 12.5, Right, color);
+    *y += LINE;
+}
+
+/// The change from `before` to `after` in percent, such as "(-40%)", or nothing if they are equal.
+/// `smaller_is_good` decides the color.
+fn change(c: &Canvas, before: f64, after: f64, smaller_is_good: bool) -> Option<(String, Color)> {
+    if before <= 0.0 {
+        return None;
+    }
+    let percent = ((after / before - 1.0) * 100.0).round() as i64;
+    if percent == 0 {
+        return None;
+    }
+    let good = (percent < 0) == smaller_is_good;
+    let text = if percent < 0 { format!("({percent}%)") } else { format!("(+{percent}%)") };
+    Some((text, c.t.status(if good { GREEN } else { WARM })))
+}
+
+/// The first number of "2048 x 1158".
+fn width_of(value: &str) -> Option<f64> {
+    value.split(" x ").next()?.trim().parse().ok()
+}
+
+/// The facts of the selected file as it becomes: measured from the new file, or expected from the options.
+fn result_rows(c: &mut Canvas, s: &State, x: f32, mut y: f32, w: f32, from: Fmt, facts: &Facts) -> f32 {
+    let ink = c.t.ink(TEXT);
+    let Some(to) = s.to() else {
+        c.paragraph("Choose a target format to see the result.", rect(x, y, w, 40.0), 12.5, c.t.ink(FAINT));
+        return y + 34.0;
+    };
+    let mark = s.marks.get(s.selected).copied();
+    if mark == Some(Mark::Failed) {
+        c.paragraph("This file failed. The status line says why.", rect(x, y, w, 40.0), 12.5, c.t.status(WARM));
+        return y + 34.0;
+    }
+    fact(c, x, w, &mut y, "Type", &to.kind(), ink, None);
+    if let Some((text, kept)) = s.after_quality() {
+        fact(c, x, w, &mut y, "Quality", &text, c.t.status(if kept { GREEN } else { WARM }), None);
+    }
+    let before = s.sizes.get(s.selected).copied().unwrap_or(0);
+    let made = s.made.get(s.selected).cloned().flatten();
+    let after = match (mark, &made, &s.guess_first, s.expected) {
+        (Some(Mark::Kept), ..) => Some((before, "")),
+        (_, Some(_), ..) => s.new_sizes.get(s.selected).map(|n| (*n, "")),
+        (_, _, Some((path, bytes)), Expected::About(_)) if s.files.get(s.selected) == Some(path) => Some((*bytes, "About ")),
+        _ => None,
+    };
+    match after {
+        Some((bytes, about)) => {
+            let text = format!("{about}{}", file_size(bytes));
+            let extra = if mark == Some(Mark::Kept) {
+                Some(("(already small)".to_string(), c.t.ink(FAINT + 0.06)))
+            } else {
+                change(c, before as f64, bytes as f64, true)
+            };
+            fact(c, x, w, &mut y, "Size", &text, ink, extra);
+        }
+        None => {
+            let text = match s.expected {
+                Expected::Working => "Calculating...",
+                _ if s.compress() => "After compressing",
+                _ => "After converting",
+            };
+            fact(c, x, w, &mut y, "Size", text, c.t.ink(FAINT), None);
+        }
+    }
+    let rows: Vec<(&str, String)> = match s.made_facts() {
+        Some(m) => m.rows.iter().map(|(l, v)| (*l, v.clone())).collect(),
+        None if mark == Some(Mark::Kept) => facts.rows.iter().map(|(l, v)| (*l, v.clone())).collect(),
+        None if made.is_none() && from.family == to.family => expected_rows(s, from, to, facts),
+        None => vec![],
+    };
+    for (label, value) in &rows {
+        let old = facts.rows.iter().find(|r| r.0 == *label).map(|r| r.1.as_str());
+        let extra = match (*label, old) {
+            ("Resolution", Some(old)) => width_of(old).zip(width_of(value)).and_then(|(a, b)| change(c, a, b, false)),
+            _ => None,
+        };
+        fact(c, x, w, &mut y, label, value, ink, extra);
+    }
+    if let Some(last) = &s.last {
+        fact(c, x, w, &mut y, "Time", &format!("{:.1} s", last.seconds), ink, None);
+    }
+    if s.files.len() > 1 {
+        let all = s.sizes.iter().sum::<u64>();
+        let total = match (&s.last, s.expected) {
+            (Some(last), _) => Some((last.before, last.after, "")),
+            (_, Expected::About(bytes)) => Some((all, bytes, "About ")),
+            _ => None,
+        };
+        if let Some((all, bytes, about)) = total {
+            let extra = change(c, all as f64, bytes as f64, true);
+            fact(c, x, w, &mut y, "All files", &format!("{about}{}", file_size(bytes)), ink, extra);
+        }
+    }
+    y
+}
+
+/// The facts that the options let us expect before the work starts.
+fn expected_rows(s: &State, from: Fmt, to: Fmt, facts: &Facts) -> Vec<(&'static str, String)> {
+    let o = s.active_options();
+    let video = from.family == Family::Video;
+    let mut rows = vec![];
+    for (label, value) in &facts.rows {
+        let value = match *label {
+            "Resolution" if facts.size.0 > 0 => {
+                let (w, h) = o.fit(facts.size.0, facts.size.1, video);
+                if video && (w, h) != facts.size { format!("{} x {}", w / 2 * 2, h / 2 * 2) } else { format!("{w} x {h}") }
+            }
+            "Frame rate" if o.fps > 0 && (o.fps as f64) < facts.fps => format!("{} per second", o.fps),
+            "Length" => match o.range {
+                Some((a, b)) if video || from.family == Family::Audio => clock(b - a),
+                _ => value.clone(),
+            },
+            "Color" if (value.starts_with("16") || value.starts_with("32")) && !matches!(to.id, "png" | "tiff" | "exr") => {
+                "8 bits per channel".into()
+            }
+            "Video" if s.compress() => match s.settings.num(Num::VideoCodec) {
+                1 => "H264".into(),
+                2 => "HEVC".into(),
+                3 => "AV1".into(),
+                _ => value.clone(),
+            },
+            // Sound may be encoded again, so its details are known only afterwards.
+            "Audio" if s.compress() => continue,
+            _ => value.clone(),
+        };
+        rows.push((*label, value));
+    }
+    rows
 }
 
 /// Draws a slider that is turned off, without a number and without stops. Returns the used height.
@@ -423,17 +547,26 @@ fn option(c: &mut Canvas, s: &State, hits: &mut Hits, control: Control, x: f32, 
     let track = rect(x + 8.0, y + 38.0, w - 16.0, 4.0);
     let knob = Knob::Option(control);
     let label = |c: &mut Canvas, text: &str| c.text(text, rect(x, y + 1.0, w, 24.0), Regular, 12.5, Left, c.t.ink(DIM + 0.15));
-    // The size limits the width or the height, as the user chooses.
-    let axis = |c: &mut Canvas, hits: &mut Hits, room: f32| {
+    // The size limits the width or the height. The two words work as tabs, so they do not look like the number.
+    let axis = |c: &mut Canvas, hits: &mut Hits| {
         let height = s.axis() == Axis::Height;
-        let names = |a, b| [(a, !height, Hit::Set(Num::SideBy, 0)), (b, height, Hit::Set(Num::SideBy, 1))];
-        let long = names("Max width", "Max height");
-        if segments_width(c, &long) <= room {
-            return segmented(c, hits, x, y - 2.0, &long);
-        }
         c.text("Max", rect(x, y + 1.0, 40.0, 24.0), Regular, 12.5, Left, c.t.ink(DIM + 0.15));
-        let left = x + c.measure("Max", Regular, 12.5) + 8.0;
-        segmented(c, hits, left, y - 2.0, &names("Width", "Height"));
+        let mut at = x + c.measure("Max", Regular, 12.5) + 9.0;
+        for (i, word) in ["width", "height"].into_iter().enumerate() {
+            let on = (i == 1) == height;
+            let tw = c.measure(word, Regular, 12.5);
+            let r = rect(at - 5.0, y + 1.0, tw + 10.0, 24.0);
+            let hover = hits.add(r, Hit::Set(Num::SideBy, i as i32));
+            if hover && !on {
+                c.fill(r, 5.0, c.t.ink(0.08));
+            }
+            let color = if on { c.t.ink(TEXT) } else { c.t.ink(if hover { DIM + 0.1 } else { FAINT }) };
+            c.text(word, rect(at, y + 1.0, tw + 2.0, 24.0), Regular, 12.5, Left, color);
+            if on {
+                c.fill(rect(at, y + 23.0, tw, 2.0), 1.0, c.t.accent);
+            }
+            at += tw + 10.0;
+        }
     };
     if control == Control::Range {
         let (first, last) = s.range_ends();
@@ -469,8 +602,9 @@ fn option(c: &mut Canvas, s: &State, hits: &mut Hits, control: Control, x: f32, 
         _ => now.to_string(),
     };
     let used = number(c, hits, s, x + w, y + 1.0, &text, knob, false);
+    let _ = used;
     if control == Control::Side {
-        axis(c, hits, w - used - 10.0);
+        axis(c, hits);
     } else {
         label(c, name);
     }

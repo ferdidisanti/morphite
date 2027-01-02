@@ -467,7 +467,7 @@ impl Ui {
         self.loader.received(&want);
         let s = &mut self.state;
         match (want, got) {
-            (Want::Facts(path), Got::Facts(facts)) if s.files.contains(&path) => {
+            (Want::Facts(path), Got::Facts(facts)) if s.files.contains(&path) || s.made.contains(&Some(path.clone())) => {
                 s.facts.insert(path, facts);
             }
             (Want::Thumb(path, size), Got::Thumb(picture)) if s.files.contains(&path) => {
@@ -562,6 +562,7 @@ impl Ui {
         }
         let s = &mut self.state;
         s.expected = guess.as_ref().map_or(Expected::Unknown, |g| Expected::About(g.bytes));
+        s.guess_first = guess.as_ref().and_then(|g| Some((s.files.get(s.selected)?.clone(), g.first)));
         s.how = guess.as_ref().and_then(|g| g.how.clone());
         s.after = guess.and_then(|g| g.after).map(|after| (PathBuf::new(), 0.0, Some(Shot::new(after))));
         redraw(self.main);
@@ -597,8 +598,8 @@ impl Ui {
         if i < self.state.files.len() && i != self.state.selected {
             self.state.select(i);
             self.state.show_selected = true;
-            let image = self.state.target.is_some_and(|t| t.family == crate::formats::Family::Image);
-            if (image || self.state.compress()) && self.state.last.is_none() {
+            // The details sidebar shows the expected size of the selected file.
+            if self.state.last.is_none() {
                 self.guess_soon();
             }
             self.redraw();
@@ -1319,6 +1320,7 @@ impl Ui {
             Hit::Fonts if open != Some(MenuKind::Font) => self.show_menu(MenuKind::Font),
             Hit::Source | Hit::Target | Hit::Fonts => {}
             Hit::Tool(tool) => self.open_tool(tool),
+            Hit::ShowResult(on) => self.state.show_result = on,
             Hit::Fold(tool) => {
                 let flag = if tool == Tool::Compress { Flag::FoldCompress } else { Flag::FoldConvert };
                 let on = self.state.settings.on(flag);
@@ -1772,7 +1774,9 @@ impl Ui {
         match result {
             Ok(o) => {
                 if let Some(source) = self.state.files.get(i).cloned() {
-                    self.state.remember(&source, &o.files);
+                    if self.state.remember(&source, &o.files) {
+                        self.save_settings();
+                    }
                 }
                 self.state.results.extend(o.files);
                 self.state.notes.extend(o.note);
@@ -1797,6 +1801,7 @@ impl Ui {
             let after = kept + s.new_sizes.iter().sum::<u64>();
             let seconds = self.started.elapsed().as_secs_f32();
             self.state.last = Some(Last { before: self.before, after, seconds });
+            self.state.show_result = true;
         } else {
             // The start stopped the estimate.
             self.guess_soon();
