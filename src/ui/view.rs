@@ -880,13 +880,17 @@ fn convert_options(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect) {
     let right = r.x + r.w;
     let hint = rect(x, r.y, right - x, r.h);
     let control = if size { options::Control::Limit } else { options::Control::Quality };
-    if let Some(reason) = s.bar_reason(control) {
+    if let Some(reason) = s.bar_reason(control).filter(|_| !s.convert_open()) {
         return c.text(&reason, hint, Regular, 12.5, Left, c.t.ink(FAINT));
     }
     let track = rect(x, r.y + 15.0, (right - 84.0 - x).max(40.0), 4.0);
     if size {
         let goal = options::Control::Goal;
         let stops = s.stops(goal);
+        if stops.is_empty() {
+            let text = if s.files.is_empty() { "Add a file to choose its size" } else { "Choose the format to choose its size" };
+            return c.text(text, hint, Regular, 12.5, Left, c.t.ink(FAINT));
+        }
         panel::slider(c, hits, s, track, &[place_of(&stops, s.goal())], stops.len() as i32 - 1, Knob::Option(goal));
         panel::number(c, hits, s, right, r.y + 5.0, &goal_text(s.goal()), Knob::Option(goal), false);
     } else {

@@ -142,7 +142,7 @@ The menu shows only targets that fit the selected files.
 
 ## Quality
 
-When you choose a target, a second line of the bar sets Quality or Max size, as in Compress. Max size lowers the quality and the size until each file fits under the limit, such as 500 KB or 8 MB. Every slider starts at its right end. For quality and bit rate that end is called "Highest". Where the format can keep everything, the result is lossless. JPG, MP3 and similar formats always lose a little. "Highest" can make large files.
+A second line of the bar sets Quality or Max size, as in Compress. You can set the quality before you add files. Max size needs a file and a target. Max size lowers the quality and the size until each file fits under the limit, such as 500 KB or 8 MB. Every slider starts at its right end. For quality and bit rate that end is called "Highest". Where the format can keep everything, the result is lossless. JPG, MP3 and similar formats always lose a little. "Highest" can make large files.
 
 A slider that cannot change anything for a format is gray and says "Not available". Rest the mouse on it to see the reason. In the bar, the reason takes the place of the slider. For example, PNG always keeps every pixel, so it has no quality setting.
 
