@@ -201,7 +201,7 @@ impl State {
     }
 
     /// The file and its second at a second of the new video. A drawing holds on to these.
-    fn anchor(&self, t: f64) -> Option<(PathBuf, f64)> {
+    pub fn anchor(&self, t: f64) -> Option<(PathBuf, f64)> {
         let (tracks, _) = self.tracks()?;
         let i = Self::clip_at(&tracks, t);
         let c = tracks.get(i)?;
@@ -324,11 +324,117 @@ impl State {
         Some((i, tracks[i].from + (t - tracks[i].start) * tracks[i].speed))
     }
 
+    /// The clip that a split would divide.
+    pub fn split_clip(&self) -> Option<usize> {
+        self.split_place().map(|p| p.0)
+    }
+
+    /// The chosen drawing, its start and its end, if the current place is inside it.
+    fn split_ink(&self) -> Option<(usize, (f64, f64))> {
+        let i = self.editor.target()?;
+        let (file, ink) = self.editor.inks.get(i).filter(|i| !i.1.always)?;
+        let t = self.place();
+        let inside = |s: &(f64, f64)| t - s.0 >= LEAST / 2.0 && s.1 - t >= LEAST / 2.0;
+        self.spans(file, ink).into_iter().find(inside).map(|s| (i, s))
+    }
+
+    /// A chosen drawing goes first. Without one, a split divides the clip.
     pub fn can_split(&self) -> bool {
-        self.running.is_none() && self.split_place().is_some()
+        self.running.is_none() && if self.editor.target().is_some() { self.split_ink().is_some() } else { self.split_place().is_some() }
+    }
+
+    /// Divides the chosen drawing, or keeps only the part before (true) or after the current place.
+    fn divide_ink(&mut self, keep: Option<bool>) {
+        self.finish_text();
+        let Some((i, (a, b))) = self.split_ink().filter(|_| self.running.is_none()) else { return };
+        let t = self.place();
+        let Some((file, from)) = self.anchor(t) else { return };
+        self.editor.save();
+        let mut right = self.editor.inks[i].1.clone();
+        (right.from, right.long) = (from, b - t);
+        if keep == Some(false) {
+            self.editor.inks[i] = (file, right);
+        } else {
+            self.editor.inks[i].1.long = t - a;
+            if keep.is_none() {
+                self.editor.inks.insert(i + 1, (file, right));
+                self.editor.picked = Some(i + 1);
+            }
+        }
+        self.ink_changed();
+        if keep == Some(true) {
+            // The picture still shows the drawing that the options change.
+            self.seek(t - 0.05);
+        }
+    }
+
+    /// Removes the part of the clip before the current place, or after it.
+    fn cut_side(&mut self, right: bool) {
+        if self.editor.target().is_some() {
+            return self.divide_ink(Some(right));
+        }
+        let Some((i, second)) = self.split_place() else { return };
+        let Some(start) = self.tracks().map(|t| t.0[i].start) else { return };
+        let t = self.place();
+        // Drawings that show at the cut stay for the rest of their time.
+        let speed = self.cuts()[i].speed();
+        if !self.cut_now() {
+            return;
+        }
+        let second = (second * 1000.0).round() / 1000.0;
+        let cut = &mut self.editor.film.cuts[i];
+        let (file, old) = (cut.file.clone(), cut.from);
+        if right {
+            cut.to = second;
+        } else {
+            cut.from = second;
+            for (_, ink) in self.editor.inks.iter_mut().filter(|k| k.0 == file && !k.1.always && k.1.from >= old && k.1.from < second) {
+                let gone = (second - ink.from) / speed;
+                if ink.long - gone >= LEAST {
+                    (ink.from, ink.long) = (second, ink.long - gone);
+                }
+            }
+        }
+        self.editor.film.clip = Some(i);
+        self.cut_done();
+        self.seek(if right { t - 0.05 } else { start + 0.01 });
+    }
+
+    /// Puts a copied clip between the two clips nearest to a second.
+    pub fn paste_clip(&mut self, cut: Cut, at: f64) {
+        let Some((tracks, _)) = self.tracks().filter(|_| self.cut_now()) else { return };
+        let slot = tracks.iter().take_while(|t| t.start + t.len / 2.0 < at).count();
+        self.editor.film.cuts.insert(slot, cut);
+        self.editor.picked = None;
+        self.editor.film.clip = Some(slot);
+        self.cut_done();
+        if let Some((tracks, _)) = self.tracks() {
+            self.seek(tracks[slot].start + 0.01);
+        }
+    }
+
+    /// A right click on the timeline chooses a clip or a drawing. The current place stays.
+    pub fn right_film(&mut self, x: f32, y: f32) -> bool {
+        let Some(plan) = self.film_plan().filter(|_| self.editor.film.haul.is_none()) else { return false };
+        let grab = self.film_grab(x, y);
+        self.pick_tool(InkTool::Select);
+        self.editor.film.clip = None;
+        match grab {
+            Grab::Clip(i) | Grab::Edge(i, _) => self.editor.film.clip = Some(i),
+            Grab::Ink(i, _) | Grab::InkEdge(i, ..) => {
+                self.editor.picked = Some(i);
+                self.editor.show_style(i);
+            }
+            Grab::Seek => {}
+        }
+        self.editor.spot = Some(plan.time(self.editor.film.area, x).clamp(0.0, plan.end));
+        true
     }
 
     fn split(&mut self) {
+        if self.editor.target().is_some() {
+            return self.divide_ink(None);
+        }
         let Some((i, second)) = self.split_place() else { return };
         if !self.cut_now() {
             return;
@@ -342,7 +448,7 @@ impl State {
         self.cut_done();
     }
 
-    fn copy_clip(&mut self) {
+    pub fn copy_clip(&mut self) {
         let Some(i) = self.clip_now().filter(|_| self.cut_now()) else { return };
         let one = self.editor.film.cuts[i].clone();
         self.editor.film.cuts.insert(i + 1, one);
@@ -396,8 +502,8 @@ impl State {
     pub fn act_film(&mut self, what: Do) -> bool {
         match what {
             Do::Split => self.split(),
-            Do::CopyClip => self.copy_clip(),
-            Do::DropClip => self.drop_clip(),
+            Do::CutLeft => self.cut_side(false),
+            Do::CutRight => self.cut_side(true),
             Do::TurnClip => self.change_clip(|c| c.turn = (c.turn + 1) % 4),
             Do::Mirror => self.change_clip(|c| c.touch.mirror = !c.touch.mirror),
             Do::PlainClip => self.change_clip(|c| (c.turn, c.touch) = (0, Touch::default())),
@@ -633,7 +739,13 @@ impl State {
         let place = self.place();
         let mut old = (0.0, 0.0);
         match grab {
-            Grab::Seek => self.seek(t),
+            Grab::Seek => {
+                // Below the ruler, a click next to everything lets the chosen drawing and the clip go.
+                if y > self.editor.film.area.y + RULER {
+                    (self.editor.picked, self.editor.film.clip) = (None, None);
+                }
+                self.seek(t);
+            }
             Grab::Clip(i) | Grab::Edge(i, _) => {
                 self.pick_tool(InkTool::Select);
                 self.editor.film.clip = Some(i);
@@ -1004,6 +1116,38 @@ fn clip(c: &mut Canvas, s: &mut State, cut: &Cut, track: &Track, r: Rect, view: 
 }
 
 /// The buttons above the timeline.
+/// Draws the picture of an action into the middle of `r`.
+pub fn action_icon(c: &mut Canvas, what: Do, r: Rect, ink: Color) {
+    let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+    let icon = match what {
+        Do::Split | Do::CutLeft | Do::CutRight => {
+            c.sketch(x, y, &[(0.0, -7.0), (0.0, 7.0)], false, 1.5, ink);
+            for (side, gone) in [(-1.0, what == Do::CutLeft), (1.0, what == Do::CutRight)] {
+                if gone {
+                    // A cross where the part goes away.
+                    c.sketch(x, y, &[(side * 3.2, -2.3), (side * 7.8, 2.3)], false, 1.4, ink);
+                    c.sketch(x, y, &[(side * 3.2, 2.3), (side * 7.8, -2.3)], false, 1.4, ink);
+                } else {
+                    c.sketch(x, y, &[(side * 3.0, -4.0), (side * 7.0, -4.0), (side * 7.0, 4.0), (side * 3.0, 4.0)], false, 1.4, ink);
+                }
+            }
+            return;
+        }
+        Do::Double => {
+            // A clip with a plus next to it.
+            c.sketch(x, y, &[(-7.0, -5.0), (-1.0, -5.0), (-1.0, 5.0), (-7.0, 5.0)], true, 1.4, ink);
+            c.sketch(x, y, &[(2.0, 0.0), (8.0, 0.0)], false, 1.4, ink);
+            c.sketch(x, y, &[(5.0, -3.0), (5.0, 3.0)], false, 1.4, ink);
+            return;
+        }
+        Do::Cut => '\u{E8C6}',
+        Do::Copy => '\u{E8C8}',
+        Do::Paste => '\u{E77F}',
+        _ => '\u{E74D}',
+    };
+    c.icon(icon, r, 13.0, ink);
+}
+
 fn head(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect) {
     let y = r.y + 7.0;
     let mut x = r.x + 12.0;
@@ -1020,35 +1164,18 @@ fn head(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect) {
         c.text(&of, rect(x, y, of_w, 28.0), Regular, 12.0, Left, c.t.ink(DIM));
         x += of_w;
     }
-    let buttons = [
-        (Do::Split, "Split", s.can_split()),
-        (Do::CopyClip, "Copy", s.running.is_none()),
-        (Do::DropClip, "Remove", s.can_drop_clip()),
-    ];
-    // Words if there is room, else only the drawings.
-    let words = r.w >= 700.0;
-    for (what, name, can) in buttons {
-        let w = if words { c.measure(name, Regular, 12.5) + 40.0 } else { 34.0 };
+    let split = s.can_split();
+    let buttons = [(Do::Split, split), (Do::CutLeft, split), (Do::CutRight, split), (Do::Double, s.running.is_none()), (Do::Delete, s.can_delete())];
+    let w = if r.w >= 430.0 { 34.0 } else { 29.0 };
+    for (what, can) in buttons {
         let b = rect(x, y, w, 28.0);
-        let hover = can && hits.add(b, Hit::Do(what));
+        // The name also shows while the button has nothing to do.
+        let hover = hits.add(b, Hit::Do(what)) && can;
         if hover {
             c.fill(b, small_radius(c), c.t.ink(0.10));
         }
-        let ink = c.t.ink(if !can { 0.25 } else if hover { TEXT } else { DIM + 0.12 });
-        let (mx, my) = (b.x + 17.0, b.y + 14.0);
-        match what {
-            Do::Split => {
-                c.sketch(mx, my, &[(0.0, -7.0), (0.0, 7.0)], false, 1.5, ink);
-                c.sketch(mx, my, &[(-3.0, -4.0), (-7.0, -4.0), (-7.0, 4.0), (-3.0, 4.0)], false, 1.4, ink);
-                c.sketch(mx, my, &[(3.0, -4.0), (7.0, -4.0), (7.0, 4.0), (3.0, 4.0)], false, 1.4, ink);
-            }
-            Do::CopyClip => c.icon('\u{E8C8}', rect(b.x, b.y, 34.0, 28.0), 13.0, ink),
-            _ => c.icon('\u{E74D}', rect(b.x, b.y, 34.0, 28.0), 13.0, ink),
-        }
-        if words {
-            c.text(name, rect(b.x + 31.0, b.y, w - 31.0, 28.0), Regular, 12.5, Left, ink);
-        }
-        x += w + 2.0;
+        action_icon(c, what, b, c.t.ink(if !can { 0.25 } else if hover { TEXT } else { DIM + 0.12 }));
+        x += w + 1.0;
     }
     let mut right = r.x + r.w - 12.0;
     if right - x > panel::VOLUME + 70.0 {
@@ -1123,6 +1250,76 @@ mod tests {
     }
 
     #[test]
+    fn deletes_one_side() {
+        let mut s = open();
+        draw(&mut s, 2.0);
+        s.seek(3.0);
+        s.act_ink(Do::CutLeft);
+        assert_eq!((names(&s), starts(&s)), ("ab".into(), vec![0.0, 5.0]));
+        // The drawing showed from 2 to 7, so it has four seconds left.
+        assert_eq!((s.film_inks()[0].from, s.film_inks()[0].long), (0.0, 4.0));
+        s.undo_ink(false);
+        s.seek(3.0);
+        s.act_ink(Do::CutRight);
+        assert_eq!((starts(&s), s.film_items()[0].part.as_str()), (vec![0.0, 3.0], "0.000-3.000"));
+        s.undo_ink(false);
+        assert!(s.film_items()[0].part.is_empty());
+    }
+
+    #[test]
+    fn copies_and_pastes() {
+        let mut s = open();
+        s.editor.film.clip = Some(0);
+        s.act_ink(Do::Copy);
+        s.seek(13.0);
+        s.act_ink(Do::Paste);
+        assert_eq!((names(&s), s.editor.film.clip), ("aba".into(), Some(2)));
+        // Cut takes the file off the list, and paste brings it back.
+        s.editor.film.clip = Some(1);
+        s.act_ink(Do::Cut);
+        assert_eq!((names(&s), s.files.len()), ("aa".into(), 1));
+        s.editor.spot = Some(0.0);
+        s.act_ink(Do::Paste);
+        assert_eq!((names(&s), s.files.len()), ("baa".into(), 2));
+    }
+
+    #[test]
+    fn a_chosen_drawing_goes_before_the_clip() {
+        let mut s = open();
+        draw(&mut s, 1.0);
+        s.editor.picked = Some(0);
+        s.seek(3.0);
+        s.act_ink(Do::Split);
+        assert_eq!(names(&s), "ab");
+        assert_eq!(s.film_inks().iter().map(|i| (i.from, i.long)).collect::<Vec<_>>(), [(1.0, 2.0), (3.0, 3.0)]);
+        s.act_ink(Do::Copy);
+        s.act_ink(Do::Delete);
+        assert_eq!((s.editor.inks.len(), names(&s)), (1, "ab".into()));
+        s.seek(9.0);
+        s.act_ink(Do::Paste);
+        assert_eq!((s.editor.inks[1].0.to_str(), s.film_inks()[1].from), (Some("b.mp4"), 9.0));
+        // Where the place is not inside the drawing, nothing happens to the clip either.
+        s.seek(2.0);
+        s.act_ink(Do::CutLeft);
+        assert_eq!(starts(&s), [0.0, 8.0]);
+    }
+
+    #[test]
+    fn the_right_click_menu() {
+        let mut s = open();
+        s.seek(3.0);
+        let y = RULER + LANE + 20.0;
+        let can = |s: &State, what: Do| s.track_rows().into_iter().flatten().find(|r| r.0 == what).map(|r| r.3);
+        assert!(s.right_film(PAD + 40.0, y));
+        assert_eq!((s.editor.film.clip, can(&s, Do::Split), can(&s, Do::Paste)), (Some(0), Some(true), Some(false)));
+        // The line is not on this clip.
+        s.right_film(PAD + 110.0, y);
+        assert_eq!((s.editor.film.clip, can(&s, Do::Split), can(&s, Do::Cut)), (Some(1), Some(false), Some(true)));
+        s.right_film(PAD + 40.0, 5.0);
+        assert_eq!((s.track_rows().len(), s.place()), (1, 3.0));
+    }
+
+    #[test]
     fn a_file_without_clips_comes_back() {
         let mut s = open();
         s.editor.film.clip = Some(1);
@@ -1158,7 +1355,7 @@ mod tests {
         assert!(s.set_film_dial(Dial::Speed, 200.0));
         assert_eq!((s.film_inks()[0].from, s.film_inks()[0].long), (0.5, 5.0));
         // A copy of the clip shows the drawing again.
-        s.act_film(Do::CopyClip);
+        s.act_ink(Do::Double);
         assert_eq!(s.film_inks().iter().map(|i| i.from).collect::<Vec<_>>(), [0.5, 3.5]);
         s.editor.inks[0].1.always = true;
         assert_eq!(s.film_inks().iter().map(|i| (i.from, i.long)).collect::<Vec<_>>(), [(0.0, 14.0)]);
