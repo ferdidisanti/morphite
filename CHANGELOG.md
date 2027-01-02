@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.5.0
+
+Converted files are smaller, the size options follow each file, and you can set the width of the sidebars.
+
+- `morphite-0.5.0-setup.exe` installs for your user account, without an administrator.
+- `morphite-0.5.0-portable.zip` needs no installation. Unpack it and open `morphite.exe`.
+
+Windows may show a SmartScreen warning, because the program is not signed. Click "More info", then "Run anyway".
+
+### New
+
+- The quality option starts at "Automatic". Morphite picks the quality for each file from its original size, and the sidebar shows it before you convert. You can still set the quality yourself.
+- The options for size and frame rate end at the values of the selected file. Smaller files in the same list keep their own size.
+- Drag the inner edge of a sidebar to change the width of both. Double-click the edge to reset it. The width is also in Settings, General.
+
+### Changed
+
+- JPG, WEBP, AVIF, PNG, video and audio files are smaller. One 963 KB PNG became a 6,854 KB JPG in 0.4.0. It is now 1,159 KB.
+- WEBP from a lossless picture stays lossless and takes less space.
+- Both sidebars have the same width.
+- The credits say that T3 Code inspired the format menus.
+
+### Fixed
+
+- The settings window is in the center.
+
+### Update from 0.4.0
+
+"Automatic" can lower the quality of JPG, WEBP, AVIF, video and audio files to keep them small. Set the quality to 100 for the highest quality.
+
+Close Morphite, then run the installer or replace the old `morphite.exe`.
+
+Not tested yet: HEIC, camera RAW, PSD, RAR and password-protected files.
+
 ## 0.4.0
 
 You can now compare before and after with a line on the picture, set every number with a slider or by typing it, and change the shortcuts.
