@@ -1,7 +1,7 @@
 //! Draws the window and the menus. Each function also records which areas can be clicked.
 
 use super::gfx::{Align::*, Canvas, Color, Font::*, Rect, rect};
-use super::state::{Choice, Expected, FOLDER_ACTIONS, Hit, Knob, METHODS, Menu, MenuKind, Phase, Setup, State, Status, Task, ago, file_size, folder_name, less};
+use super::state::{Choice, Expected, FOLDER_ACTIONS, Hit, Knob, METHODS, Menu, MenuKind, Phase, Setup, State, Status, Task, ago, file_size, folder_name, less, quality_place};
 use super::{gallery, panel};
 use crate::engine::engines;
 use crate::engine::options::{self, goal_text, place_of};
@@ -702,7 +702,7 @@ fn center(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
     let (places, chips_h) = place_chips(c, &names, w);
     // A low window gets a lower drop area.
     let compress = s.compress();
-    let bar_h = if compress { 110.0 } else { 62.0 };
+    let bar_h = if compress || s.bar_options() { 110.0 } else { 62.0 };
     let mut rest = 46.0 + 20.0 + bar_h + 12.0 + 12.0 + chips_h + 32.0;
     let mut room = c.h - TITLE_HEIGHT - rest - 8.0;
     // In a low window the files need the place of the title.
@@ -743,6 +743,9 @@ fn center(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
         let at = word(c, r.x + r.w + 10.0, "to");
         let open = menu_open(s, MenuKind::Target);
         s.anchors.1 = select_box(c, hits, at, y + 14.0, s.target.map(|t| t.name), open, Hit::Target);
+        if s.bar_options() {
+            convert_options(c, s, hits, rect(x + 14.0, y + 62.0, w - 28.0, 34.0));
+        }
     }
 
     let running = s.running.is_some();
@@ -822,15 +825,15 @@ fn center(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
 /// The size of all files, and how small they get.
 fn shrunk_size(c: &mut Canvas, s: &State, r: Rect) {
     let before: u64 = s.sizes.iter().sum();
-    let (after, about) = match (&s.last, s.expected) {
-        (Some(last), _) => (last.after, ""),
-        (_, Expected::About(bytes)) => (bytes, "about "),
+    let after = match (&s.last, s.expected) {
+        (Some(last), _) => last.after,
+        (_, Expected::About(bytes)) => bytes,
         _ => return,
     };
     if after * 100 >= before * 99 {
         return;
     }
-    let small = format!("{about}{} smaller", less(before, after));
+    let small = format!("{} smaller", less(before, after));
     let long = format!("{} to {}, {small}", file_size(before), file_size(after));
     let text = if c.measure(&long, Regular, 13.0) < r.w { long } else { small };
     if c.measure(&text, Regular, 13.0) < r.w {
@@ -864,6 +867,33 @@ fn shrink_options(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect) {
         let text = value.to_string();
         let part = (value - range.min) as f32 / (range.max - range.min) as f32;
         panel::slider(c, hits, s, track, &[part], range.steps(), knob);
+        panel::number(c, hits, s, right, r.y + 5.0, &text, knob, false);
+    }
+}
+
+/// The second line of Convert: the quality or the size of the new files, with the slider for it.
+fn convert_options(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect) {
+    let size = s.settings.num(Num::ConvertBy) == 1;
+    let choices = [("Quality", !size, Hit::Set(Num::ConvertBy, 0)), ("File size", size, Hit::Set(Num::ConvertBy, 1))];
+    segmented(c, hits, r.x, r.y + 2.0, &choices);
+    let x = r.x + segments_width(c, &choices) + 22.0;
+    let right = r.x + r.w;
+    let hint = rect(x, r.y, right - x, r.h);
+    let control = if size { options::Control::Limit } else { options::Control::Quality };
+    if let Some(reason) = s.bar_reason(control) {
+        return c.text(&reason, hint, Regular, 12.5, Left, c.t.ink(FAINT));
+    }
+    let track = rect(x, r.y + 15.0, (right - 84.0 - x).max(40.0), 4.0);
+    if size {
+        let goal = options::Control::Goal;
+        let stops = s.stops(goal);
+        panel::slider(c, hits, s, track, &[place_of(&stops, s.goal())], stops.len() as i32 - 1, Knob::Option(goal));
+        panel::number(c, hits, s, right, r.y + 5.0, &goal_text(s.goal()), Knob::Option(goal), false);
+    } else {
+        let now = s.value(options::Control::Quality);
+        let text = if now == 0 { "Highest".to_string() } else { now.to_string() };
+        let knob = Knob::Option(options::Control::Quality);
+        panel::slider(c, hits, s, track, &[quality_place(if now > 0 { now } else { 100 })], 0, knob);
         panel::number(c, hits, s, right, r.y + 5.0, &text, knob, false);
     }
 }

@@ -104,6 +104,8 @@ pub enum Num {
     VideoCodec,
     /// The size slider limits the width (0) or the height (1).
     SideBy,
+    /// Converts to a quality (0) or to a size (1).
+    ConvertBy,
 }
 
 pub struct Range {
@@ -131,7 +133,7 @@ const fn stepped(step: i32, range: Range) -> Range {
     Range { step, ..range }
 }
 
-const NUMS: [Range; 23] = [
+const NUMS: [Range; 24] = [
     range("background", 0, 2, 0, ""),
     range("image_fit", 0, 2, 0, ""),
     range("image_blur", 0, 60, 0, " px"),
@@ -155,6 +157,7 @@ const NUMS: [Range; 23] = [
     range("webp_method", 0, 1, 0, ""),
     range("video_codec", 0, 3, 0, ""),
     range("side_by", 0, 1, 0, ""),
+    range("convert_by", 0, 1, 0, ""),
 ];
 
 #[derive(Clone, Copy, PartialEq, Debug)]

@@ -427,35 +427,6 @@ fn to_8bit(img: DynamicImage, keep_gray: bool) -> DynamicImage {
     }
 }
 
-/// The quality that made a JPG, as far as its tables tell.
-pub fn jpeg_quality(path: &Path) -> Option<u32> {
-    use std::io::Read;
-    let mut start = vec![];
-    File::open(path).ok()?.take(256 * 1024).read_to_end(&mut start).ok()?;
-    super::jpegopt::quality(&start)
-}
-
-/// True if a WebP keeps every pixel. Animations count as lossy.
-pub fn webp_lossless(path: &Path) -> bool {
-    use std::io::Read;
-    let mut start = vec![];
-    let Ok(file) = File::open(path) else { return false };
-    if file.take(64 * 1024).read_to_end(&mut start).is_err() || start.get(8..12) != Some(b"WEBP") {
-        return false;
-    }
-    let mut at = 12;
-    while let Some(head) = start.get(at..at + 8) {
-        match &head[..4] {
-            b"VP8L" => return true,
-            b"VP8 " | b"ANMF" => return false,
-            _ => {}
-        }
-        let len = u32::from_le_bytes([head[4], head[5], head[6], head[7]]) as usize;
-        at += 8 + len + len % 2;
-    }
-    false
-}
-
 /// Makes a JPG smaller without changing a pixel. A file that this cannot help stays as it is.
 pub fn optimize_jpeg(job: &Job) -> Res<Option<String>> {
     let data = std::fs::read(job.src).map_err(err("Cannot open the file"))?;
@@ -475,13 +446,20 @@ pub fn shrink(img: DynamicImage, side: u32) -> DynamicImage {
 /// Writes one picture with the size and the limit from the options.
 pub fn save_fitted(job: &Job, pic: &mut Pic, out: &Path) -> Res<()> {
     let (w, h) = job.options.fit(pic.img.width(), pic.img.height(), false);
-    if (w, h) != (pic.img.width(), pic.img.height()) {
+    let resized = (w, h) != (pic.img.width(), pic.img.height());
+    if resized {
         pic.img = pic.img.resize_exact(w, h, image::imageops::FilterType::Lanczos3);
     }
     let limit = job.options.limit_bytes();
     let lossy = matches!(job.to.id, "jpg" | "webp" | "avif") || (job.shrinks() && job.to.id == "png");
+    // Resizing makes new in-between colors, so lossless WebP of a smaller picture can be larger than of the
+    // whole picture. The pixels change anyway, so the highest quality is 95, or lossless if that is smaller.
+    let start = match start_quality(job) {
+        100 if resized && job.to.id == "webp" && job.options.quality == 0 => 95,
+        q => q,
+    };
     if limit == 0 {
-        return save_as(job, pic, out, start_quality(job));
+        return save_as(job, pic, out, start);
     }
     let first = Pic { img: pic.img.clone(), icc: pic.icc.clone(), exif: pic.exif.clone() };
     let write = |quality: u32, side: u32| -> Res<u64> {
@@ -491,7 +469,7 @@ pub fn save_fitted(job: &Job, pic: &mut Pic, out: &Path) -> Res<()> {
         save_as(job, &mut copy, out, quality)?;
         Ok(std::fs::metadata(out).map_or(0, |m| m.len()))
     };
-    let best = start_quality(job);
+    let best = start;
     let mut quality = best;
     let mut size = write(quality, 0)?;
     if size <= limit {

@@ -50,7 +50,7 @@ pub struct Facts {
     /// The number of pages of a PDF.
     pub pages: u32,
     pub rows: Vec<(&'static str, String)>,
-    /// How much of the original the file keeps, such as "Lossy (85)". Nothing for documents.
+    /// How much of the original the file keeps, "Original" for pictures, video and sound. Nothing for documents.
     pub quality: Option<String>,
     /// Personal details such as the location, or nothing if Morphite cannot read them in this format.
     pub meta: Option<Vec<String>>,
@@ -107,28 +107,9 @@ pub fn facts(path: &Path) -> Facts {
     if !matches!(format.cat, Cat::Video | Cat::Audio) {
         f.meta = meta::read(path, format, block);
     }
-    f.quality = source_quality(path, format, &f.rows);
+    // The file as it is, before any work.
+    f.quality = (matches!(format.cat, Cat::Video | Cat::Audio) || format.cat == Cat::Image && format.id != "svg").then(|| "Original".into());
     f
-}
-
-fn source_quality(path: &Path, format: Fmt, rows: &[(&str, String)]) -> Option<String> {
-    let kept = |all: bool| Some(if all { "Lossless (100)" } else { "Lossy" }.to_string());
-    match format.cat {
-        Cat::Image => match format.id {
-            "jpg" => Some(image::jpeg_quality(path).map_or("Lossy".into(), |q| format!("Lossy ({q})"))),
-            "webp" => kept(image::webp_lossless(path)),
-            "avif" | "heic" => kept(false),
-            "svg" => None,
-            _ => kept(true),
-        },
-        Cat::Video | Cat::Audio => {
-            let codec = |label| rows.iter().find(|r| r.0 == label).map(|r| r.1.to_lowercase());
-            let main = codec("Video").or_else(|| codec("Audio"))?;
-            let pure = ["ffv1", "huffyuv", "ffvhuff", "utvideo", "rawvideo", "png", "qtrle", "pcm_", "flac", "alac", "wavpack", "ape", "tta", "truehd", "wmalossless"];
-            kept(pure.iter().any(|p| main.starts_with(p)))
-        }
-        _ => None,
-    }
 }
 
 /// The expected result of a conversion.

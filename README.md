@@ -39,8 +39,8 @@ The drop area shows a picture of each file with its name and size. Every picture
 The sidebar lists the recent files under the tool that made them, Convert or Compress. A list opens with its first file, and the arrow on a tool row folds it away. The cross on a file takes it off the list, and the cross on a tool row empties that list. The files stay on your disk. The details sidebar on the right is about the selected file:
 
 - Preview: the image, the PDF page or the video frame. Drag the line on the picture to compare before and after. For images this works before you convert. In the large preview, the mouse wheel zooms up to 1600%, and dragging moves the picture.
-- Options for the target: quality, size, frame rate, bit rate, part of a video, or pages of a PDF. The size slider limits the width or the height, as you choose with Max width and Max height. The other side follows, so the picture keeps its shape. The size and the frame rate stop at the values of the selected file. Every slider shows its value. Click the number to type another one. The marks under a slider show its steps. "Keep each file under" lowers the quality and the size until the file fits.
-- Details and Result: the same facts about the selected file, before and after. Details shows the file as it is: type, quality, size, resolution, color, and for video and sound the length and the codecs. Result shows the same lines for the new file, with the change in percent: green if it helps, red if it loses something. Before you start, Result comes from the options and a test run of the file. After the work, Morphite reads the new file. Quality says Lossless or Lossy with its number. For a JPG, Morphite reads the number from the file.
+- Options for the target: size, frame rate, bit rate, part of a video, or pages of a PDF. The size slider limits the width or the height, as you choose with Max width and Max height. The other side follows, so the picture keeps its shape. The size and the frame rate stop at the values of the selected file. Every slider shows its value. Click the number to type another one. The marks under a slider show its steps.
+- Details and Result: the same facts about the selected file, before and after. Details shows the file as it is: type, quality (Original), size, resolution, color, and for video and sound the length and the codecs. Result shows the same lines for the new file, with the change in percent before the value, such as "(-56%) 410 KB": green if it helps, red if it loses something. Before you start, Result comes from the options and a test run of the file. After the work, Morphite reads the new file. Quality says Lossless, or Lossy with its number.
 - Metadata: what the file says about itself, such as the GPS location or the author. Morphite reads EXIF, XMP and PNG text in pictures, the details of a camera in HEIC and RAW photos, the tags of video and sound, and the properties of PDF, Office, OpenDocument and RTF files.
 
 ### Compress
@@ -62,7 +62,7 @@ The Method section of the details sidebar sets how each kind of file gets smalle
 | WebP | Lossy follows the quality. Lossless keeps every pixel |
 | Video | Auto keeps H.265 videos as H.265 and makes the rest H.264. H.264 plays everywhere. H.265 makes smaller files for newer players. AV1 makes the smallest files and takes the longest |
 
-A method that keeps every pixel ignores the quality. File size always loses detail, because a limit needs it. A JPG that gets a new size is encoded again. GIF, AVIF and sound have one method each.
+A method that keeps every pixel ignores the quality. PNG and WebP at quality 100 keep every pixel with any method. File size always loses detail, because a limit needs it. A JPG that gets a new size is encoded again. GIF, AVIF and sound have one method each.
 
 A new file gets "-small" in its name, such as photo-small.jpg. If the new file would not be smaller, Morphite keeps the original and saves nothing. The bar shows the size of all files before and after, and each file shows its own sizes. Compress has its own page in the settings: the first quality, the folder for new files, the name, its own accent color, and a switch to start as soon as you add files. "Show Compress" in Settings, General hides it from the sidebar.
 
@@ -137,9 +137,9 @@ The menu shows only targets that fit the selected files.
 
 ## Quality
 
-Every slider starts at its right end. For quality and bit rate that end is called "Highest". Where the format can keep everything, the result is lossless. JPG, MP3 and similar formats always lose a little. "Highest" can make large files.
+When you choose a target, a second line of the bar sets Quality or File size, as in Compress. File size lowers the quality and the size until each file fits under the limit, such as 500 KB or 8 MB. Every slider starts at its right end. For quality and bit rate that end is called "Highest". Where the format can keep everything, the result is lossless. JPG, MP3 and similar formats always lose a little. "Highest" can make large files. For WebP, "Highest" is lossless. Lossy WebP at quality 80 or more is also compared with lossless, and the smaller file stays, so a lower quality never makes a larger file. A WebP that gets a new size uses quality 95, or lossless if that is smaller, because a resized picture has new colors that lossless packs badly.
 
-A slider that cannot change anything for a format is gray and says "Not available". Rest the mouse on it to see the reason. For example, PNG always keeps every pixel, so it has no quality setting.
+A slider that cannot change anything for a format is gray and says "Not available". Rest the mouse on it to see the reason. In the bar, the reason takes the place of the slider. For example, PNG always keeps every pixel, so it has no quality setting.
 
 The details sidebar says when data is lost.
 
