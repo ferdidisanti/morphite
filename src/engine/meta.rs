@@ -238,7 +238,7 @@ fn read_exif(data: &[u8], found: &mut Found) {
 }
 
 /// The boxes between two places of an MP4 or HEIF file: the name, the start of the content and its end.
-fn boxes(file: &File, mut at: u64, end: u64) -> Vec<([u8; 4], u64, u64)> {
+pub fn boxes(file: &File, mut at: u64, end: u64) -> Vec<([u8; 4], u64, u64)> {
     let mut list = vec![];
     while at + 8 <= end && list.len() < 1000 {
         let Some(b) = bytes_at(file, at, 8) else { break };

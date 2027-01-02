@@ -317,15 +317,15 @@ pub fn merge(items: &[Item], name: &str, plan: &Plan, cancel: &AtomicBool, progr
     made
 }
 
-/// The expected size of the merge, and true if it is exact. `tell` gets the first estimates.
+/// The expected size of the merge, and true if it is exact.
 /// Nothing if other programs have to turn the files into pages first.
-pub fn size(items: &[Item], plan: &Plan, cancel: &AtomicBool, tell: &dyn Fn(f64)) -> Option<(u64, bool)> {
+pub fn size(items: &[Item], plan: &Plan, cancel: &AtomicBool) -> Option<(u64, bool)> {
     let most = std::time::Duration::from_secs(20);
     let light = |i: &Item| formats::detect(&i.path).is_some_and(|f| f.family == Family::Image || f.family == Family::Pdf);
     let found = prepared(items, "", plan, &std::env::temp_dir(), cancel, &|_| {}, |job, items, want| match want {
         Kind::Pages if !items.iter().all(light) => Err("Known after the merge".into()),
         Kind::Pages => media::sizes::whole(job, most, &|one| join_pages(one, items)),
-        Kind::Video => media::sizes::of_merge(job, items, tell),
+        Kind::Video => media::sizes::of_merge(job, items),
         Kind::Audio => media::sizes::whole(job, most, &|one| media::tape::merge(one, items)),
     });
     super::end_pools();

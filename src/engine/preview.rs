@@ -129,7 +129,7 @@ pub struct Guess {
     pub bytes: u64,
     /// The whole work was done, so the size is not an estimate.
     pub exact: bool,
-    /// A better estimate follows.
+    /// The size is final, and the picture of the first file follows.
     pub more: bool,
     /// The first file as it will look, for images.
     pub after: Option<Pixels>,
@@ -142,12 +142,37 @@ pub struct Guess {
 }
 
 /// After this time, the other files of a batch are estimated from the finished ones, if there are at least three.
-const SOON: Duration = Duration::from_millis(1500);
-/// The longest work for the pages of a PDF or for an archive.
-const LONG: Duration = Duration::from_secs(3);
+/// The other pages of a PDF are estimated from the first ones if all of them would take longer.
+const SOON: Duration = Duration::from_millis(1300);
+/// A batch that is done to its end by this time gets its exact size.
+const WHOLE: Duration = Duration::from_millis(3000);
+/// The longest work for an archive.
+const LONG: Duration = Duration::from_secs(6);
+/// An estimate of a batch is good enough if it is probably this close to the real size.
+const CLOSE: f64 = 0.002;
+
+/// The finished samples of the last options. A change of the selected file, more files or the way back to an older
+/// option need no work again.
+type Done = std::collections::HashMap<(PathBuf, u64, Option<std::time::SystemTime>), Sample>;
+static DONE: Mutex<Vec<(Plan, Done)>> = Mutex::new(vec![]);
+
+/// The samples for these options.
+fn kept<T>(plan: &Plan, work: impl FnOnce(&mut Done) -> T) -> T {
+    let mut all = lock(&DONE);
+    let same = |p: &Plan| p.to == plan.to && p.options == plan.options && p.settings == plan.settings;
+    match all.iter().position(|(p, _)| same(p)) {
+        Some(i) => all[..=i].rotate_right(1),
+        None => {
+            all.truncate(7);
+            all.insert(0, (plan.clone(), Done::default()));
+        }
+    }
+    work(&mut all[0].1)
+}
 
 /// Converts the files in the temporary folder and adds up their sizes. In a large batch, some files stand for the others.
-/// The first file always counts. `tell` gets the first estimates. Returns nothing if the size cannot be known.
+/// The first file always counts. `tell` gets the size if the picture of the first file takes longer.
+/// Returns nothing if the size cannot be known.
 pub fn guess(files: &[PathBuf], plan: &Plan, look: u32, cancel: &AtomicBool, tell: &(dyn Fn(Guess) + Sync)) -> Option<Guess> {
     let sizes: Vec<u64> = files.iter().map(|f| f.metadata().map_or(0, |m| m.len())).collect();
     let limit = plan.options.limit_bytes() as f64;
@@ -164,12 +189,6 @@ pub fn guess(files: &[PathBuf], plan: &Plan, look: u32, cancel: &AtomicBool, tel
         let rest = |i: usize| within(i, sizes[i] as f64 * ratio(kinds[i]).or_else(|| ratio(None)).unwrap_or(1.0));
         (0..files.len()).map(|i| done[i].unwrap_or_else(|| rest(i))).sum()
     };
-    let early = |bytes: f64| {
-        let bytes = within(0, bytes);
-        let mut done = vec![None; files.len()];
-        done[0] = Some(bytes);
-        tell(Guess { bytes: total(&done) as u64, first: bytes as u64, more: true, ..Default::default() });
-    };
     // The first file and one of each other kind come first, then files from all parts of the list.
     let mut order: Vec<usize> = (0..files.len()).filter(|i| kinds[..*i].iter().all(|k| *k != kinds[*i])).collect();
     let mut step = files.len().next_power_of_two() / 2;
@@ -179,43 +198,112 @@ pub fn guess(files: &[PathBuf], plan: &Plan, look: u32, cancel: &AtomicBool, tel
     }
     let mut seen = vec![false; files.len()];
     order.retain(|i| !std::mem::replace(&mut seen[*i], true));
-    // The same number of files side by side as in the conversion.
-    let light = |f: &Option<Fmt>| f.is_some_and(|f| matches!(f.family, Family::Image | Family::Table) && plan.to.unwrap_or(f).id != "avif");
-    let workers = if kinds.iter().all(light) { super::threads(&plan.settings).clamp(1, 8) } else { 1 };
-    let least = files.len().min(3);
+    let light = |f: &Option<Fmt>| f.is_some_and(|f| matches!(f.family, Family::Image | Family::Table));
+    let avif = kinds.iter().flatten().any(|f| plan.to.unwrap_or(*f).id == "avif");
+    // FFmpeg makes an AVIF with threads of its own, and one without loss keeps all cores busy.
+    let most = match avif {
+        true if plan.options.quality < 100 => 3,
+        true => 1,
+        false => 8,
+    };
+    let workers = if kinds.iter().all(light) { super::threads(&plan.settings).clamp(1, most) } else { 1 };
+    let facts = |i: usize| (files[i].clone(), sizes[i], files[i].metadata().ok().and_then(|m| m.modified().ok()));
     // The size of each finished file, and what else is known about the first one.
     let found = Mutex::new((vec![None; files.len()], Guess { exact: true, ..Default::default() }));
+    let add = |i: usize, made: Sample, picture: Option<Pixels>| {
+        let mut found = lock(&found);
+        found.0[i] = Some(within(i, made.bytes));
+        let Guess { exact, first, after, how, reached, .. } = &mut found.1;
+        *exact &= made.exact;
+        if i == 0 {
+            (*first, *after, *how) = (within(0, made.bytes) as u64, picture, made.how);
+            *reached = made.note.as_deref().and_then(super::reached);
+        }
+    };
+    let known: Vec<_> = kept(plan, |done| (0..files.len()).map(|i| done.get(&facts(i)).cloned()).collect());
+    // The picture of the first file is not kept.
+    let mut picture_only = false;
+    for (i, made) in known.into_iter().enumerate().filter_map(|(i, m)| Some((i, m?))) {
+        picture_only |= i == 0 && made.pictured;
+        order.retain(|o| *o != i || i == 0 && made.pictured);
+        add(i, made, None);
+    }
+    // A small batch starts at once. In a large one, the first files have all cores for themselves.
+    let least = if order.len() <= workers { order.len() } else { 3 };
+    let longest = Mutex::new(Duration::ZERO);
+    // The files that this run finished, and the time that they took together.
+    let pace = Mutex::new((0, Duration::ZERO));
+    // When all files will probably be done.
+    let whole = || {
+        let (done, took) = *lock(&pace);
+        let rounds = (order.len() - done).div_ceil(workers) as u32;
+        start.elapsed() + took / (done as u32).max(1) * rounds
+    };
     let work = |files_now: &[usize], cancel: &AtomicBool| {
         super::side_by_side(workers, files_now.len(), |n| {
             let i = files_now[n];
-            // One slow file is enough.
-            if cancel.load(Ordering::Relaxed) || i != 0 && start.elapsed() > SOON * 2 {
+            let begin = start.elapsed();
+            // No file starts that would take too long. One slow file is enough.
+            let late = if order[..least].contains(&i) { begin > SOON * 2 } else { begin + *lock(&longest) > SOON && whole() > WHOLE };
+            if cancel.load(Ordering::Relaxed) || i != 0 && late {
                 return Ok(());
             }
-            let (look, early): (u32, &dyn Fn(f64)) = if i == 0 { (look, &early) } else { (0, &|_| {}) };
-            let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sample(&files[i], plan, look, cancel, early))).unwrap_or(None);
+            let early = |made: &Sample| {
+                if i == 0 && files.len() == 1 {
+                    let bytes = within(0, made.bytes) as u64;
+                    tell(Guess { bytes, exact: made.exact, first: bytes, more: true, ..Default::default() });
+                }
+            };
+            let look = if i == 0 { look } else { 0 };
+            let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sample(&files[i], plan, look, cancel, &early))).unwrap_or(None);
             super::office::shutdown();
-            let Some(made) = made else { return if i == 0 { Err(String::new()) } else { Ok(()) } };
-            let mut found = lock(&found);
-            found.0[i] = Some(within(i, made.bytes));
-            let Guess { exact, first, after, how, reached, .. } = &mut found.1;
-            *exact &= made.exact;
-            if i == 0 {
-                (*first, *after, *how) = (within(0, made.bytes) as u64, made.after, made.how);
-                *reached = made.note.as_deref().and_then(super::reached);
+            let used = start.elapsed() - begin;
+            let mut longest = lock(&longest);
+            *longest = used.max(*longest);
+            drop(longest);
+            let mut pace = lock(&pace);
+            *pace = (pace.0 + 1, pace.1 + used);
+            drop(pace);
+            let Some((made, picture)) = made else { return if i == 0 { Err(String::new()) } else { Ok(()) } };
+            if !cancel.load(Ordering::Relaxed) {
+                kept(plan, |done| done.insert(facts(i), made.clone()));
             }
+            add(i, made, picture);
             Ok(())
         })
     };
-    // The first files have all cores for themselves, so that a size is there soon. The others make it better for a moment.
-    let made = work(&order[..least], cancel);
-    if made.is_ok() && order.len() > least && start.elapsed() < SOON {
-        let (done, one) = &mut *lock(&found);
-        let (bytes, after) = (total(done) as u64, one.after.take());
-        tell(Guess { bytes, first: one.first, more: true, after, how: one.how.clone(), reached: one.reached.clone(), ..Default::default() });
+    // How far the estimate may be from the real size, as a part of it: from the differences between files of a kind.
+    let doubt = || {
+        let done = lock(&found).0.clone();
+        let mut spread = 0.0;
+        for kind in kinds.iter().enumerate().filter(|(i, k)| !kinds[..*i].contains(k)).map(|(_, k)| k) {
+            let all: Vec<usize> = (0..files.len()).filter(|i| kinds[*i] == *kind).collect();
+            let seen: Vec<(f64, f64)> = all.iter().filter_map(|i| Some((done[*i]?, sizes[*i] as f64))).collect();
+            let (n, all) = (seen.len() as f64, all.len() as f64);
+            if n == all {
+                continue;
+            }
+            if n < 3.0 {
+                return f64::MAX;
+            }
+            let ratio = seen.iter().map(|s| s.0).sum::<f64>() / seen.iter().map(|s| s.1).sum::<f64>().max(1.0);
+            let square = seen.iter().map(|s| (s.0 - s.1 * ratio).powi(2)).sum::<f64>() / (n - 1.0);
+            // A few files can be alike by chance.
+            spread += all * (all - n) / n * square * if n < 6.0 { 16.0 } else { 1.0 };
+        }
+        spread.sqrt() / total(&done).max(1.0)
+    };
+    if picture_only && order.len() == 1 {
+        // Every size is known.
+        let (done, one) = &*lock(&found);
+        tell(Guess { bytes: total(done) as u64, more: true, exact: one.exact, first: one.first, how: one.how.clone(), reached: one.reached.clone(), ..Default::default() });
     }
-    let over = || cancel.load(Ordering::Relaxed) || start.elapsed() > SOON;
-    let made = made.and_then(|_| media::sizes::until(&over, |stop| work(&order[least..], stop)));
+    let over = || {
+        let (used, whole) = (start.elapsed(), whole());
+        // All files are better than most of them, if there is time.
+        cancel.load(Ordering::Relaxed) || whole > WHOLE && used > SOON || whole > SOON && doubt() < CLOSE
+    };
+    let made = work(&order[..least], cancel).and_then(|_| media::sizes::until(&over, |stop| work(&order[least..], stop)));
     super::end_pools();
     made.ok().filter(|_| !cancel.load(Ordering::Relaxed))?;
     let (done, guess) = found.into_inner().unwrap_or_else(|e| e.into_inner());
@@ -238,21 +326,24 @@ pub fn part_look(file: &Path, plan: &Plan, look: u32, cancel: &AtomicBool) -> Op
 }
 
 /// What one file becomes.
+#[derive(Clone)]
 struct Sample {
     bytes: f64,
     exact: bool,
-    after: Option<Pixels>,
+    /// Its picture can be shown.
+    pictured: bool,
     how: Option<String>,
     note: Option<String>,
 }
 
-/// The size of one converted file, and how it looks.
-fn sample(file: &Path, plan: &Plan, look: u32, cancel: &AtomicBool, tell: &dyn Fn(f64)) -> Option<Sample> {
+/// The size of one converted file, and how it looks. `tell` gets the size before the picture is ready.
+fn sample(file: &Path, plan: &Plan, look: u32, cancel: &AtomicBool, tell: &dyn Fn(&Sample)) -> Option<(Sample, Option<Pixels>)> {
     let from = detect(file)?;
     let size = file.metadata().ok()?.len() as f64;
-    let mut found = Sample { bytes: 0.0, exact: true, after: None, how: None, note: None };
+    let mut found = Sample { bytes: 0.0, exact: true, pictured: false, how: None, note: None };
+    let mut after = None;
     if plan.to == Some(from) {
-        return Some(found);
+        return Some((found, None));
     }
     let to = plan.to.unwrap_or(from);
     let programs = super::engines_for(&plan.settings);
@@ -271,12 +362,13 @@ fn sample(file: &Path, plan: &Plan, look: u32, cancel: &AtomicBool, tell: &dyn F
     match (from.family, to.family) {
         (Family::Image, Family::Image | Family::Pdf | Family::Video) | (Family::Table, _) => {
             let (bytes, made, _) = run(&plan, cancel)?;
-            found.bytes = bytes;
-            if look > 0 && matches!(to.family, Family::Image | Family::Pdf) {
-                found.after = picture(made.first().map_or(file, PathBuf::as_path), look, 0.0);
+            (found.bytes, found.pictured) = (bytes, matches!(to.family, Family::Image | Family::Pdf));
+            if look > 0 && found.pictured {
+                tell(&found);
+                after = picture(made.first().map_or(file, PathBuf::as_path), look, 0.0);
             }
         }
-        (Family::Archive, Family::Archive) => found.bytes = media::sizes::within(cancel, LONG * 2, |stop| run(&plan, stop))?.0,
+        (Family::Archive, Family::Archive) => found.bytes = media::sizes::within(cancel, LONG, |stop| run(&plan, stop))?.0,
         (Family::Markdown, _) if to.id == "html" => found.bytes = run(&plan, cancel)?.0,
         (Family::Pdf, Family::Image) => {
             let (first, last) = plan.options.range.unwrap_or((1.0, pdf::size(file)?.0 as f64));
@@ -294,8 +386,7 @@ fn sample(file: &Path, plan: &Plan, look: u32, cancel: &AtomicBool, tell: &dyn F
                 let start = Instant::now();
                 let places = [0.1, 0.5, 0.9].map(|p| (first + (count - 2.0) * p).floor());
                 found.bytes = parts(&places.map(|p| (p, p + 1.0)))? * count / 6.0;
-                tell(found.bytes);
-                found.exact = start.elapsed().as_secs_f64() * count / 6.0 < LONG.as_secs_f64();
+                found.exact = start.elapsed().as_secs_f64() * (1.0 + count / 6.0) < SOON.as_secs_f64();
             }
             if found.exact {
                 found.bytes = parts(&[(first, last)])?;
@@ -305,7 +396,7 @@ fn sample(file: &Path, plan: &Plan, look: u32, cancel: &AtomicBool, tell: &dyn F
             let mut options = plan.options;
             if plan.to.is_none() {
                 if options.limit_bytes() as f64 >= size && options.side == 0 && options.fps == 0 {
-                    return Some(Sample { bytes: size, ..found });
+                    return Some((Sample { bytes: size, ..found }, None));
                 }
                 if from.family == Family::Audio {
                     options.kbps = if options.limit_bytes() > 0 { 0 } else { super::options::sound_rate(options.quality) };
@@ -314,7 +405,7 @@ fn sample(file: &Path, plan: &Plan, look: u32, cancel: &AtomicBool, tell: &dyn F
             let job = Job { src: file, from, to, stem: "size".into(), work: work.0.clone(), settings: &plan.settings, options: &options, cancel, progress: &|_| {} };
             // A file that cannot get smaller stays as it is.
             let most = if plan.to.is_none() { size } else { f64::MAX };
-            let made = media::sizes::of(&job, &|bytes| tell(bytes.min(most))).ok()?;
+            let made = media::sizes::of(&job).ok()?;
             found.how = match &made.note {
                 Some(n) if n.contains("no quality loss") => Some("Copied".into()),
                 _ if to.family == Family::Video => Some("Encoded again".into()),
@@ -324,7 +415,7 @@ fn sample(file: &Path, plan: &Plan, look: u32, cancel: &AtomicBool, tell: &dyn F
         }
         _ => return None,
     }
-    Some(found)
+    Some((found, after))
 }
 
 #[cfg(test)]
@@ -356,7 +447,7 @@ mod tests {
             let note = |bytes: u64| early.lock().unwrap().push((bytes, start.elapsed().as_secs_f64()));
             let items: Vec<_> = files.iter().map(|f| super::super::merge::Item { path: f.clone(), ..Default::default() }).collect();
             let found = if parts[0] == "merge" {
-                super::super::merge::size(&items, &plan, &cancel, &|b| note(b as u64))
+                super::super::merge::size(&items, &plan, &cancel)
             } else {
                 guess(&files, &plan, 0, &cancel, &|g| note(g.bytes)).map(|g| (g.bytes, g.exact))
             };

@@ -697,7 +697,7 @@ impl Ui {
         }
         s.expected = Expected::Working;
         unsafe {
-            SetTimer(Some(self.main), GUESS_TIMER, 350, None);
+            SetTimer(Some(self.main), GUESS_TIMER, 60, None);
         }
     }
 
@@ -715,9 +715,8 @@ impl Ui {
         let (window, request) = (self.main.0 as usize, self.guess.0);
         if self.state.merge() {
             let items = self.state.drawn_items();
-            let guess = |(bytes, exact), more| Guess { bytes, exact, more, ..Default::default() };
-            return guess_with(window, WM_GUESS, request, move |tell| {
-                engine::merge::size(&items, &plan, &cancel, &|bytes| tell(guess((bytes as u64, false), true))).map(|g| guess(g, false))
+            return guess_with(window, WM_GUESS, request, move |_| {
+                engine::merge::size(&items, &plan, &cancel).map(|(bytes, exact)| Guess { bytes, exact, ..Default::default() })
             });
         }
         let mut files = self.state.files.clone();
@@ -1190,7 +1189,7 @@ impl Ui {
         s.guess_reached = guess.as_ref().and_then(|g| Some((s.files.get(s.selected)?.clone(), g.reached.clone()?)));
         s.how = guess.as_ref().and_then(|g| g.how.clone());
         let after = guess.and_then(|g| g.after).map(|after| (PathBuf::new(), 0.0, Some(Shot::new(after))));
-        // A better estimate comes without a picture, and the frame of a video stays.
+        // The picture can come after the size, and the frame of a video stays.
         if after.is_some() || !update {
             s.after = after;
         }
@@ -3345,7 +3344,7 @@ fn make_guess(
     });
 }
 
-/// Runs `work` on another thread. The window gets its result, and before it the estimates that `work` tells.
+/// Runs `work` on another thread. The window gets its result, and before it what `work` tells.
 fn guess_with(window: usize, message: u32, request: usize, work: impl FnOnce(&(dyn Fn(Guess) + Sync)) -> Option<Guess> + Send + 'static) {
     GUESSING.fetch_add(1, Ordering::Relaxed);
     std::thread::spawn(move || {
