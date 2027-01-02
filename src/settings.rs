@@ -50,7 +50,7 @@ pub enum Flag {
     MergeTrim,
     /// Shows the small pages next to the large preview of a merged PDF.
     EditorPages,
-    /// Shows the options of the drawings at the right side, not in the bar.
+    /// Shows the options of the drawings next to the large preview.
     EditorOptions,
 }
 
@@ -90,7 +90,7 @@ const FLAGS: [(&str, bool); 26] = [
     ("merge_mute", false),
     ("merge_trim", false),
     ("editor_pages", true),
-    ("editor_options", false),
+    ("editor_panel", true),
 ];
 
 /// Settings that hold a number. Choices store the index of the option. The order matches `NUMS`.
@@ -166,6 +166,10 @@ pub enum Num {
     MergeSound,
     /// The width of the small pages next to the large preview.
     PagesWidth,
+    /// How much of the window the background of the large preview covers.
+    PreviewOpacity,
+    /// Blurs the window behind the large preview.
+    PreviewBlur,
 }
 
 pub struct Range {
@@ -210,7 +214,7 @@ const fn stepped(step: i32, range: Range) -> Range {
     Range { step, ..range }
 }
 
-const NUMS: [Range; 41] = [
+const NUMS: [Range; 43] = [
     range("background", 0, 2, 0, ""),
     range("image_fit", 0, 2, 0, ""),
     range("image_blur", 0, 60, 0, " px"),
@@ -252,6 +256,8 @@ const NUMS: [Range; 41] = [
     range("merge_fade", 0, 100, 0, SECONDS),
     range("merge_sound", 0, 4, 0, ""),
     range("pages_width", 110, 320, 176, " px"),
+    range("preview_opacity", 0, 100, 100, "%"),
+    range("preview_blur", 0, 60, 20, " px"),
 ];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -263,17 +269,20 @@ pub enum Paint {
     Compress,
     /// The accent color of Merge.
     Merge,
+    /// The background of the large preview.
+    Preview,
 }
 
-const PAINTS: [(&str, u32); 5] = [
+const PAINTS: [(&str, u32); 6] = [
     ("background_color", 0x0B0A10),
     ("accent_color", 0x7C5CFF),
     ("text_color", AUTO),
     ("compress_color", 0x14B8A6),
     ("merge_color", 0xF97316),
+    ("preview_color", AUTO),
 ];
 
-/// The text color that follows the background.
+/// A color that follows the background.
 pub const AUTO: u32 = 0xFF00_0000;
 
 #[derive(Clone, Debug, PartialEq)]

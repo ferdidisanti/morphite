@@ -2,6 +2,7 @@
 
 use crate::engine::ink::{Matrix, Paint, Part, Seg, geometry, stroke_style};
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{COLORREF, HWND, RECT};
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
@@ -133,6 +134,8 @@ pub struct Gfx {
     round: ID2D1StrokeStyle,
     sharp: ID2D1StrokeStyle,
     dashed: ID2D1StrokeStyle,
+    /// The last blurred window, with its blur and its size.
+    frost: Option<(Instant, (f32, usize, usize), Backdrop)>,
 }
 
 impl Gfx {
@@ -165,7 +168,7 @@ impl Gfx {
             let dashed = d2d.CreateStrokeStyle(&style(D2D1_DASH_STYLE_CUSTOM), Some(&[4.0, 5.0]))?;
             let look = Look { size: 1.0, weight: 1, ..Default::default() };
             let default_family = text_family.clone();
-            Ok(Gfx { d2d, write, fonts: HashMap::new(), default_family, text_family, icon_family, look, round, sharp, dashed })
+            Ok(Gfx { d2d, write, fonts: HashMap::new(), default_family, text_family, icon_family, look, round, sharp, dashed, frost: None })
         }
     }
 
@@ -287,7 +290,7 @@ impl Gfx {
             let bitmap = CreateDIBSection(Some(screen), &info, DIB_RGB_COLORS, &mut bits, None, 0)?;
             let memory = CreateCompatibleDC(Some(screen));
             let old = SelectObject(memory, bitmap.into());
-            let result = self.draw_on(memory, r, scale, theme, draw);
+            let result = self.draw_on(memory, bits.cast(), r, scale, theme, draw);
             let _ = BitBlt(screen, 0, 0, r.right, r.bottom, Some(memory), 0, 0, SRCCOPY);
             SelectObject(memory, old);
             let _ = DeleteDC(memory);
@@ -296,7 +299,7 @@ impl Gfx {
         }
     }
 
-    unsafe fn draw_on(&mut self, dc: HDC, r: RECT, scale: f32, theme: Theme, draw: impl FnOnce(&mut Canvas)) -> Result<()> {
+    unsafe fn draw_on(&mut self, dc: HDC, bits: *mut u32, r: RECT, scale: f32, theme: Theme, draw: impl FnOnce(&mut Canvas)) -> Result<()> {
         unsafe {
             let target = self.d2d.CreateDCRenderTarget(&D2D1_RENDER_TARGET_PROPERTIES {
                 r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
@@ -315,7 +318,7 @@ impl Gfx {
             target.Clear(Some(&D2D1_COLOR_F::default()));
             let brush = target.CreateSolidColorBrush(&D2D1_COLOR_F::default(), None)?;
             let (w, h) = (r.right as f32 / scale, r.bottom as f32 / scale);
-            let mut canvas = Canvas { gfx: self, target, brush, w, h, scale, t: theme };
+            let mut canvas = Canvas { gfx: self, target, brush, bits, size: (r.right as usize, r.bottom as usize), blind: false, partial: false, w, h, scale, t: theme };
             draw(&mut canvas);
             canvas.target.EndDraw(None, None)
         }
@@ -327,6 +330,13 @@ pub struct Canvas<'a> {
     gfx: &'a mut Gfx,
     target: ID2D1DCRenderTarget,
     brush: ID2D1SolidColorBrush,
+    /// The pixels of the window and their number.
+    bits: *mut u32,
+    size: (usize, usize),
+    /// Nothing that is drawn now will be seen.
+    blind: bool,
+    /// A part of this picture was hidden, so its pixels are not complete.
+    partial: bool,
     pub w: f32,
     pub h: f32,
     scale: f32,
@@ -334,6 +344,23 @@ pub struct Canvas<'a> {
 }
 
 impl Canvas<'_> {
+    /// Starts or ends a part that something covers later. Its layout runs, but it costs no time to draw.
+    pub fn hide(&mut self, on: bool) {
+        if on {
+            self.clip(rect(0.0, 0.0, 0.0, 0.0));
+        } else {
+            self.unclip();
+        }
+        self.blind = on;
+        self.partial = true;
+    }
+
+    /// True while the last blurred picture still counts.
+    pub fn frosted(&self, blur: f32) -> bool {
+        let key = (blur, self.size.0, self.size.1);
+        self.gfx.frost.as_ref().is_some_and(|f| f.1 == key && f.0.elapsed() < Duration::from_millis(400))
+    }
+
     fn paint(&self, c: Color) -> &ID2D1SolidColorBrush {
         unsafe { self.brush.SetColor(&D2D1_COLOR_F { r: c.0, g: c.1, b: c.2, a: c.3 }) };
         &self.brush
@@ -365,6 +392,9 @@ impl Canvas<'_> {
 
     /// Draws a part of a drawing after `m` moved it.
     pub fn outline(&self, part: &Part, m: Matrix, c: Color) {
+        if self.blind {
+            return;
+        }
         let draw = || -> Result<()> {
             let shape = geometry(&self.gfx.d2d, &part.segs, part.paint)?;
             let [m11, m12, m21, m22, dx, dy] = m.map(|v| v as f32);
@@ -414,6 +444,9 @@ impl Canvas<'_> {
 
     /// Draws the picture. `fit` is 0 to fill the area, 1 to show the whole picture, 2 to stretch it.
     pub fn picture(&self, b: &Backdrop, area: Rect, fit: i32) {
+        if self.blind {
+            return;
+        }
         let size = D2D_SIZE_U { width: b.w, height: b.h };
         let format = D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED };
         let properties = D2D1_BITMAP_PROPERTIES { pixelFormat: format, dpiX: 96.0, dpiY: 96.0 };
@@ -435,9 +468,43 @@ impl Canvas<'_> {
         }
     }
 
+    /// Blurs everything drawn so far. No clip may be active.
+    pub fn frost(&mut self, blur: f32) {
+        let (w, h) = self.size;
+        let key = (blur, w, h);
+        let fresh = self.partial || self.frosted(blur);
+        let blur = blur * self.scale;
+        // A blurred picture needs few pixels.
+        let step = ((blur / 3.0) as usize).clamp(1, 12);
+        // The last pixels of a row can stand for less than a whole step.
+        let k = step as f32 / self.scale;
+        let place = |b: &Backdrop| rect(0.0, 0.0, b.w as f32 * k, b.h as f32 * k);
+        if fresh && let Some(old) = &self.gfx.frost {
+            return self.picture(&old.2, place(&old.2), 2);
+        }
+        let small = unsafe {
+            // The pixels are complete only after the end of the drawing.
+            if self.target.EndDraw(None, None).is_err() {
+                self.target.BeginDraw();
+                return;
+            }
+            let _ = GdiFlush();
+            let small = shrink(std::slice::from_raw_parts(self.bits, w * h), w, step);
+            self.target.BeginDraw();
+            self.target.Clear(Some(&D2D1_COLOR_F::default()));
+            small
+        };
+        let small = soften(small, (blur / step as f32 / 2.0).round().max(1.0) as usize);
+        self.picture(&small, place(&small), 2);
+        self.gfx.frost = Some((Instant::now(), key, small));
+    }
+
     /// Draws the part of a picture inside `cut`. The whole picture would fill `place`.
     /// Only the pixels of that part are copied, so a large picture costs no more than a small one.
     pub fn picture_part(&self, b: &Backdrop, place: Rect, shown: Rect, cut: Rect, radius: f32) {
+        if self.blind {
+            return;
+        }
         let (kx, ky) = (place.w / b.w.max(1) as f32, place.h / b.h.max(1) as f32);
         let first = |at: f32, start: f32, k: f32, max: u32| ((((at - start) / k).floor() - 1.0).max(0.0) as u32).min(max - 1);
         let last = |at: f32, start: f32, k: f32, max: u32| ((((at - start) / k).ceil() + 1.0).max(1.0) as u32).min(max);
@@ -481,6 +548,9 @@ impl Canvas<'_> {
         let (w, h) = if turn % 2 == 1 { (h, w) } else { (w, h) };
         let k = (area.w / w).min(area.h / h);
         let place = rect(area.x + (area.w - w * k) / 2.0, area.y + (area.h - h * k) / 2.0, w * k, h * k);
+        if self.blind {
+            return place;
+        }
         let size = D2D_SIZE_U { width: b.w, height: b.h };
         let format = D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED };
         let properties = D2D1_BITMAP_PROPERTIES { pixelFormat: format, dpiX: 96.0, dpiY: 96.0 };
@@ -551,6 +621,9 @@ impl Canvas<'_> {
 
     #[allow(clippy::too_many_arguments)]
     fn draw_text(&mut self, text: &str, r: Rect, font: Font, size: f32, align: Align, wrap: bool, c: Color) {
+        if self.blind {
+            return;
+        }
         let Ok(format) = self.gfx.format(font, size, align, wrap) else { return };
         let wide: Vec<u16> = text.encode_utf16().collect();
         unsafe {
@@ -583,6 +656,9 @@ impl Canvas<'_> {
 
     /// Repeats a small tile over the area: lines for `dots == false`, dots otherwise.
     pub fn pattern(&self, r: Rect, dots: bool, c: Color) {
+        if self.blind {
+            return;
+        }
         let side = if dots { (9.0 * self.scale) as usize } else { (4.0 * self.scale) as usize }.max(3);
         let dot = (1.3 * self.scale).round().max(1.0) as usize;
         let byte = |v: f32| (v * c.3 * 255.0) as u32;
@@ -610,6 +686,54 @@ impl Canvas<'_> {
             self.target.FillRectangle(&r.d2d(), &brush);
         }
     }
+}
+
+/// The average color of each square of `step` pixels.
+fn shrink(pixels: &[u32], w: usize, step: usize) -> Backdrop {
+    let h = pixels.len() / w;
+    let (sw, sh) = (w.div_ceil(step), h.div_ceil(step));
+    let mut small = Vec::with_capacity(sw * sh);
+    for rows in pixels.chunks(w * step) {
+        let mut sums = vec![[0u32; 5]; sw];
+        for row in rows.chunks(w) {
+            for (sum, part) in sums.iter_mut().zip(row.chunks(step)) {
+                for p in part {
+                    sum[0] += p & 0xFF;
+                    sum[1] += p >> 8 & 0xFF;
+                    sum[2] += p >> 16 & 0xFF;
+                    sum[3] += p >> 24;
+                }
+                sum[4] += part.len() as u32;
+            }
+        }
+        small.extend(sums.iter().map(|s| s[0] / s[4] | (s[1] / s[4]) << 8 | (s[2] / s[4]) << 16 | (s[3] / s[4]) << 24));
+    }
+    Backdrop { w: sw as u32, h: sh as u32, pixels: small }
+}
+
+/// Three passes with a box, which look like a soft lens.
+fn soften(mut b: Backdrop, radius: usize) -> Backdrop {
+    // Each pass blurs the rows and swaps rows and columns, so two of them make one of both directions.
+    for _ in 0..6 {
+        let (w, h) = (b.w as usize, b.h as usize);
+        let mut out = vec![0; w * h];
+        let size = (2 * radius + 1) as u32;
+        for (y, row) in b.pixels.chunks(w).enumerate() {
+            let at = |x: isize| row[x.clamp(0, w as isize - 1) as usize].to_le_bytes().map(u32::from);
+            let mut sum = [size / 2; 4];
+            for x in -(radius as isize)..=radius as isize {
+                let p = at(x);
+                (0..4).for_each(|i| sum[i] += p[i]);
+            }
+            for x in 0..w {
+                out[x * h + y] = u32::from_le_bytes(sum.map(|s| (s / size) as u8));
+                let (new, old) = (at(x as isize + radius as isize + 1), at(x as isize - radius as isize));
+                (0..4).for_each(|i| sum[i] = sum[i] + new[i] - old[i]);
+            }
+        }
+        b = Backdrop { w: h as u32, h: w as u32, pixels: out };
+    }
+    b
 }
 
 /// True when "Transparency effects" is on in the Windows settings.

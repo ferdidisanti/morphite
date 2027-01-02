@@ -11,7 +11,7 @@ use crate::engine::options::{Axis, Control, place_of};
 use super::state::quality_place;
 use crate::engine::preview::{Facts, Pixels, clock};
 use crate::formats::{Family, Fmt, detect};
-use crate::settings::{Flag, Num};
+use crate::settings::{AUTO, Flag, Num, Paint};
 
 const LINE: f32 = 23.0;
 
@@ -119,6 +119,7 @@ pub fn document(c: &mut Canvas, s: &mut State, hits: &mut Hits, view: Rect, larg
     if large {
         hits.add(view, Hit::Look);
     }
+    let edge_ink = if large { preview_ink(c, s) } else { c.t.ink };
     let mut areas = vec![];
     let mut wants = vec![];
     // The page in the middle counts as the current one. Near the ends the line moves to the edge of the view,
@@ -161,7 +162,7 @@ pub fn document(c: &mut Canvas, s: &mut State, hits: &mut Hits, view: Rect, larg
         }
         super::editor::inks(c, s, i, r);
         areas.push((i, r));
-        c.stroke(r, 3.0, c.t.ink(0.14));
+        c.stroke(r, 3.0, edge_ink.alpha(0.14));
     }
     s.editor.pages = areas;
     // The next page is ready before it comes into view.
@@ -175,7 +176,9 @@ pub fn document(c: &mut Canvas, s: &mut State, hits: &mut Hits, view: Rect, larg
         c.text(&text, pill, Medium, 10.5, Center, WHITE.alpha(0.94));
     }
     c.unclip();
+    let ink = std::mem::replace(&mut c.t.ink, edge_ink);
     scroll_bar(c, view.inset(0.0, 4.0), y + pad, at);
+    c.t.ink = ink;
     s.leaf_wants[0] = wants;
     let pages = places.iter().map(|p| (p.0, p.2)).collect();
     s.scroll = Scroll { area: view, at, room, pages, wide, pad, page: current };
@@ -433,8 +436,9 @@ pub fn details_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect, 
         };
         let r = rect(x, y, w, h.round());
         let hover = hits.add(r, Hit::Large(true));
-        // The large preview covers this one.
-        if !s.large {
+        // The large preview covers this one, or it shows through.
+        if !s.large || s.settings.num(Num::PreviewOpacity) < 100 {
+            let kept = s.large.then(|| (std::mem::take(&mut s.lens), std::mem::take(&mut s.scroll)));
             if s.merge() && s.in_pages() && s.draft.as_ref().is_none_or(|d| d.problem.is_none()) {
                 document(c, s, hits, r, false);
                 if s.draft.is_none() {
@@ -448,6 +452,9 @@ pub fn details_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect, 
                     s.leaf_wants[0] = vec![0];
                 }
                 shot(c, s, hits, r, false);
+            }
+            if let Some(kept) = kept {
+                (s.lens, s.scroll) = kept;
             }
         }
         if hover {
@@ -866,35 +873,75 @@ pub fn precise(seconds: f64) -> String {
     format!("{}.{}", clock(whole), ((seconds - whole) * 10.0) as u32)
 }
 
+/// The color behind the large preview.
+fn preview_color(c: &Canvas, s: &State) -> Color {
+    match s.settings.paint(Paint::Preview) {
+        AUTO => c.t.base.mix(BLACK, if c.t.dark() { 0.5 } else { 0.08 }).alpha(1.0),
+        color => Color::rgb(color),
+    }
+}
+
+/// The color of texts and icons on that background.
+pub fn preview_ink(c: &Canvas, s: &State) -> Color {
+    let part = s.settings.part(Num::PreviewOpacity);
+    let seen = c.t.base.mix(preview_color(c, s), part);
+    if (seen.contrast().brightness() > 0.5) == (c.t.ink.brightness() > 0.5) { c.t.ink } else { seen.contrast() }
+}
+
+/// The background of the large preview. The window shows through it if the user wants that.
+fn preview_back(c: &mut Canvas, s: &State) {
+    let (all, color) = (rect(0.0, 0.0, c.w, c.h), preview_color(c, s));
+    let part = s.settings.part(Num::PreviewOpacity);
+    if part < 1.0 {
+        let blur = s.settings.num(Num::PreviewBlur);
+        if blur > 0 {
+            c.frost(blur as f32);
+        }
+        if blur < 8 {
+            // The titles of the window would run through the title of the preview.
+            c.fill(rect(0.0, 0.0, c.w, TITLE_HEIGHT), 0.0, c.t.base.alpha(1.0));
+        }
+    }
+    c.fill(all, 0.0, color.alpha(part));
+}
+
 /// The selected picture over the whole window, with its zoom.
 pub fn large_preview(c: &mut Canvas, s: &mut State, hits: &mut Hits) {
-    let all = rect(0.0, 0.0, c.w, c.h);
     hits.add(rect(0.0, TITLE_HEIGHT, c.w, c.h - TITLE_HEIGHT), Hit::Large(false));
-    c.fill(all, 0.0, c.t.base.mix(BLACK, if c.t.dark() { 0.5 } else { 0.08 }).alpha(1.0));
+    preview_back(c, s);
+    let ink = preview_ink(c, s);
     if s.merge() && s.in_pages() {
         // Also after an error, so that the next change tries again.
         s.leaf_wants[0] = vec![0];
     }
     let height = c.h - TITLE_HEIGHT - editor::BAR;
-    let mut left = 20.0;
     if s.merge() && s.in_pages() && s.draft.as_ref().is_some_and(|d| d.problem.is_none() && d.pages > 0) {
+        editor::editor(c, s, hits);
+        let side = s.editor.side.w;
+        let (old, mut left) = (c.t.ink, side + 16.0);
         if s.draft.as_ref().is_some_and(|d| d.pages > 1) {
-            let on = s.settings.on(Flag::EditorPages);
-            layout_button(c, hits, rect(8.0, 8.0, 36.0, 28.0), false, on, Hit::Do(Do::Pages));
-            left = 52.0;
+            if side == 0.0 {
+                c.t.ink = ink;
+                left = 52.0;
+            }
+            layout_button(c, hits, rect(8.0, 8.0, 36.0, 28.0), false, side > 0.0, Hit::Do(Do::Pages));
         }
-        c.text(&preview_name(s), rect(left, 8.0, c.w - left - 260.0, 28.0), Medium, 14.0, Left, c.t.ink(TEXT));
-        return editor::editor(c, s, hits);
+        c.t.ink = old;
+        // At the right are the buttons.
+        let end = if s.editor.options.w > 0.0 { s.editor.options.x - 52.0 } else { c.w - 230.0 };
+        return c.text(&preview_name(s), rect(left, 8.0, (end - left).max(0.0), 28.0), Medium, 14.0, Left, ink.alpha(TEXT));
     }
-    c.text(&preview_name(s), rect(left, 8.0, c.w - 240.0, 28.0), Medium, 14.0, Left, c.t.ink(TEXT));
+    c.text(&preview_name(s), rect(20.0, 8.0, c.w - 240.0, 28.0), Medium, 14.0, Left, ink.alpha(TEXT));
     let edge = if s.files.len() > 1 { 48.0 } else { 24.0 };
     let (seconds, pages) = lengths(s);
     shot(c, s, hits, rect(edge, TITLE_HEIGHT + 4.0, c.w - edge * 2.0, height - 4.0), true);
     editor::short_bar(c, s, hits, pages > 1 || seconds > 0.2);
 
     if s.files.len() > 1 {
+        let old = std::mem::replace(&mut c.t.ink, ink);
         for (x, icon, step) in [(6.0, glyph::LEFT, -1), (c.w - 42.0, glyph::RIGHT, 1)] {
             icon_button(c, hits, rect(x, c.h / 2.0 - 24.0, 36.0, 48.0), icon, 16.0, Hit::Step(step));
         }
+        c.t.ink = old;
     }
 }

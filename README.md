@@ -95,7 +95,7 @@ The large preview of a PDF shows small copies of all pages at the left. A click 
 
 | Tool | Key | What it does |
 | --- | --- | --- |
-| Move | V | Moves the document. Click a drawing to move it, change its size or change its look. |
+| Select | V | Moves the document. Click a drawing to move it, change its size or change its look. |
 | Pen | P | Draws a line, by hand or straight |
 | Highlighter | H | Draws a wide line that you can see through, by hand or straight |
 | Line, Arrow, Rectangle, Ellipse | L, A, R, O | Draws the shape |
@@ -103,7 +103,7 @@ The large preview of a PDF shows small copies of all pages at the left. A click 
 | Text | T | Writes where you click. Enter starts a new line, and Esc ends the text. |
 | Eraser | E | Removes the whole drawing, or only the part under the mouse |
 
-Two buttons in the bar open the color and the style. Lines have a thickness, an opacity and ends from square to round. Texts have a font, a size, bold, italic, underline, strikethrough and an alignment. The button at the top right shows the same options in a side panel. The pages and the options can both be hidden. Delete removes the selected drawing. The arrow buttons in the bar, or Ctrl+Z and Ctrl+Y, undo and redo.
+The side panel at the right has the options of the tool or of the selected drawing: the color, the shapes and the style. Lines have a thickness, an opacity and ends from square to round. Texts have a font, a size, bold, italic, underline, strikethrough and an alignment. The pages and the options can both be hidden. With the Select tool and no selected drawing, the panel changes the background of the preview: its color, its opacity, and how much the window behind it is blurred. Settings, Appearance has these options too. Delete removes the selected drawing. The arrow buttons in the bar, or Ctrl+Z and Ctrl+Y, undo and redo.
 
 A drawing belongs to the page of its file, so it moves along when you turn the file, change the margin or put more pages on a sheet. The merge writes the drawings and texts into the new PDF as shapes. They stay sharp at every zoom, but a search does not find the texts. Your own files do not change. Morphite forgets the drawings of a file when you remove it from the list.
 
