@@ -32,9 +32,15 @@ pub fn options(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect) {
     // Before the format is known, nothing else has a meaning.
     let aims = s.compress() || s.target.is_some() && s.bar_options();
     if convert || aims {
-        let head = about(s, Group::Goal, if convert { "New file" } else { "Size and quality" }, "");
+        let value = home::aim_now(s).ok().filter(|_| aims).map(|now| now.2);
+        let inside: Vec<_> = s.target.filter(|_| convert).map(|t| t.name.to_string()).into_iter().chain(value).collect();
+        let inside = inside.join(", ");
+        let head = about(s, Group::Goal, if convert { "New file" } else { "Size and quality" }, &inside);
+        let top = y;
+        let mut shown = false;
         y = card(c, hits, x, y, w, head, |c, hits, x, mut y, w| {
             if convert {
+                shown = true;
                 label(c, "Format", x, y + 5.0, w);
                 let open = s.menu.as_ref().is_some_and(|m| m.kind == MenuKind::Target);
                 let name = s.target.map(|t| t.name);
@@ -44,6 +50,11 @@ pub fn options(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect) {
             }
             if aims { aim(c, s, hits, x, y, w) } else { y }
         });
+        if convert && !shown {
+            // The list of the formats opens below the title of the closed card.
+            let wide = s.anchors.1.w;
+            s.anchors.1 = rect(x + w - wide, top, wide, cards::HEAD);
+        }
     }
     y = methods(c, s, hits, x, y, w);
     y = controls(c, s, hits, x, y, w);

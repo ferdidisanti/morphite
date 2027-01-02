@@ -217,8 +217,8 @@ pub enum Group {
     Between,
     /// The hidden info in the details, which are drawn behind the full preview too.
     Hidden,
-    /// These always stay open.
-    Goal = 64,
+    /// The format, the quality and the size of the new files.
+    Goal,
     Save,
     Facts,
     Time,
@@ -227,13 +227,6 @@ pub enum Group {
     Speed,
     Bass,
     Whole,
-}
-
-impl Group {
-    /// False for the sections that always stay open.
-    pub fn folds(self) -> bool {
-        (self as i32) < 64
-    }
 }
 
 /// The options in a section that a click can set back.
@@ -762,7 +755,7 @@ pub struct State {
     pub panel_changed: bool,
     /// The card that the user clicked last, and whether it is open now.
     pub card: Option<(Group, bool)>,
-    /// The first card of the panel that can fold.
+    /// The first card of the panel.
     pub first_card: Option<Group>,
     /// The panel that `card` belongs to: the tool, whether the preview is large, and the tab.
     pub card_place: Option<(Tool, bool, usize)>,
@@ -1897,7 +1890,7 @@ impl State {
 
     /// One card of a panel is open at a time, and the first one is until the user clicks another.
     pub fn open(&self, group: Group) -> bool {
-        !group.folds() || self.card.map_or(self.first_card == Some(group), |(one, open)| open && one == group)
+        self.card.map_or(self.first_card == Some(group), |(one, open)| open && one == group)
     }
 
     /// The options in a section.

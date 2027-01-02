@@ -9,7 +9,7 @@ pub const TABS: f32 = 60.0;
 /// The space between a card and the edges of its panel.
 pub const EDGE: f32 = 12.0;
 /// The height of the title of a card.
-const HEAD: f32 = 46.0;
+pub const HEAD: f32 = 46.0;
 /// The space between the edge of a card and its options.
 const PAD: f32 = 14.0;
 /// The space between two cards.
@@ -105,11 +105,8 @@ pub fn about<'a>(s: &State, group: Group, title: &'a str, inside: &'a str) -> He
 /// or closes the card and closes the others, and the button next to it sets the options back. Returns the end with the space below.
 pub fn card(c: &mut Canvas, hits: &mut Hits, x: f32, y: f32, w: f32, head: Head, mut rows: impl FnMut(&mut Canvas, &mut Hits, f32, f32, f32) -> f32) -> f32 {
     let Head { group, title, inside, picked, changed } = head;
-    let folds = group.folds();
-    let open = !folds || picked.map_or(hits.cards.is_empty(), |(one, open)| open && one == group);
-    if folds {
-        hits.cards.push(group);
-    }
+    let open = picked.map_or(hits.cards.is_empty(), |(one, open)| open && one == group);
+    hits.cards.push(group);
     let (left, wide, top) = (x + PAD, w - 2.0 * PAD, y + HEAD);
     // The ground comes first, so it uses the height from the last time. A new card finds out without drawing.
     let known = match c.height(group as i32) {
@@ -133,7 +130,7 @@ pub fn card(c: &mut Canvas, hits: &mut Hits, x: f32, y: f32, w: f32, head: Head,
     if c.t.borders {
         c.stroke(ground, radius, c.t.ink(0.07));
     }
-    let hover = folds && hits.add(rect(x, y, w, HEAD), Hit::Group(group));
+    let hover = hits.add(rect(x, y, w, HEAD), Hit::Group(group));
     let warm = c.ease_on((group, "head"), hover);
     if warm > 0.01 {
         c.fill(rect(x, y, w, HEAD), radius, c.t.ink(0.045 * warm));
@@ -141,10 +138,8 @@ pub fn card(c: &mut Canvas, hits: &mut Hits, x: f32, y: f32, w: f32, head: Head,
     c.icon(icon(group), rect(x + PAD - 2.0, y, 20.0, HEAD), 15.0, c.t.ink(DIM + 0.15 + 0.15 * warm));
     c.text(title, rect(x + PAD + 28.0, y, wide - 28.0, HEAD), Medium, 13.5, Left, c.t.ink(TEXT));
     let mut right = x + w - PAD;
-    if folds {
-        c.icon(if open { '\u{E70E}' } else { glyph::CHEVRON }, rect(right - 12.0, y, 12.0, HEAD), 10.0, c.t.ink(DIM + 0.2 * warm));
-        right -= 24.0;
-    }
+    c.icon(if open { '\u{E70E}' } else { glyph::CHEVRON }, rect(right - 12.0, y, 12.0, HEAD), 10.0, c.t.ink(DIM + 0.2 * warm));
+    right -= 24.0;
     if changed {
         let b = rect(right - 24.0, y + (HEAD - 28.0) / 2.0, 28.0, 28.0);
         icon_button(c, hits, b, glyph::UNDO, 12.0, Hit::ResetGroup(group));
