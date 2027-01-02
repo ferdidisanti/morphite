@@ -219,6 +219,8 @@ pub fn toggle(c: &mut Canvas, hits: &mut Hits, right: f32, y: f32, on: bool, hit
 pub fn main_window(c: &mut Canvas, s: &mut State, maximized: bool, hits: &mut Hits) {
     let all = rect(0.0, 0.0, c.w, c.h);
     background(c, s, all);
+    s.leaf_wants = [vec![], vec![]];
+    s.scroll.area = Rect::default();
 
     // Without room for both sides, the details stay.
     let details = s.settings.on(Flag::Panel) && c.w >= PANEL_MIN + CENTER;
