@@ -6,14 +6,14 @@ mod keys;
 mod settings;
 mod ui;
 
-use engine::options::{Options, Preset};
+use engine::options::Options;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
 
 const USAGE: &str = "Usage: morphite --to FORMAT [--out FOLDER] [--strip] [--quiet] [--office]
-       [--preset best|recommended]
+       [--preset best|balanced]
        [--quality 10-100] [--size PIXELS] [--fps N] [--kbps N] [--dpi N] [--limit MB] [--range FIRST-LAST] FILE...";
 
 fn main() -> ExitCode {
@@ -69,9 +69,10 @@ fn command_line(args: Vec<String>) -> ExitCode {
                 options.range = ends.and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)));
             }
             "--preset" => {
-                options.preset = match args.next().as_deref() {
-                    Some("best") => Some(Preset::Best),
-                    Some("recommended") => Some(Preset::Recommended),
+                options.balanced = match args.next().as_deref() {
+                    Some("best") => false,
+                    // "recommended" is the name in 0.6.0.
+                    Some("balanced" | "recommended") => true,
                     _ => {
                         eprintln!("{USAGE}");
                         return ExitCode::from(2);
