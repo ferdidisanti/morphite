@@ -2308,8 +2308,6 @@ pub enum Row {
     Merge(super::merge::Row),
     /// The pages of the file on screen, with its name.
     Part(String),
-    /// The switch that removes the metadata.
-    Metadata,
     /// The color of all pages, and below it the one that only the page on screen has.
     PageColor,
     /// A switch for a color that only this page or this clip has, and the color.
@@ -2346,7 +2344,7 @@ impl Row {
     fn height(&self, s: &State) -> f32 {
         let high = |knob| art::tall(s, knob, art::LOW);
         match self {
-            Row::Merge(_) | Row::Part(_) | Row::Metadata | Row::PageColor | Row::OwnColor(_) | Row::Joins | Row::Effects(_) | Row::Pad | Row::Tones | Row::Spot | Row::Pauses | Row::Ways | Row::Note(_) => 0.0,
+            Row::Merge(_) | Row::Part(_) | Row::PageColor | Row::OwnColor(_) | Row::Joins | Row::Effects(_) | Row::Pad | Row::Tones | Row::Spot | Row::Pauses | Row::Ways | Row::Note(_) => 0.0,
             Row::Kinds(_) => 36.0 + 10.0,
             Row::Sample(_) => SAMPLE + 16.0,
             Row::Colors(count) => tiles_height(*count) + 12.0,
@@ -2375,10 +2373,7 @@ fn detail_sections(s: &State, kind: crate::engine::merge::Kind, groups: &[Group]
     let own = |row| if matches!(row, super::merge::Row::Color(_, Paint::Page, _)) { Row::PageColor } else { Row::Merge(row) };
     let one = |(group, title, list): (Group, &'static str, Vec<super::merge::Row>)| {
         let inside = super::merge::inside(s, group, &list);
-        let mut rows: Vec<Row> = list.into_iter().map(own).collect();
-        if group == Group::File {
-            rows.push(Row::Metadata);
-        }
+        let rows: Vec<Row> = list.into_iter().map(own).collect();
         Section { group, title, inside, rows }
     };
     super::merge::sections(s, kind).into_iter().filter(|p| groups.contains(&p.0)).map(one).collect()
@@ -2425,7 +2420,9 @@ fn option_rows(s: &State) -> (Vec<Row>, Vec<Section>) {
             let first = if s.timed() { super::film::facts(s) } else { vec![Row::Note("Click a drawing or a text to change it. Drag it to another place, or pull its corners. The Delete key removes it.")] };
             if s.timed() {
                 let kind = if s.tape() { crate::engine::merge::Kind::Audio } else { crate::engine::merge::Kind::Video };
-                return (first, detail_sections(s, kind, &[Group::File]));
+                // The chapters need no section of their own.
+                let chapters = detail_sections(s, kind, &[Group::File]).into_iter().flat_map(|p| p.rows);
+                return (first.into_iter().chain(chapters).collect(), vec![]);
             }
             let place = super::merge::PLACES[s.settings.num(Num::PdfNumbers).clamp(0, 8) as usize];
             let numbers = Section { group: Group::Numbers, title: "Page numbers", inside: place.into(), rows: vec![Row::Numbers] };
@@ -2437,7 +2434,6 @@ fn option_rows(s: &State) -> (Vec<Row>, Vec<Section>) {
             }
             sections.extend(detail_sections(s, crate::engine::merge::Kind::Pages, &[Group::Pages, Group::Layout]));
             sections.push(numbers);
-            sections.extend(detail_sections(s, crate::engine::merge::Kind::Pages, &[Group::File]));
             return (first, sections);
         }
         let pair = Row::Pair("Erases", [("Whole drawing", !e.part, Do::Part(false)), ("Only a part", e.part, Do::Part(true))]);
@@ -2622,10 +2618,6 @@ fn draw_rows(c: &mut Canvas, s: &mut State, hits: &mut Hits, rows: &[Row], x: f3
             Row::Part(name) => {
                 c.text(name, rect(x, y, w, 22.0), Regular, 12.5, Left, c.t.ink(DIM + 0.15));
                 y = super::merge::part(c, s, hits, x, y + 28.0, w);
-            }
-            Row::Metadata => {
-                let all = panel::all_metadata(c, s, w);
-                y = panel::metadata(c, s, hits, x, y, w, all.as_ref(), if s.files.len() > 1 { "These files have none" } else { "This file has none" });
             }
             Row::PageColor => {
                 let row = super::merge::Row::Color("Page color", Paint::Page, super::merge::PAPER_COLORS);
@@ -2882,6 +2874,10 @@ fn options_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect) {
         if panel::head(c, s, hits, x, &mut y, w, part.group, part.title, &part.inside) {
             y = draw_rows(c, s, hits, &part.rows, x, y, w) + 4.0;
         }
+    }
+    let e = &s.editor;
+    if e.kind().is_none() && e.tool == InkTool::Select && (!film || super::film::info_open(s)) {
+        y = panel::hidden_info(c, s, hits, x, y, w);
     }
     hits.range = None;
     c.unclip();
