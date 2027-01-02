@@ -130,6 +130,8 @@ pub struct Item {
     pub join: Option<Join>,
     /// The pages, from 0, that have a paper of their own, with its color.
     pub papers: Vec<(usize, u32)>,
+    /// The pages, from 0, that the user turned on their own, with their quarter turns to the right.
+    pub turns: Vec<(usize, i32)>,
     /// What the user drew on the pages. The preview leaves this empty, because the window draws it.
     /// For a video, the first item has all drawings, with their times in the new file.
     pub inks: Vec<super::ink::Ink>,
@@ -300,7 +302,7 @@ fn join_pages(job: &Job, items: &[Item]) -> Res<Option<String>> {
         if doc.is_encrypted() {
             return Err(format!("{} is protected with a password", file_name(f)));
         }
-        sources.push(pages::Source { doc, name: item.name(), part: item.part.clone(), turn: item.turn, inks: item.inks.clone(), papers: item.papers.clone() });
+        sources.push(pages::Source { doc, name: item.name(), part: item.part.clone(), turn: item.turn, inks: item.inks.clone(), papers: item.papers.clone(), turns: item.turns.clone() });
         (job.progress)((i + 1) as f32 / count * 0.9);
     }
     let pages::Joined { mut doc, pages: total, .. } = pages::join(sources, &pages::Layout::new(job.settings))?;
