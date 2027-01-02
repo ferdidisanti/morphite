@@ -91,6 +91,8 @@ pub fn list_area(kind: MenuKind) -> Rect {
     if kind == MenuKind::Folder {
         // As high as its rows, so it never scrolls.
         rect(0.0, 0.0, FOLDER_MENU_SIZE.0, FOLDER_ACTIONS.len() as f32 * ROW)
+    } else if kind == MenuKind::Preset {
+        super::presets::list(super::presets::ROWS)
     } else if kind == MenuKind::Font {
         rect(0.0, HEADER + 6.0, FONT_MENU_SIZE.0, FONT_MENU_SIZE.1 - HEADER - 12.0)
     } else {
@@ -341,6 +343,7 @@ pub fn tip_text(s: &State, hit: Hit) -> Option<String> {
         Hit::Toggle(Flag::Panel) if s.details_shown => ("Hide the details", Some(Action::Details)),
         Hit::Toggle(Flag::Panel) => ("Show the details", Some(Action::Details)),
         Hit::AddFolder => ("Add a folder for new files", None),
+        Hit::PickPaint(_) => ("Add another color", None),
         Hit::Forget(_) | Hit::RemoveFile(_) => ("Take off the list", None),
         Hit::Start if s.can_start() => (tool_verb(s.tool), Some(Action::Convert)),
         Hit::Turn(_) => ("Turn right", None),
@@ -1002,7 +1005,7 @@ pub fn scroll_bar(c: &Canvas, area: Rect, content: f32, scroll: f32) {
     }
 }
 
-fn menu_background(c: &Canvas, s: &State) {
+pub fn menu_background(c: &Canvas, s: &State) {
     let all = rect(0.0, 0.0, c.w, c.h);
     let blurred = s.see_through && s.settings.on(Flag::BlurMenus);
     c.fill(all, 0.0, c.t.base.mix(c.t.ink, 0.035).alpha(if blurred { 0.35 } else { 1.0 }));

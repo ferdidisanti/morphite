@@ -6,6 +6,7 @@ mod gfx;
 mod loader;
 mod merge;
 mod panel;
+mod presets;
 mod state;
 mod view;
 
@@ -21,7 +22,8 @@ use crate::keys::{Action, Combo};
 use crate::settings::{AUTO, Flag, Num, Paint, Settings, Tool, save_recent};
 use gfx::{Backdrop, Color, Gfx, Look, Rect, Theme};
 use loader::{Got, Loader, Shot, Want};
-use state::{MERGE_FLAGS, MERGE_NUMS, TileDrag};
+use presets::PresetDo;
+use state::{MERGE_FLAGS, MERGE_NUMS, MERGE_PAINTS, TileDrag};
 use state::{
     Find,
     Choice, Draft, Drag, Edit, Leaf, Expected, Hit, Knob, Last, MAX_LENS, Mark, MenuKind, Phase, Setup, State, Status, Task, parse_number, quality_at,
@@ -612,7 +614,8 @@ impl Ui {
         // The picture of a sound is the same at every place.
         let mut at = if s.sounds() { At::Place(0.0) } else { s.chosen_place.map_or(At::File(s.selected), At::Place) };
         let nums = MERGE_NUMS.iter().map(|n| s.settings.num(*n));
-        let options: Vec<i32> = nums.chain(MERGE_FLAGS.iter().map(|f| s.settings.on(*f) as i32)).chain([s.settings.num(Num::Office)]).collect();
+        let options = nums.chain(MERGE_FLAGS.iter().map(|f| s.settings.on(*f) as i32)).chain([s.settings.num(Num::Office)]);
+        let options: Vec<i32> = options.chain(MERGE_PAINTS.iter().map(|p| s.settings.paint(*p) as i32)).collect();
         // More pixels for the zoom of a video.
         let mut limit = if s.large && s.lens.zoom > 1.0 { loader::FULL } else { loader::LARGE };
         let items = s.merge_items();
@@ -795,7 +798,8 @@ impl Ui {
             let nums = MERGE_NUMS.iter().map(|n| s.settings.num(*n));
             // The quality does not show in the preview.
             let nums = nums.zip(MERGE_NUMS).filter(|n| n.1 != Num::MergeQuality).map(|n| n.0);
-            let options = nums.chain(MERGE_FLAGS.iter().map(|f| s.settings.on(*f) as i32)).collect();
+            let options = nums.chain(MERGE_FLAGS.iter().map(|f| s.settings.on(*f) as i32));
+            let options = options.chain(MERGE_PAINTS.iter().map(|p| s.settings.paint(*p) as i32)).collect();
             return Some((s.merge_items(), options, (s.selected, limit), String::new()));
         }
         let item = engine::merge::Item { path: s.files.get(s.selected)?.clone(), ..Default::default() };
@@ -1043,6 +1047,7 @@ impl Ui {
         let state = &self.state;
         let _ = self.gfx.paint(self.popup, scale(self.popup), theme, |c| match &state.menu {
             Some(m) if m.kind == MenuKind::Folder => view::folder_menu(c, state, m, &mut hits),
+            Some(m) if m.kind == MenuKind::Preset => presets::menu(c, state, m, &mut hits),
             Some(m) if m.kind == MenuKind::Font => view::font_menu(c, state, m, &mut hits),
             Some(m) => view::format_menu(c, state, m, &mut hits),
             None => {}
@@ -1117,6 +1122,7 @@ impl Ui {
         let (w, h) = match kind {
             MenuKind::Font => view::FONT_MENU_SIZE,
             MenuKind::Folder => view::FOLDER_MENU_SIZE,
+            MenuKind::Preset => presets::menu_size(&self.state),
             _ => view::MENU_SIZE,
         };
         unsafe {
@@ -1127,6 +1133,7 @@ impl Ui {
                 MenuKind::Target => self.state.anchors.1,
                 MenuKind::Font => self.state.font_anchor,
                 MenuKind::Folder => self.state.folder_anchor,
+                MenuKind::Preset => self.state.preset_anchor,
             };
             let gap = (6.0 * k) as i32;
             let mut top = POINT { x: (anchor.x * k) as i32, y: (anchor.y * k) as i32 };
@@ -1135,7 +1142,14 @@ impl Ui {
             let below = top.y + (anchor.h * k) as i32 + gap;
             let above = top.y - h - gap;
             let y = if below + h <= area.bottom || above < area.top { below.min(area.bottom - h) } else { above };
-            let x = top.x.clamp(area.left, (area.right - w).max(area.left));
+            let mut x = top.x;
+            if kind == MenuKind::Preset {
+                // It is wider than its button, so it ends where the details end.
+                let mut window = RECT::default();
+                let _ = GetWindowRect(self.main, &mut window);
+                x = x.min(window.right - w - (16.0 * k) as i32);
+            }
+            let x = x.clamp(area.left, (area.right - w).max(area.left));
             let _ = SetWindowPos(self.popup, Some(HWND_TOP), x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
             SetTimer(Some(self.main), CARET_TIMER, GetCaretBlinkTime().clamp(200, 2000), None);
         }
@@ -1143,7 +1157,12 @@ impl Ui {
     }
 
     fn hide_menu(&mut self) {
-        if self.state.menu.take().is_some() {
+        if self.state.menu.is_some() {
+            if self.state.edit.as_ref().is_some_and(|e| matches!(e.knob, Knob::Preset(_))) {
+                self.commit_edit();
+            }
+            self.state.menu = None;
+            self.state.gone_preset = None;
             unsafe {
                 let _ = ShowWindow(self.popup, SW_HIDE);
                 let _ = KillTimer(Some(self.main), CARET_TIMER);
@@ -1189,6 +1208,20 @@ impl Ui {
             self.hide_menu();
             return self.folder_action(row);
         }
+        if kind == MenuKind::Preset {
+            // One that does not fit the files leaves the menu open.
+            let i = *self.state.preset_rows().get(row)?;
+            if self.state.use_preset(i) {
+                self.hide_menu();
+                self.save_settings();
+                self.state.status = Status::Idle;
+                if self.state.merge() {
+                    self.state.outdate();
+                }
+                self.options_changed();
+            }
+            return None;
+        }
         let fmt = *self.state.rows(menu).get(row)?;
         self.hide_menu();
         if kind == MenuKind::Source {
@@ -1196,6 +1229,32 @@ impl Ui {
         }
         self.set_target(fmt);
         None
+    }
+
+    /// Runs a button of the presets.
+    fn preset_action(&mut self, what: PresetDo, open: bool) {
+        let row = self.state.menu.as_ref().map_or(0, |m| m.selected);
+        let mut name = None;
+        match what {
+            // A click on the button of an open menu closes it.
+            PresetDo::Menu if open => return,
+            PresetDo::Menu => return self.show_menu(MenuKind::Preset),
+            PresetDo::Rename(i) => return self.start_edit(Knob::Preset(i), false),
+            PresetDo::Save => name = self.state.save_preset(),
+            PresetDo::Update(i) => self.state.update_preset(i),
+            PresetDo::Delete(i) => self.state.delete_preset(i),
+            PresetDo::Restore => self.state.restore_preset(),
+        }
+        self.save_settings();
+        // The menu gets another height.
+        self.show_menu(MenuKind::Preset);
+        let row = if name.is_some() { usize::MAX } else { row };
+        self.state.edit_menu(|m| m.selected = row);
+        self.state.keep_visible();
+        if let Some(i) = name {
+            // The new one has a name that says what it does. The user can type another one at once.
+            self.start_edit(Knob::Preset(i), false);
+        }
     }
 
     /// Runs a row of the right-click menu of a folder.
@@ -1561,6 +1620,7 @@ impl Ui {
             Knob::Num(num) => num.range().number(s.settings.num(num)),
             Knob::Name => s.merge_name(),
             Knob::Part => s.part(s.selected).0.to_string(),
+            Knob::Preset(i) => s.settings.presets.get(i).map(|p| p.name.clone()).unwrap_or_default(),
             Knob::Option(Control::Range) => {
                 let (a, b) = s.options.range.unwrap_or((first, last));
                 let v = if end { b } else { a };
@@ -1572,20 +1632,29 @@ impl Ui {
             Knob::Place => panel::precise(s.place()),
             Knob::Zoom => s.shown_zoom().round().to_string(),
             Knob::Dial(d) => ((s.dial(d) * 10.0).round() / 10.0).to_string(),
-            Knob::Split | Knob::Pan | Knob::Ink | Knob::Pages | Knob::Options | Knob::Edge(_) => return,
+            Knob::Split | Knob::Pan | Knob::Ink | Knob::Pages | Knob::Options | Knob::Edge(_) | Knob::Paper => return,
         };
         s.edit = Some(Edit { knob, end, text, fresh: true });
         s.caret = true;
         unsafe {
             SetTimer(Some(self.main), CARET_TIMER, GetCaretBlinkTime().clamp(200, 2000), None);
         }
-        redraw(self.main);
+        self.redraw();
     }
 
     /// Takes the typed number. Numbers outside the range become the nearest one inside.
     fn commit_edit(&mut self) {
         let Some(edit) = self.state.edit.take() else { return };
         redraw(self.main);
+        if let Knob::Preset(i) = edit.knob {
+            redraw(self.popup);
+            let name = edit.text.trim();
+            if let Some(p) = self.state.settings.presets.get_mut(i).filter(|_| !edit.fresh && !name.is_empty()) {
+                p.name = name.into();
+                self.save_settings();
+            }
+            return;
+        }
         if matches!(edit.knob, Knob::Name | Knob::Part) {
             if edit.fresh {
                 return;
@@ -1653,7 +1722,7 @@ impl Ui {
             Knob::Place => s.chosen_place = Some(value.clamp(first, (last - 0.1).max(0.0))),
             Knob::Zoom => s.zoom_look(s.lens.zoom * value as f32 / s.shown_zoom().max(0.1), None),
             Knob::Dial(d) => s.set_dial(d, value as f32),
-            Knob::Split | Knob::Pan | Knob::Ink | Knob::Pages | Knob::Options | Knob::Edge(_) | Knob::Name | Knob::Part => {}
+            Knob::Split | Knob::Pan | Knob::Ink | Knob::Pages | Knob::Options | Knob::Edge(_) | Knob::Name | Knob::Part | Knob::Preset(_) | Knob::Paper => {}
         }
         if plays {
             self.play();
@@ -1670,6 +1739,13 @@ impl Ui {
         if s.running.is_none() && (s.compress() && methods || num == Num::SideBy && s.options.side > 0 || num == Num::ConvertBy) {
             self.options_changed();
         }
+    }
+
+    fn paint_changed(&mut self, paint: Paint) {
+        if MERGE_PAINTS.contains(&paint) && self.state.merge() && self.state.running.is_none() {
+            self.state.outdate();
+        }
+        self.save_settings();
     }
 
     /// Moves the start or the end of the chosen part.
@@ -1714,6 +1790,7 @@ impl Ui {
                 let p = s.lens.place;
                 return s.lens.center = (center.0 - (x - from.0) / p.w, center.1 - (y - from.1) / p.h);
             }
+            Knob::Paper => return s.settings.set_num(Num::MergePaper, merge::paper_at(s, r, (x, y))),
             Knob::Pages => {
                 s.held = Some((knob, 0.0));
                 return s.settings.set_num(Num::PagesWidth, x.round() as i32);
@@ -1775,7 +1852,7 @@ impl Ui {
             Knob::Place => s.chosen_place = Some(if pages { place - 1.0 } else { place.min((last - 0.1).max(0.0)) }),
             Knob::Zoom => s.zoom_look(MAX_LENS.powf(part), None),
             Knob::Dial(d) => s.slide_dial(d, part),
-            Knob::Split | Knob::Pan | Knob::Ink | Knob::Pages | Knob::Options | Knob::Edge(_) | Knob::Name | Knob::Part => {}
+            Knob::Split | Knob::Pan | Knob::Ink | Knob::Pages | Knob::Options | Knob::Edge(_) | Knob::Name | Knob::Part | Knob::Preset(_) | Knob::Paper => {}
         }
     }
 
@@ -1798,6 +1875,10 @@ impl Ui {
             Knob::Num(num) => {
                 self.save_settings();
                 self.number_changed(num);
+            }
+            Knob::Paper => {
+                self.save_settings();
+                self.number_changed(Num::MergePaper);
             }
             Knob::Place if std::mem::take(&mut self.resume) => self.play(),
             Knob::Ink => self.state.drop_ink(),
@@ -1867,8 +1948,6 @@ impl Ui {
     fn edit_ink(&mut self, what: Do) {
         let flag = match what {
             Do::Pages => Flag::EditorPages,
-            // A second click on a tool opens its options.
-            _ if self.state.tool_of(what) == Some(self.state.editor.tool) && !self.state.settings.on(Flag::EditorOptions) => Flag::EditorOptions,
             Do::Options => Flag::EditorOptions,
             Do::Bar => Flag::EditorTop,
             Do::Unmix(..) => {
@@ -1976,6 +2055,7 @@ impl Ui {
                 }
             }
             Hit::Turn(_) | Hit::ResetOptions => {}
+            Hit::Preset(what) => self.preset_action(what, open == Some(MenuKind::Preset) && window == 0),
             Hit::Do(Do::Font) if open == Some(MenuKind::Font) => {}
             Hit::Do(Do::Mix) => return Some(Later::MixInk),
             Hit::Do(what) => self.edit_ink(what),
@@ -2112,7 +2192,7 @@ impl Ui {
             Hit::Slide(_) => {}
             Hit::Paint(paint, color) => {
                 self.state.settings.set_paint(paint, color);
-                self.save_settings();
+                self.paint_changed(paint);
             }
             Hit::PickPaint(paint) => return Some(Later::PickPaint(paint)),
             Hit::PickImage => return Some(Later::PickImage),
@@ -2224,11 +2304,11 @@ impl Ui {
                 // Keeps the old text, so that the next letters go behind it.
                 VK_RIGHT | VK_END => {
                     self.state.edit.iter_mut().for_each(|e| e.fresh = false);
-                    redraw(self.main);
+                    self.redraw();
                 }
                 VK_ESCAPE => {
                     self.state.edit = None;
-                    redraw(self.main);
+                    self.redraw();
                 }
                 _ => {}
             }
@@ -2442,7 +2522,7 @@ impl Ui {
 
     /// Goes to the next category of the menu that has formats.
     fn next_tab(&mut self, back: bool) -> Option<Later> {
-        let menu = self.state.menu.as_ref().filter(|m| !matches!(m.kind, MenuKind::Font | MenuKind::Folder))?;
+        let menu = self.state.menu.as_ref().filter(|m| !matches!(m.kind, MenuKind::Font | MenuKind::Folder | MenuKind::Preset))?;
         let count = 1 + crate::formats::Cat::ALL.len();
         let step = if back { count - 1 } else { 1 };
         let next = (1..=count).map(|n| (menu.tab + n * step) % count).find(|t| !self.state.rows_of(menu, *t).is_empty())?;
@@ -2467,6 +2547,7 @@ impl Ui {
             let (known, longest) = match edit.knob {
                 // Windows does not allow these in a name.
                 Knob::Name => (!c.is_control() && !r#"<>:"/\|?*"#.contains(c), 120),
+                Knob::Preset(_) => (!c.is_control() && c != '|', presets::LONGEST),
                 Knob::Part => (c.is_ascii_digit() || ",;- ".contains(c), 60),
                 _ => (c.is_ascii_digit() || ".,:".contains(c) || size, 9),
             };
@@ -2486,7 +2567,7 @@ impl Ui {
                 edit.text.push(c);
             }
             self.state.caret = true;
-            return redraw(self.main);
+            return self.redraw();
         }
         if c.is_control() && c != '\u{8}' {
             return;
@@ -2776,12 +2857,12 @@ fn finish(hwnd: HWND, later: Option<Option<Later>>) {
             });
             if let Some(color) = now.and_then(|c| pick_color(hwnd, c)) {
                 with(|ui| {
-                    if paint == Paint::Preview {
-                        ui.state.mix_backdrop(color);
+                    if matches!(paint, Paint::Preview | Paint::Page | Paint::Bars) {
+                        ui.state.mix_backdrop(paint, color);
                     } else {
                         ui.state.settings.set_paint(paint, color);
                     }
-                    ui.save_settings();
+                    ui.paint_changed(paint);
                 });
             }
         }
@@ -3040,8 +3121,8 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                     } else {
                         let hit = ui.hit(0, lparam);
                         ui.state.editor.mouse = ui.point(lparam);
-                        // The circle of the eraser follows the mouse.
-                        if hit == Hit::Look && ui.state.editor.tool == InkTool::Eraser {
+                        // The circle of the eraser follows the mouse. The papers show the one next to it.
+                        if hit == Hit::Look && ui.state.editor.tool == InkTool::Eraser || hit == Hit::Slide(Knob::Paper) {
                             redraw(hwnd);
                         }
                         ui.mouse_move(0, hwnd, hit);
@@ -3344,7 +3425,15 @@ extern "system" fn popup_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
                 return LRESULT(0);
             }
             WM_LBUTTONDOWN => {
-                finish(owner(), with(|ui| ui.click(1, ui.hit(1, lparam))));
+                let click = |ui: &mut Ui| {
+                    let hit = ui.hit(1, lparam);
+                    // A click outside the field of a name ends it.
+                    if hit != Hit::Modal {
+                        ui.commit_edit();
+                    }
+                    ui.click(1, hit)
+                };
+                finish(owner(), with(click));
                 return LRESULT(0);
             }
             WM_MOUSEWHEEL => return SendMessageW(owner(), msg, Some(wparam), Some(lparam)),

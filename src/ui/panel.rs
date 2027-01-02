@@ -3,6 +3,7 @@
 use super::editor::{self, Do};
 use super::gfx::{Align::*, Canvas, Color, Font::*, Rect, rect};
 use super::gallery::has_picture;
+use super::presets;
 use super::loader::{FULL, LARGE, LEAF, Want};
 use super::state::{Expected, Full, Group, Hit, Knob, Loaded, Mark, PAGE_GAP, Scroll, State, detent, file_size};
 use super::view::*;
@@ -147,7 +148,7 @@ pub fn document(c: &mut Canvas, s: &mut State, hits: &mut Hits, view: Rect, larg
         let k = c.scale();
         let whole = |v: f32| (v * k).round() / k;
         let r = rect(whole(middle - w / 2.0), whole(view.y + top - at), *w, *h);
-        c.fill(r, 3.0, WHITE);
+        c.fill(r, 3.0, s.paper_color());
         let leaf = s.leaves.get(&(i as u32));
         if large {
             let (x, y) = (r.x.max(view.x), r.y.max(view.y));
@@ -462,22 +463,6 @@ pub fn number(c: &mut Canvas, hits: &mut Hits, s: &State, right: f32, y: f32, te
     w
 }
 
-/// The height of the lower end of the details with the button that resets the options.
-const RESET: f32 = 54.0;
-
-fn reset_button(c: &mut Canvas, hits: &mut Hits, r: Rect) {
-    c.fill(rect(r.x + 1.0, r.y, r.w - 1.0, 1.0), 0.0, c.t.ink(0.11));
-    let b = rect(r.x + 16.0, r.y + 11.0, r.w - 32.0, 32.0);
-    let hover = hits.add(b, Hit::ResetOptions);
-    c.fill(b, small_radius(c), c.t.ink(if hover { 0.14 } else { 0.07 }));
-    c.stroke(b, small_radius(c), c.t.ink(if hover { 0.24 } else { 0.13 }));
-    let (text, ink) = ("Reset all options", c.t.ink(if hover { TEXT } else { DIM + 0.2 }));
-    let wide = c.measure(text, Regular, 12.5);
-    let x = b.x + (b.w - wide - 22.0) / 2.0;
-    c.icon(glyph::UNDO, rect(x, b.y, 14.0, b.h), 13.0, ink);
-    c.text(text, rect(x + 22.0, b.y, wide + 4.0, b.h), Regular, 12.5, Left, ink);
-}
-
 /// Draws the panel over the whole height of the window. A note can cover its lower end.
 pub fn details_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect, covered: f32) {
     s.panel_area = all;
@@ -488,10 +473,10 @@ pub fn details_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect, 
     }
     c.text("Details", rect(all.x + 16.0, 8.0, 90.0, 28.0), Medium, 14.0, Left, c.t.ink(TEXT));
     let mut area = rect(all.x, TITLE_HEIGHT, all.w, (all.h - TITLE_HEIGHT - covered).max(1.0));
-    if s.options_changed() {
+    if presets::has_footer(s) {
         // It keeps its place below everything that scrolls, away from the options.
-        area.h = (area.h - RESET).max(1.0);
-        reset_button(c, hits, rect(area.x, area.y + area.h, area.w, RESET));
+        area.h = (area.h - presets::FOOTER).max(1.0);
+        presets::footer(c, s, hits, rect(area.x, area.y + area.h, area.w, presets::FOOTER));
     }
     c.clip(area);
     hits.range = Some((area.y, area.y + area.h));
