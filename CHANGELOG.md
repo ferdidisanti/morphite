@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.13.2
+
+### Quality and Max size on the first Convert screen
+
+The bar of Convert now shows Quality and Max size from the start, as Compress does. You can set the quality before you add files, and it stays when you add them. Max size needs a file and a target: until then the bar says "Add a file to choose its size" or "Choose the format to choose its size".
+
+### Update from 0.13.1
+
+Your settings and your recent list stay. Close Morphite, then run the installer or replace the old `morphite.exe`.
+
+Not tested yet: real HEIC and camera RAW photos (only sample files with the same structure), PSD files from Photoshop, RAR and password-protected files.
+
 ## 0.13.1
 
 ### Settings for both tools
