@@ -2,7 +2,7 @@
 
 use super::{Job, Res, process};
 use crate::formats::Family;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Kind {
@@ -20,20 +20,67 @@ struct Stream {
     line: String,
 }
 
+impl Stream {
+    /// The width and height of a video.
+    fn size(&self) -> Option<(u32, u32)> {
+        self.line.split([',', ' ']).find_map(|part| {
+            let (w, h) = part.split_once('x')?;
+            Some((w.parse().ok().filter(|w| *w > 0)?, h.parse().ok()?))
+        })
+    }
+
+    fn fps(&self) -> Option<f64> {
+        self.line.split(", ").find_map(|part| part.strip_suffix(" fps")?.parse().ok())
+    }
+
+    /// Everything that must be equal for two streams to be joined without encoding.
+    fn signature(&self) -> String {
+        let line = self.line.split(" (default)").next().unwrap_or("");
+        line.split(", ").filter(|part| !part.contains("kb/s")).collect::<Vec<_>>().join(", ")
+    }
+}
+
 #[derive(Debug, Default)]
 struct Probe {
     seconds: f64,
     streams: Vec<Stream>,
     /// Streams that no target can hold, such as camera telemetry.
     other: usize,
+    /// The video is stored on its side.
+    turned: bool,
+    /// Names and values, such as the title or the location.
+    tags: Vec<(String, String)>,
+}
+
+impl Probe {
+    fn video(&self) -> Option<&Stream> {
+        self.streams.iter().find(|s| s.kind == Kind::Video)
+    }
+
+    /// The size of the picture as players show it.
+    fn size(&self) -> Option<(u32, u32)> {
+        let (w, h) = self.video()?.size()?;
+        Some(if self.turned { (h, w) } else { (w, h) })
+    }
+
+    /// The start and the length of the part that the user chose.
+    fn part(&self, job: &Job) -> (f64, f64) {
+        let (start, end) = job.options.range.unwrap_or((0.0, self.seconds));
+        let start = start.clamp(0.0, (self.seconds - 0.1).max(0.0));
+        (start, (end.min(self.seconds) - start).max(0.1))
+    }
 }
 
 fn probe(job: &Job) -> Res<Probe> {
+    probe_file(job.src)
+}
+
+fn probe_file(src: &Path) -> Res<Probe> {
     let ffmpeg = process::ffmpeg().ok_or("FFmpeg is missing")?;
     // FFmpeg prints the stream list and then exits with an error, because there is no output file.
     let out = process::command(ffmpeg)
         .arg("-hide_banner")
-        .args(input(job.src))
+        .args(input(src))
         .output()
         .map_err(super::err("Cannot start FFmpeg"))?;
     let p = parse_probe(&String::from_utf8_lossy(&out.stderr));
@@ -49,7 +96,13 @@ fn parse_probe(text: &str) -> Probe {
         if let Some(rest) = line.strip_prefix("Duration: ") {
             p.seconds = clock(rest.split(',').next().unwrap_or(""));
         }
-        let Some(rest) = line.strip_prefix("Stream #0:") else { continue };
+        p.turned |= line.contains("rotation of 90.00") || line.contains("rotation of -90.00");
+        let Some(rest) = line.strip_prefix("Stream #0:") else {
+            if let Some((key, value)) = line.split_once(':').filter(|_| p.streams.is_empty()) {
+                p.tags.push((key.trim().to_lowercase(), value.trim().to_string()));
+            }
+            continue;
+        };
         let index = rest.chars().take_while(char::is_ascii_digit).collect::<String>().parse().unwrap_or(0);
         let found = [("Video: ", Kind::Video), ("Audio: ", Kind::Audio), ("Subtitle: ", Kind::Subtitle)]
             .into_iter()
@@ -69,6 +122,75 @@ fn parse_probe(text: &str) -> Probe {
 
 fn clock(t: &str) -> f64 {
     t.trim().split(':').try_fold(0.0, |sum, part| part.parse::<f64>().map(|v| sum * 60.0 + v)).unwrap_or(0.0)
+}
+
+/// What the window shows about a video or audio file.
+pub struct Facts {
+    pub seconds: f64,
+    pub size: Option<(u32, u32)>,
+    pub rows: Vec<(&'static str, String)>,
+    pub meta: Vec<String>,
+}
+
+pub fn facts(path: &Path) -> Option<Facts> {
+    let p = probe_file(path).ok()?;
+    let mut rows = vec![];
+    if let Some(v) = p.video() {
+        rows.push(("Video", v.codec.to_uppercase()));
+        rows.extend(v.fps().map(|f| ("Frame rate", format!("{f} per second"))));
+    }
+    if let Some(a) = p.streams.iter().find(|s| s.kind == Kind::Audio) {
+        let rate = a.line.split(", ").find_map(|part| part.split_once(" kb/s").map(|r| r.0));
+        let rate = rate.map(|r| format!(", {r} kbps")).unwrap_or_default();
+        rows.push(("Audio", format!("{}{rate}", a.codec.to_uppercase())));
+        if p.video().is_none() {
+            rows.push(("Sample rate", format!("{} Hz", sample_rate(&a.line))));
+        }
+    }
+    let known = [
+        ("location", "Location"),
+        ("com.apple.quicktime.location.iso6709", "Location"),
+        ("make", "Camera"),
+        ("com.apple.quicktime.make", "Camera"),
+        ("com.apple.quicktime.model", "Model"),
+        ("creation_time", "Date"),
+        ("date", "Date"),
+        ("title", "Title"),
+        ("artist", "Artist"),
+        ("album", "Album"),
+        ("comment", "Comment"),
+    ];
+    let mut meta: Vec<String> = vec![];
+    for (key, name) in known {
+        let found = p.tags.iter().find(|t| t.0 == key && !t.1.is_empty());
+        if let Some((_, value)) = found.filter(|_| !meta.iter().any(|m| m.starts_with(name))) {
+            let value = if name == "Date" { value.split('.').next().unwrap_or("").replace('T', " ") } else { value.clone() };
+            meta.push(format!("{name}: {value}"));
+        }
+    }
+    if p.streams.iter().any(|s| s.kind == Kind::Cover) {
+        meta.push("Cover picture".into());
+    }
+    Some(Facts { seconds: p.seconds, size: p.size(), rows, meta })
+}
+
+/// One picture of a video, or the cover of a song.
+pub fn frame(path: &Path, second: f64, limit: u32) -> Option<image::DynamicImage> {
+    let mut cmd = process::command(process::ffmpeg()?);
+    cmd.args(["-v", "error", "-ss", &format!("{second:.2}")]).args(input(path));
+    cmd.args(["-map", "0:v:0", "-frames:v", "1", "-vf", &longest(limit), "-f", "image2pipe", "-c:v", "bmp", "-"]);
+    image::load_from_memory(&process::output(&mut cmd)?.0).ok()
+}
+
+/// A filter that makes the longer side at most `side` pixels.
+fn longest(side: u32) -> String {
+    format!("scale='if(gt(iw,ih),min(iw,{side}),-1)':'if(gt(iw,ih),-1,min(ih,{side}))':flags=lanczos")
+}
+
+/// A filter that makes the shorter side at most `side` pixels. Both sides stay even.
+fn shortest(side: u32) -> String {
+    let side = side / 2 * 2;
+    format!("scale='if(gt(iw,ih),-2,min(iw,{side}))':'if(gt(iw,ih),min(ih,{side}),-2)':flags=lanczos")
 }
 
 fn run(job: &Job, seconds: f64, args: &[String], out: &Path) -> Res<()> {
@@ -103,23 +225,77 @@ pub fn input(path: &Path) -> Vec<String> {
     vec!["-protocol_whitelist".into(), "file,pipe,crypto,data".into(), "-i".into(), path.to_string_lossy().into_owned()]
 }
 
+/// The input file, or the part of it that the user chose.
+fn part_input(job: &Job, p: &Probe) -> Vec<String> {
+    let mut a = vec![];
+    if job.options.range.is_some() {
+        let (start, seconds) = p.part(job);
+        a.extend(["-ss".into(), format!("{start:.3}"), "-t".into(), format!("{seconds:.3}")]);
+    }
+    a.extend(input(job.src));
+    if job.options.range.is_some() {
+        // Copied sound would otherwise start at the key frame before the part, seconds ahead of the picture.
+        a.extend(["-copypriorss".into(), "0".into()]);
+    }
+    a
+}
+
+/// True if a conversion only moves the streams into another file.
+pub fn copies(job: &Job) -> bool {
+    let wish = Wish::new(job);
+    let plan = |p: Probe| video_plan(job, &p, &[Kind::Video, Kind::Audio], &wish).1.is_empty();
+    job.to.family == Family::Video && wish.plain() && probe(job).is_ok_and(plan)
+}
+
+/// The length of a file in seconds.
+pub fn length(path: &Path) -> Option<f64> {
+    probe_file(path).ok().map(|p| p.seconds)
+}
+
 pub fn convert(job: &Job) -> Res<Option<String>> {
     let p = probe(job)?;
     match job.to.family {
         Family::Video => video(job, &p),
         Family::Audio => audio(job, &p),
         Family::Image => {
-            let mut a = input(job.src);
-            a.extend(strings(&["-an", "-filter_complex", VIDEO_TO_GIF, "-loop", "0"]));
-            run(job, p.seconds, &a, &job.out()).map(|_| None)
+            let fps = if job.options.fps == 0 { 25 } else { job.options.fps };
+            let (w, h) = p.size().ok_or("The file has no video")?;
+            let full = w.min(h);
+            let side = if job.options.side == 0 { full } else { job.options.side.min(full) };
+            shrink_to_fit(job, side, &|side| {
+                let mut a = part_input(job, &p);
+                let filter = format!("fps={fps},{},{VIDEO_TO_GIF}", shortest(side));
+                a.extend(["-an".into(), "-filter_complex".into(), filter, "-loop".into(), "0".into()]);
+                run(job, p.part(job).1, &a, &job.out())
+            })
+            .map(|_| None)
         }
         _ => run(job, p.seconds, &input(job.src), &job.out()).map(|_| None),
     }
 }
 
+/// Runs an encoder again with a smaller picture until the file fits the limit.
+fn shrink_to_fit(job: &Job, mut side: u32, write: &dyn Fn(u32) -> Res<()>) -> Res<()> {
+    let limit = job.options.limit_bytes();
+    for _ in 0..8 {
+        write(side)?;
+        let size = made(job);
+        if limit == 0 || size <= limit {
+            return Ok(());
+        }
+        job.check()?;
+        side = ((side as f64 * (limit as f64 / size as f64).sqrt() * 0.95) as u32).max(16);
+    }
+    Err(too_long(job))
+}
+
+fn too_long(job: &Job) -> String {
+    format!("Cannot make this file smaller than {} MB. Choose a shorter part", job.options.limit)
+}
+
 // GIF delays are whole hundredths of a second, so 25 fps is exact and 30 fps is not.
 const VIDEO_TO_GIF: &str =
-    "fps=25,split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=sierra2_4a:diff_mode=rectangle";
+    "split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=sierra2_4a:diff_mode=rectangle";
 
 fn can_copy(kind: Kind, codec: &str, container: &str) -> bool {
     let list: &[&str] = match (kind, container) {
@@ -153,10 +329,41 @@ fn can_copy(kind: Kind, codec: &str, container: &str) -> bool {
 /// Most video codecs need an even width and height. One line of padding avoids cutting pixels.
 const PAD_EVEN: &str = "pad=ceil(iw/2)*2:ceil(ih/2)*2";
 
-/// The encoder and its options, as `name, option, value, option, value`. All of them aim at no visible difference.
-fn video_encoder(container: &str, line: &str) -> Vec<&'static str> {
+/// How much data the encoder may use.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Rate {
+    /// 10 to 100. At 100 there is no visible difference.
+    Quality(u32),
+    /// Bits per second.
+    Bits(u64),
+}
+
+/// The rate options for an encoder, as `option, value, option, value`.
+fn rate_options(encoder: &str, rate: Rate) -> Vec<String> {
+    let q = match rate {
+        Rate::Quality(q) => (100 - q.min(100)) as f32,
+        Rate::Bits(b) => {
+            let mut v = vec!["-b".to_string(), b.to_string()];
+            if encoder != "libtheora" && encoder != "wmv2" {
+                v.extend(["-maxrate".into(), (b * 3 / 2).to_string(), "-bufsize".into(), (b * 2).to_string()]);
+            }
+            return v;
+        }
+    };
+    let scaled = |option: &str, first: f32, step: f32| vec![option.to_string(), format!("{:.0}", first + q * step)];
+    match encoder {
+        "libvpx-vp9" => [scaled("-crf", 12.0, 0.4), strings(&["-b", "0"])].concat(),
+        "wmv2" => scaled("-q", 2.0, 0.25),
+        "mpeg2video" => [scaled("-q", 2.0, 0.25), strings(&["-maxrate", "80M", "-bufsize", "16M"])].concat(),
+        "libtheora" => scaled("-q", 10.0, -0.1),
+        _ => scaled("-crf", 12.0, 0.3),
+    }
+}
+
+/// The encoder and its options, as `name, option, value, option, value`.
+fn video_encoder(container: &str, line: &str, rate: Rate) -> Vec<String> {
     let deep = ["p10", "p12", "p16", "p010"].iter().any(|t| line.contains(t));
-    let mut v = match container {
+    let v = match container {
         "webm" => {
             let pix = match (deep, line.contains("yuva") || line.contains("bgra") || line.contains("rgba")) {
                 (true, _) => "yuv420p10le",
@@ -164,36 +371,46 @@ fn video_encoder(container: &str, line: &str) -> Vec<&'static str> {
                 _ => "yuv420p",
             };
             vec![
-                "libvpx-vp9", "-crf", "12", "-b", "0", "-deadline", "good", "-cpu-used", "4", "-row-mt", "1",
+                "libvpx-vp9", "-deadline", "good", "-cpu-used", "4", "-row-mt", "1",
                 "-tile-columns", "2", "-pix_fmt", pix,
             ]
         }
-        "wmv" => vec!["wmv2", "-q", "2", "-pix_fmt", "yuv420p"],
+        "wmv" => vec!["wmv2", "-pix_fmt", "yuv420p"],
         "mpg" => {
             let standard = ["23.98", "24", "25", "29.97", "30", "50", "59.94", "60"];
-            let mut v = vec!["mpeg2video", "-q", "2", "-maxrate", "80M", "-bufsize", "16M", "-pix_fmt", "yuv420p"];
+            let mut v = vec!["mpeg2video", "-pix_fmt", "yuv420p"];
             if !standard.iter().any(|s| line.contains(&format!(" {s} fps"))) {
                 v.extend(["-r", "30"]);
             }
             v
         }
-        "ogv" => vec!["libtheora", "-q", "10", "-pix_fmt", "yuv420p"],
-        "avi" => vec!["libx264", "-crf", "12", "-preset", "fast", "-bf", "0", "-pix_fmt", "yuv420p"],
+        "ogv" => vec!["libtheora", "-pix_fmt", "yuv420p"],
+        "avi" => vec!["libx264", "-preset", "fast", "-bf", "0", "-pix_fmt", "yuv420p"],
         // Players support 10-bit HEVC but not 10-bit H.264.
         "mp4" | "mov" | "m4v" | "ts" if deep => {
-            vec!["libx265", "-crf", "12", "-preset", "fast", "-x265-params", "log-level=error", "-pix_fmt", "yuv420p10le"]
+            vec!["libx265", "-preset", "fast", "-x265-params", "log-level=error", "-pix_fmt", "yuv420p10le"]
         }
-        _ => vec!["libx264", "-crf", "12", "-preset", "fast", "-pix_fmt", "yuv420p"],
+        _ => vec!["libx264", "-preset", "fast", "-pix_fmt", "yuv420p"],
     };
-    v.extend(["-filter", PAD_EVEN]);
-    v
+    [strings(&v), rate_options(v[0], rate)].concat()
 }
 
 fn is_lossless_audio(codec: &str) -> bool {
     codec.starts_with("pcm_") || matches!(codec, "flac" | "alac" | "wavpack" | "ape" | "tta" | "truehd" | "wmalossless")
 }
 
-fn audio_encoder(container: &str, codec: &str) -> Vec<&'static str> {
+/// `kbps` is 0 for the highest bit rate.
+fn audio_encoder(container: &str, codec: &str, kbps: u32) -> Vec<String> {
+    let mut v = strings(&best_audio_encoder(container, if kbps > 0 { "" } else { codec }));
+    if kbps > 0 {
+        // Vorbis has a quality setting in this place.
+        let at = v.iter().position(|o| o == "-b" || o == "-q").unwrap_or(1);
+        v.splice(at..at + 2, ["-b".to_string(), format!("{kbps}k")]);
+    }
+    v
+}
+
+fn best_audio_encoder(container: &str, codec: &str) -> Vec<&'static str> {
     match container {
         "mp4" | "mov" | "m4v" if is_lossless_audio(codec) => vec!["alac"],
         "webm" | "opus" => {
@@ -208,68 +425,173 @@ fn audio_encoder(container: &str, codec: &str) -> Vec<&'static str> {
 }
 
 /// Adds an encoder for output stream `n`. The number keeps its options away from the other streams.
-fn push_codec(a: &mut Vec<String>, n: usize, codec: &[&str]) {
-    a.extend([format!("-c:{n}"), codec[0].to_string()]);
+fn push_codec(a: &mut Vec<String>, n: usize, codec: &[String]) {
+    a.extend([format!("-c:{n}"), codec[0].clone()]);
     for pair in codec[1..].chunks(2) {
         a.extend([format!("{}:{n}", pair[0]), pair[1].to_string()]);
     }
 }
 
+/// What the options ask from a video.
+#[derive(Clone, PartialEq, Debug)]
+struct Wish {
+    rate: Rate,
+    /// Filters that change the picture, or nothing.
+    filter: Vec<String>,
+    /// 0 is the highest bit rate.
+    kbps: u32,
+    /// The part starts inside the video. A copy could only start at a key frame, which may be seconds away.
+    inside: bool,
+}
+
+impl Wish {
+    fn new(job: &Job) -> Wish {
+        let mut filter = vec![];
+        if job.options.fps > 0 {
+            filter.push(format!("fps={}", job.options.fps));
+        }
+        if job.options.side > 0 {
+            filter.push(shortest(job.options.side));
+        }
+        Wish { rate: Rate::Quality(job.options.quality), filter, kbps: 0, inside: job.options.range.is_some_and(|r| r.0 > 0.0) }
+    }
+
+    /// True if the streams can stay as they are.
+    fn plain(&self) -> bool {
+        self.rate == Rate::Quality(100) && self.filter.is_empty() && !self.inside
+    }
+
+    /// Divides the size limit between picture and sound. `factor` makes room after a file that was too large.
+    fn fit(&mut self, job: &Job, seconds: f64, size: (u32, u32), fps: f64, sounds: usize, factor: f64) {
+        let total = job.options.limit_bytes() as f64 * 8.0 * 0.96 * factor / seconds.max(0.1);
+        self.kbps = if sounds == 0 { 0 } else { (total * 0.15 / sounds as f64 / 1000.0).clamp(32.0, 192.0) as u32 };
+        // More than this is only wasted on short videos.
+        let bits = (total - (self.kbps as usize * sounds) as f64 * 1000.0).clamp(20_000.0, 100_000_000.0);
+        self.rate = Rate::Bits(bits as u64);
+        // With too few bits for each pixel the picture falls apart, so it gets smaller instead.
+        let (w, h) = (size.0.max(1) as f64, size.1.max(1) as f64);
+        let fps = if job.options.fps > 0 { fps.min(job.options.fps as f64) } else { fps };
+        let side = ((bits / (fps * 0.05)).sqrt() * (w.min(h) / w.max(h)).sqrt()).max(144.0) as u32;
+        let now = w.min(h) as u32;
+        let now = if job.options.side > 0 { job.options.side.min(now) } else { now };
+        if side < now {
+            self.filter.retain(|f| !f.starts_with("scale="));
+            self.filter.push(shortest(side));
+        }
+    }
+
+    fn filters(&self) -> String {
+        self.filter.iter().map(String::as_str).chain([PAD_EVEN]).collect::<Vec<_>>().join(",")
+    }
+}
+
+/// The words in the result for streams that were encoded again.
+fn encoded_note(encoded: &[&str], wish: &Wish) -> String {
+    match (encoded, wish.rate) {
+        ([], _) => "Streams copied, no quality loss".to_string(),
+        (list, Rate::Quality(100)) => format!("Re-encoded {}, high quality", list.join(" and ")),
+        (list, _) => format!("Re-encoded {}", list.join(" and ")),
+    }
+}
+
 fn video(job: &Job, p: &Probe) -> Res<Option<String>> {
-    let to = job.to.id;
-    if !p.streams.iter().any(|s| s.kind == Kind::Video) {
-        return Err("The file has no video".into());
-    }
-    let (mut args, mut encoded, dropped) = video_plan(job.src, to, p, &[Kind::Video, Kind::Audio]);
-    let mut result = run(job, p.seconds, &args, &job.out());
-    // Some streams are valid for the container but still rejected, so encode one more kind each time.
-    for copy in [&[Kind::Audio][..], &[]] {
-        if result.is_ok() {
-            break;
+    let Some(v) = p.video() else { return Err("The file has no video".into()) };
+    let seconds = p.part(job).1;
+    let mut wish = Wish::new(job);
+    let limit = job.options.limit_bytes();
+    let write = |wish: &Wish| -> Res<String> {
+        let all = [Kind::Video, Kind::Audio];
+        let first = if wish.plain() { &all[..] } else if wish.kbps == 0 { &all[1..] } else { &[] };
+        let (mut args, mut encoded, dropped) = video_plan(job, p, first, wish);
+        let mut result = run(job, seconds, &args, &job.out());
+        // Some streams are valid for the container but still rejected, so encode one more kind each time.
+        for copy in [&[Kind::Audio][..], &[]] {
+            if result.is_ok() || copy.len() >= first.len() {
+                continue;
+            }
+            job.check()?;
+            let (next, names, _) = video_plan(job, p, copy, wish);
+            if next != args {
+                (args, encoded) = (next, names);
+                result = run(job, seconds, &args, &job.out());
+            }
         }
-        job.check()?;
-        let (next, names, _) = video_plan(job.src, to, p, copy);
-        if next != args {
-            (args, encoded) = (next, names);
-            result = run(job, p.seconds, &args, &job.out());
+        result?;
+        let mut note = encoded_note(&encoded, wish);
+        if dropped {
+            note += ". Extra tracks left out";
         }
-    }
-    result?;
-    let mut note = match encoded.as_slice() {
-        [] => "Streams copied, no quality loss".to_string(),
-        list => format!("Re-encoded {}, high quality", list.join(" and ")),
+        Ok(note)
     };
-    if dropped {
-        note += ". Extra tracks left out";
+    let share = if p.seconds > 0.0 { seconds / p.seconds } else { 1.0 };
+    let original = std::fs::metadata(job.src).map_or(0, |m| m.len()) as f64 * share;
+    if limit == 0 || original < limit as f64 * 0.98 {
+        let note = write(&wish)?;
+        if limit == 0 || made(job) <= limit {
+            return Ok(Some(note));
+        }
     }
-    Ok(Some(note))
+    let sounds = p.streams.iter().filter(|s| s.kind == Kind::Audio).count();
+    let size = v.size().unwrap_or((1920, 1080));
+    fit(job, &mut |factor| {
+        wish.fit(job, seconds, size, v.fps().unwrap_or(30.0), sounds, factor);
+        write(&wish)
+    })
+    .map(Some)
+}
+
+fn made(job: &Job) -> u64 {
+    std::fs::metadata(job.out()).map_or(0, |m| m.len())
+}
+
+/// Encodes with fewer bits each time until the file fits the limit.
+fn fit(job: &Job, write: &mut dyn FnMut(f64) -> Res<String>) -> Res<String> {
+    let limit = job.options.limit_bytes();
+    let mut factor = 1.0;
+    for _ in 0..4 {
+        job.check()?;
+        let note = write(factor)?;
+        let size = made(job);
+        if size <= limit {
+            return Ok(note);
+        }
+        factor *= limit as f64 / size as f64 * 0.97;
+    }
+    Err(too_long(job))
 }
 
 /// Builds the FFmpeg arguments. `copy` lists the kinds of streams that may be copied.
 /// Returns them with the kinds of streams that lose data, and whether a track is left out.
-fn video_plan(src: &Path, to: &str, p: &Probe, copy: &[Kind]) -> (Vec<String>, Vec<&'static str>, bool) {
-    let mut a = input(src);
-    let (mut n, mut encoded, mut dropped) = (0, vec![], p.other > 0);
+fn video_plan(job: &Job, p: &Probe, copy: &[Kind], wish: &Wish) -> (Vec<String>, Vec<&'static str>, bool) {
+    let mut a = part_input(job, p);
+    let (plan, encoded, dropped) = stream_plan(job.to.id, p, copy, wish, job.options.range.is_some());
+    a.extend(plan);
+    (a, encoded, dropped)
+}
+
+fn stream_plan(to: &str, p: &Probe, copy: &[Kind], wish: &Wish, cut: bool) -> (Vec<String>, Vec<&'static str>, bool) {
+    let (mut a, mut n, mut encoded, mut dropped) = (vec![], 0, vec![], p.other > 0);
     let mp4_like = matches!(to, "mp4" | "mov" | "m4v");
     for s in &p.streams {
         let text = matches!(s.codec.as_str(), "subrip" | "srt" | "ass" | "ssa" | "mov_text" | "webvtt" | "text");
         let codec = match s.kind {
-            Kind::Video | Kind::Audio if copy.contains(&s.kind) && can_copy(s.kind, &s.codec, to) => vec!["copy"],
+            Kind::Video | Kind::Audio if copy.contains(&s.kind) && can_copy(s.kind, &s.codec, to) => strings(&["copy"]),
             Kind::Video => {
                 encoded.push("video");
-                video_encoder(to, &s.line)
+                [video_encoder(to, &s.line, wish.rate), vec!["-filter".into(), wish.filters()]].concat()
             }
             Kind::Audio => {
-                let e = audio_encoder(to, &s.codec);
+                let e = audio_encoder(to, &s.codec, wish.kbps);
                 if e[0] != "alac" {
                     encoded.push("audio");
                 }
                 e
             }
-            Kind::Subtitle if to == "mkv" => vec![if s.codec == "mov_text" { "srt" } else { "copy" }],
-            Kind::Subtitle if mp4_like && text => vec!["mov_text"],
-            Kind::Subtitle if to == "webm" && text => vec!["webvtt"],
-            Kind::Cover if mp4_like => vec!["copy"],
+            Kind::Subtitle if to == "mkv" => strings(&[if s.codec == "mov_text" { "srt" } else { "copy" }]),
+            Kind::Subtitle if mp4_like && text => strings(&["mov_text"]),
+            Kind::Subtitle if to == "webm" && text => strings(&["webvtt"]),
+            // A cover picture has no length, so it cannot be cut.
+            Kind::Cover if mp4_like && !cut => strings(&["copy"]),
             _ => {
                 dropped = true;
                 continue;
@@ -299,6 +621,91 @@ fn video_plan(src: &Path, to: &str, p: &Probe, copy: &[Kind]) -> (Vec<String>, V
     (a, encoded, dropped)
 }
 
+/// Puts videos one after the other. Equal streams are copied. Otherwise all of them get the largest size.
+pub fn join(job: &Job, files: &[PathBuf]) -> Res<Option<String>> {
+    let to = job.to.id;
+    let mp4_like = matches!(to, "mp4" | "mov" | "m4v");
+    let probes = files.iter().map(|f| probe_file(f)).collect::<Res<Vec<_>>>()?;
+    if let Some(i) = probes.iter().position(|p| p.video().is_none()) {
+        return Err(format!("{} has no video", files[i].file_name().unwrap_or_default().to_string_lossy()));
+    }
+    let sound = |p: &Probe| p.streams.iter().position(|s| s.kind == Kind::Audio);
+    let seconds: f64 = probes.iter().map(|p| p.seconds).sum();
+    let mut wish = Wish::new(job);
+    let limit = job.options.limit_bytes();
+    let total: u64 = files.iter().filter_map(|f| f.metadata().ok()).map(|m| m.len()).sum();
+
+    let key = |p: &Probe| (p.video().map(Stream::signature), sound(p).map(|i| p.streams[i].signature()), p.turned);
+    let first = &probes[0];
+    let fits = first.video().is_some_and(|v| can_copy(Kind::Video, &v.codec, to))
+        && sound(first).is_none_or(|i| can_copy(Kind::Audio, &first.streams[i].codec, to));
+    let equal = fits && probes.iter().all(|p| key(p) == key(first));
+    if equal && wish.plain() && (limit == 0 || total < limit / 100 * 98) {
+        let list = job.temp("list.txt");
+        let line = |f: &PathBuf| format!("file '{}'\n", f.to_string_lossy().replace('\\', "/").replace('\'', r"'\''"));
+        std::fs::write(&list, files.iter().map(line).collect::<String>()).map_err(super::err("Cannot write"))?;
+        let mut a = strings(&["-f", "concat", "-safe", "0"]);
+        a.extend(input(&list));
+        a.extend(strings(&["-map", "0:v:0", "-map", "0:a:0?", "-c", "copy"]));
+        if mp4_like {
+            a.extend(strings(&["-movflags", "+faststart"]));
+            if first.video().is_some_and(|v| v.codec == "hevc") {
+                a.extend(strings(&["-tag:v", "hvc1"]));
+            }
+        }
+        if run(job, seconds, &a, &job.out()).is_ok() && (limit == 0 || made(job) <= limit) {
+            return Ok(Some("Streams copied, no quality loss".into()));
+        }
+        job.check()?;
+    }
+
+    let size = probes.iter().filter_map(Probe::size).max_by_key(|s| s.0 as u64 * s.1 as u64).unwrap_or((1920, 1080));
+    let fps = probes.iter().filter_map(|p| p.video()?.fps()).fold(1.0, f64::max).min(120.0);
+    let with_sound = probes.iter().any(|p| sound(p).is_some());
+    let write = |wish: &Wish| -> Res<String> {
+        let (w, h) = (size.0 + size.0 % 2, size.1 + size.1 % 2);
+        let (mut a, mut graph, mut ends) = (vec![], String::new(), String::new());
+        for (i, (file, p)) in files.iter().zip(&probes).enumerate() {
+            a.extend(input(file));
+            let video = p.video().map_or(0, |s| s.index);
+            graph += &format!(
+                "[{i}:{video}]scale={w}:{h}:force_original_aspect_ratio=decrease:flags=lanczos,\
+                 pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps},format=yuv420p[v{i}];"
+            );
+            ends += &format!("[v{i}]");
+            if with_sound {
+                let form = "aformat=sample_rates=48000:channel_layouts=stereo:sample_fmts=fltp";
+                graph += &match sound(p) {
+                    Some(s) => format!("[{i}:{}]{form}[a{i}];", p.streams[s].index),
+                    None => format!("anullsrc=r=48000:cl=stereo,atrim=duration={:.3},{form}[a{i}];", p.seconds),
+                };
+                ends += &format!("[a{i}]");
+            }
+        }
+        let (sounds, out) = if with_sound { (1, "[a]") } else { (0, "") };
+        graph += &format!("{ends}concat=n={}:v=1:a={sounds}[v]{out};[v]{}[out]", files.len(), wish.filters());
+        a.extend(["-filter_complex".into(), graph, "-map".into(), "[out]".into()]);
+        push_codec(&mut a, 0, &video_encoder(to, &format!(", {fps} fps"), wish.rate));
+        if with_sound {
+            a.extend(strings(&["-map", "[a]"]));
+            push_codec(&mut a, 1, &audio_encoder(to, "", wish.kbps));
+        }
+        if mp4_like {
+            a.extend(strings(&["-movflags", "+faststart"]));
+        }
+        run(job, seconds, &a, &job.out())?;
+        Ok(encoded_note(if with_sound { &["audio", "video"] } else { &["video"] }, wish))
+    };
+    if limit == 0 {
+        return write(&wish).map(Some);
+    }
+    fit(job, &mut |factor| {
+        wish.fit(job, seconds, size, fps, with_sound as usize, factor);
+        write(&wish)
+    })
+    .map(Some)
+}
+
 /// The sample size to store so that nothing is cut off.
 fn depth(line: &str) -> u8 {
     if line.contains("(24 bit)") || line.contains("s24") {
@@ -321,6 +728,9 @@ fn audio(job: &Job, p: &Probe) -> Res<Option<String>> {
     let s = p.streams.iter().find(|s| s.kind == Kind::Audio).ok_or("The file has no audio")?;
     let tracks = p.streams.iter().filter(|s| s.kind == Kind::Audio).count();
     let from = s.codec.as_str();
+    let o = job.options;
+    let seconds = p.part(job).1;
+    let mut kbps = o.kbps;
     let float_pcm = matches!(from, "pcm_f32le" | "pcm_f64le" | "pcm_f32be" | "pcm_f64be");
     let copy = match to {
         "m4a" => matches!(from, "aac" | "alac"),
@@ -328,9 +738,21 @@ fn audio(job: &Job, p: &Probe) -> Res<Option<String>> {
         "wma" => matches!(from, "wmav2" | "wmapro" | "wmalossless"),
         "aac" | "mp3" | "flac" | "opus" => from == to,
         _ => false,
-    };
+    } && kbps == 0;
+    // A copied stream is never larger than the file it comes from.
+    let size = std::fs::metadata(job.src).map_or(0, |m| m.len()) as f64 * seconds / p.seconds.max(0.1);
+    let copy = copy && (o.limit == 0 || size <= o.limit_bytes() as f64);
+    if o.limit > 0 && !copy {
+        let most = (o.limit_bytes() as f64 * 8.0 * 0.96 / seconds / 1000.0) as u32;
+        let steps = [320, 256, 224, 192, 160, 128, 112, 96, 80, 64, 48, 40, 32];
+        let fits = *steps.iter().find(|s| **s <= most).ok_or_else(|| too_long(job))?;
+        if fits < 320 && (kbps == 0 || fits < kbps) {
+            kbps = fits;
+        }
+    }
     let codec = match (to, depth(&s.line)) {
         _ if copy => vec!["copy"],
+        _ if kbps > 0 => vec![],
         ("wav", _) if float_pcm => vec![if from.contains("64") { "pcm_f64le" } else { "pcm_f32le" }],
         ("wav", 16) => vec!["pcm_s16le"],
         ("wav", 24) => vec!["pcm_s24le"],
@@ -344,15 +766,16 @@ fn audio(job: &Job, p: &Probe) -> Res<Option<String>> {
         ("flac", _) => vec!["flac", "-sample_fmt", "s32", "-bits_per_raw_sample", "24"],
         ("m4a", 16) if is_lossless_audio(from) => vec!["alac", "-sample_fmt", "s16p"],
         ("m4a", _) if is_lossless_audio(from) => vec!["alac", "-sample_fmt", "s32p"],
-        _ => audio_encoder(to, from),
+        _ => vec![],
     };
-    let mut a = input(job.src);
+    let codec = if codec.is_empty() { audio_encoder(to, from, kbps) } else { strings(&codec) };
+    let mut a = part_input(job, p);
     a.extend(["-map".into(), format!("0:{}", s.index)]);
     push_codec(&mut a, 0, &codec);
     let cover = p.streams.iter().find(|s| s.kind == Kind::Cover && matches!(s.codec.as_str(), "mjpeg" | "png"));
-    if let Some(c) = cover.filter(|_| matches!(to, "mp3" | "flac" | "m4a") && !job.settings.on(crate::settings::Flag::Strip)) {
+    if let Some(c) = cover.filter(|_| o.range.is_none() && matches!(to, "mp3" | "flac" | "m4a") && !job.settings.on(crate::settings::Flag::Strip)) {
         a.extend(["-map".into(), format!("0:{}", c.index)]);
-        push_codec(&mut a, 1, &["copy", "-disposition", "attached_pic"]);
+        push_codec(&mut a, 1, &strings(&["copy", "-disposition", "attached_pic"]));
     }
     match to {
         // Files over 4 GB need the RF64 header.
@@ -361,7 +784,7 @@ fn audio(job: &Job, p: &Probe) -> Res<Option<String>> {
         "wma" if !copy && sample_rate(&s.line) > 48000 => a.extend(strings(&["-ar", "48000"])),
         _ => {}
     }
-    run(job, p.seconds, &a, &job.out())?;
+    run(job, seconds, &a, &job.out())?;
     Ok(if tracks > 1 {
         Some(format!("First of {tracks} audio tracks"))
     } else if copy {
@@ -378,40 +801,74 @@ fn audio(job: &Job, p: &Probe) -> Res<Option<String>> {
 /// Animated image to animated image. Keeps every frame and its delay.
 pub fn animation(job: &Job) -> Res<Option<String>> {
     let p = probe(job)?;
-    let mut a = input(job.src);
-    a.extend(match job.to.id {
-        "png" => strings(&["-f", "apng", "-plays", "0"]),
-        "webp" => strings(&["-c:v", "libwebp_anim", "-lossless", "1", "-loop", "0", "-pix_fmt", "bgra"]),
-        "gif" => strings(&[
-            "-filter_complex",
-            "split[a][b];[a]palettegen=stats_mode=single[p];[b][p]paletteuse=new=1:dither=none",
-            "-loop",
-            "0",
-        ]),
-        _ => {
-            let mut v = strings(&["-filter_complex", AVIF_SPLIT, "-map", "[c]", "-map", "[a]"]);
-            v.extend(strings(AVIF_LOSSLESS));
-            v
+    let (w, h) = p.size().ok_or("The file has no pictures")?;
+    let full = w.max(h);
+    let quality = job.options.quality;
+    let write = |side: u32| {
+        let scale = if side < full { format!("{},", longest(side)) } else { String::new() };
+        let mut a = input(job.src);
+        if side < full && matches!(job.to.id, "png" | "webp") {
+            a.extend(["-vf".into(), longest(side)]);
         }
-    });
-    a.extend(strings(&["-fps_mode", "passthrough"]));
-    run(job, p.seconds, &a, &job.out())?;
+        a.extend(match job.to.id {
+            "png" => strings(&["-f", "apng", "-plays", "0"]),
+            "webp" if quality < 100 => {
+                let q = quality.to_string();
+                strings(&["-c:v", "libwebp_anim", "-quality", &q, "-loop", "0", "-pix_fmt", "yuva420p"])
+            }
+            "webp" => strings(&["-c:v", "libwebp_anim", "-lossless", "1", "-loop", "0", "-pix_fmt", "bgra"]),
+            "gif" => {
+                let palette = "split[a][b];[a]palettegen=stats_mode=single[p];[b][p]paletteuse=new=1:dither=none";
+                strings(&["-filter_complex", &format!("{scale}{palette}"), "-loop", "0"])
+            }
+            _ => {
+                let split = avif_split(quality).replace("[0:v]", &format!("[0:v]{scale}"));
+                [strings(&["-filter_complex", &split, "-map", "[c]", "-map", "[a]"]), avif_options(quality)].concat()
+            }
+        });
+        a.extend(strings(&["-fps_mode", "passthrough"]));
+        run(job, p.seconds, &a, &job.out())
+    };
+    shrink_to_fit(job, if job.options.side == 0 { full } else { job.options.side.min(full) }, &write)?;
     Ok(Some("Animation kept".into()))
 }
 
 /// AVIF stores transparency as a second, gray stream.
 const AVIF_SPLIT: &str = "[0:v]format=gbrap,split[x][y];[x]format=gbrp[c];[y]alphaextract,format=gray,setparams=colorspace=smpte170m:range=pc[a]";
-const AVIF_LOSSLESS: &[&str] = &["-c:v", "libaom-av1", "-aom-params", "lossless=1", "-cpu-used", "6", "-row-mt", "1"];
 
-/// Encodes one PNG as lossless AVIF.
-pub fn still_avif(job: &Job, png: &Path, has_alpha: bool, out: &Path) -> Res<()> {
+/// Lossless AVIF stores red, green and blue. The smaller files store brightness and color.
+fn avif_split(quality: u32) -> String {
+    if quality < 100 { AVIF_SPLIT.replace("format=gbrp[c]", "format=yuv420p[c]") } else { AVIF_SPLIT.into() }
+}
+
+/// Quality 100 is lossless.
+fn avif_options(quality: u32) -> Vec<String> {
+    let mut v = strings(&["-c:v", "libaom-av1", "-cpu-used", "6", "-row-mt", "1"]);
+    if quality >= 100 {
+        v.extend(strings(&["-aom-params", "lossless=1"]));
+    } else {
+        v.extend(["-crf".into(), ((100 - quality) * 60 / 100 + 4).to_string(), "-b:v".into(), "0".into()]);
+    }
+    v
+}
+
+/// Encodes one PNG as WebP with some loss.
+pub fn still_webp(job: &Job, png: &Path, has_alpha: bool, quality: u32, out: &Path) -> Res<()> {
+    let (q, pixels) = (quality.to_string(), if has_alpha { "yuva420p" } else { "yuv420p" });
+    let mut a = input(png);
+    a.extend(strings(&["-c:v", "libwebp", "-quality", &q, "-compression_level", "5", "-pix_fmt", pixels, "-frames:v", "1"]));
+    run(job, 0.0, &a, out)
+}
+
+/// Encodes one PNG as AVIF.
+pub fn still_avif(job: &Job, png: &Path, has_alpha: bool, quality: u32, out: &Path) -> Res<()> {
     let mut a = input(png);
     if has_alpha {
-        a.extend(strings(&["-filter_complex", AVIF_SPLIT, "-map", "[c]", "-map", "[a]"]));
+        a.extend(strings(&["-filter_complex", &avif_split(quality), "-map", "[c]", "-map", "[a]"]));
     } else {
-        a.extend(strings(&["-vf", "format=gbrp"]));
+        a.extend(strings(&["-vf", if quality < 100 { "format=yuv420p" } else { "format=gbrp" }]));
     }
-    a.extend(strings(AVIF_LOSSLESS));
+    a.extend(avif_options(quality));
     a.extend(strings(&["-still-picture", "1", "-frames:v", "1"]));
     if has_alpha {
         a.extend(strings(&["-frames:v:1", "1"]));
@@ -441,9 +898,11 @@ mod tests {
 
     #[test]
     fn copies_what_fits_and_encodes_the_rest() {
+        let wish = Wish { rate: Rate::Quality(100), filter: vec![], kbps: 0, inside: false };
         let p = parse_probe("Stream #0:0: Video: h264 (High), yuv420p, 2x2, 25 fps\nStream #0:1: Audio: pcm_s16le, 8000 Hz, s16\n");
-        let (args, encoded, _) = video_plan(Path::new("a.mkv"), "mp4", &p, &[Kind::Video, Kind::Audio]);
+        let (args, encoded, _) = stream_plan("mp4", &p, &[Kind::Video, Kind::Audio], &wish, false);
         let line = args.join(" ");
+        assert_eq!((p.video().unwrap().size(), p.video().unwrap().fps()), (Some((2, 2)), Some(25.0)));
         assert!(line.contains("-c:0 copy") && line.contains("-c:1 alac"), "{line}");
         assert!(encoded.is_empty());
     }

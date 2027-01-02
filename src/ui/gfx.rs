@@ -10,7 +10,7 @@ use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::UI::Controls::MARGINS;
 use windows::core::{HSTRING, Result, w};
-use windows_numerics::Vector2;
+use windows_numerics::{Matrix3x2, Vector2};
 
 /// Red, green, blue and alpha, each 0 to 1.
 #[derive(Clone, Copy)]
@@ -79,12 +79,7 @@ pub struct Look {
     pub weight: i32,
 }
 
-/// The picture behind the window content, as 0xAARRGGBB.
-pub struct Backdrop {
-    pub w: u32,
-    pub h: u32,
-    pub pixels: Vec<u32>,
-}
+pub use crate::engine::preview::Pixels as Backdrop;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Rect {
@@ -398,6 +393,41 @@ impl Canvas<'_> {
             let smooth = D2D1_BITMAP_INTERPOLATION_MODE_LINEAR;
             self.target.DrawBitmap(&bitmap, Some(&place.d2d()), 1.0, smooth, None);
         }
+    }
+
+    /// Draws a picture with round corners, as large as possible. Returns its place.
+    pub fn rounded_picture(&self, b: &Backdrop, area: Rect, radius: f32) -> Rect {
+        let (w, h) = (b.w.max(1) as f32, b.h.max(1) as f32);
+        let k = (area.w / w).min(area.h / h);
+        let place = rect(area.x + (area.w - w * k) / 2.0, area.y + (area.h - h * k) / 2.0, w * k, h * k);
+        let size = D2D_SIZE_U { width: b.w, height: b.h };
+        let format = D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED };
+        let properties = D2D1_BITMAP_PROPERTIES { pixelFormat: format, dpiX: 96.0, dpiY: 96.0 };
+        let edge = D2D1_BITMAP_BRUSH_PROPERTIES {
+            extendModeX: D2D1_EXTEND_MODE_CLAMP,
+            extendModeY: D2D1_EXTEND_MODE_CLAMP,
+            interpolationMode: D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+        };
+        let transform = Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: place.x, M32: place.y };
+        let shape = D2D1_ROUNDED_RECT { rect: place.d2d(), radiusX: radius, radiusY: radius };
+        unsafe {
+            let data = Some(b.pixels.as_ptr().cast());
+            if let Ok(bitmap) = self.target.CreateBitmap(size, data, b.w * 4, &properties)
+                && let Ok(brush) = self.target.CreateBitmapBrush(
+                    &bitmap,
+                    Some(&edge),
+                    Some(&D2D1_BRUSH_PROPERTIES { opacity: 1.0, transform }),
+                )
+            {
+                self.target.FillRoundedRectangle(&shape, &brush);
+            }
+        }
+        place
+    }
+
+    /// Screen pixels per drawing unit.
+    pub fn scale(&self) -> f32 {
+        self.scale
     }
 
     /// Draws one line in another font, for the font list.

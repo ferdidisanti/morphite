@@ -137,6 +137,24 @@ pub fn watch(cancel: &AtomicBool, cmd: &mut Command, mut tick: impl FnMut()) -> 
     }
 }
 
+/// Runs a program that ends soon, and returns what it wrote to standard output and standard error.
+pub fn output(cmd: &mut Command) -> Option<(Vec<u8>, String)> {
+    let (mut child, _group) = spawn(cmd).ok()?;
+    let mut stdout = child.stdout.take()?;
+    let mut stderr = child.stderr.take()?;
+    std::thread::scope(|scope| {
+        let errors = scope.spawn(move || {
+            let mut bytes = vec![];
+            let _ = stderr.read_to_end(&mut bytes);
+            String::from_utf8_lossy(&bytes).into_owned()
+        });
+        let mut bytes = vec![];
+        let _ = stdout.read_to_end(&mut bytes);
+        let _ = child.wait();
+        Some((bytes, errors.join().unwrap_or_default()))
+    })
+}
+
 /// Starts a program that hands its work to other processes, and waits until `done` returns true.
 /// All of those processes end when this returns.
 pub fn run_until(job: &Job, cmd: &mut Command, done: impl Fn() -> bool) -> Res<()> {

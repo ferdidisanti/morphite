@@ -1,11 +1,15 @@
 //! What the window shows, without any drawing or Windows calls.
 
 use super::gfx::{Backdrop, Rect};
-use super::view::{FILE_ROW, FILE_ROWS, ROW, list_area};
+use super::loader::{Shot, Want};
+use super::view::{ROW, list_area};
+use crate::engine::options::{self, Control, Options, Tool};
 use crate::engine::parts::Part;
+use crate::engine::preview::Facts;
 use crate::engine::{engines, engines_for, find_engines};
-use crate::formats::{Cat, FORMATS, Fmt, Quality, can_convert, detect, quality};
+use crate::formats::{Cat, FORMATS, Family, Fmt, Quality, by_name, can_convert, detect, quality};
 use crate::settings::{Flag, MAX_RECENT, Num, Paint, Recent, Settings, load_recent, save_recent};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -42,7 +46,15 @@ pub enum Hit {
     CloseSettings,
     Toggle(Flag),
     Set(Num, i32),
-    Slide(Num),
+    Slide(Knob),
+    Tool(Tool),
+    Option(Control, u32),
+    /// Shows the file before or after the conversion.
+    After(bool),
+    /// Opens or closes the large preview.
+    Large(bool),
+    /// Goes to the next or the previous file.
+    Step(i32),
     Paint(Paint, u32),
     PickPaint(Paint),
     PickImage,
@@ -67,6 +79,28 @@ pub enum Hit {
     ClearRecent,
     Restore,
 }
+
+/// What a slider changes.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Knob {
+    Num(Num),
+    Quality,
+    /// The two ends of a part.
+    Range,
+    /// The page or the second in the preview.
+    Place,
+}
+
+/// The size of the result, before the conversion.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Expected {
+    Unknown,
+    Working,
+    About(u64),
+}
+
+/// A picture in the right panel with its file and its place. `None` means that it cannot be read.
+pub type Loaded = (PathBuf, f64, Option<Shot>);
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum MenuKind {
@@ -94,8 +128,8 @@ impl Task {
     }
 }
 
-/// A folder that the mouse holds. `moved` is false until the mouse leaves the place of the click.
-pub struct FolderDrag {
+/// A folder or a file that the mouse holds. `moved` is false until the mouse leaves the place of the click.
+pub struct Drag {
     pub index: usize,
     pub from: (f32, f32),
     pub moved: bool,
@@ -174,7 +208,36 @@ pub struct State {
     /// The folder of the open right-click menu, as a position in `Settings::folders`.
     pub folder_menu: usize,
     pub folder_anchor: Rect,
-    pub folder_drag: Option<FolderDrag>,
+    pub folder_drag: Option<Drag>,
+    pub tile_drag: Option<Drag>,
+    pub tool: Option<Tool>,
+    pub options: Options,
+    /// The file that the right panel shows, as a position in `files`.
+    pub selected: usize,
+    /// Set to scroll to the selected file.
+    pub show_selected: bool,
+    pub facts: HashMap<PathBuf, Facts>,
+    /// The loaded size and the picture of each file. `None` means that it has no picture.
+    pub thumbs: HashMap<PathBuf, (u32, Option<Backdrop>)>,
+    /// What the last paint missed. The window loads it next.
+    pub wants: Vec<Want>,
+    /// How far the files can scroll, from the last paint.
+    pub files_room: f32,
+    pub panel_area: Rect,
+    pub panel_h: f32,
+    pub panel_scroll: f32,
+    pub panel_room: f32,
+    /// The panel has another height now and needs a new paint.
+    pub panel_changed: bool,
+    /// The page or the second that the user chose for the preview.
+    pub chosen_place: Option<f64>,
+    pub before: Option<Loaded>,
+    pub after: Option<Loaded>,
+    pub show_after: bool,
+    pub large: bool,
+    pub expected: Expected,
+    /// The first new file of each file in `files`.
+    pub made: Vec<Option<PathBuf>>,
     pub setup: Option<Setup>,
 }
 
@@ -368,6 +431,27 @@ impl State {
             folder_menu: 0,
             folder_anchor: Rect::default(),
             folder_drag: None,
+            tile_drag: None,
+            tool: None,
+            options: Options::default(),
+            selected: 0,
+            show_selected: false,
+            facts: HashMap::new(),
+            thumbs: HashMap::new(),
+            wants: vec![],
+            files_room: 0.0,
+            panel_area: Rect::default(),
+            panel_h: 160.0,
+            panel_scroll: 0.0,
+            panel_room: 0.0,
+            panel_changed: false,
+            chosen_place: None,
+            before: None,
+            after: None,
+            show_after: false,
+            large: false,
+            expected: Expected::Unknown,
+            made: vec![],
             setup: None,
         }
     }
@@ -396,13 +480,6 @@ impl State {
             [only] => Some(only.name.into()),
             [a, b] => Some(format!("{}, {}", a.name, b.name)),
             more => Some(format!("{} types", more.len())),
-        }
-    }
-
-    pub fn files_label(&self) -> String {
-        match &self.files[..] {
-            [one] => one.file_name().unwrap_or_default().to_string_lossy().into_owned(),
-            more => format!("{} files", more.len()),
         }
     }
 
@@ -447,7 +524,8 @@ impl State {
     }
 
     pub fn can_start(&self) -> bool {
-        self.running.is_none() && !self.files.is_empty() && self.target.is_some()
+        let enough = if self.tool.is_some_and(Tool::joins) { 2 } else { 1 };
+        self.running.is_none() && self.files.len() >= enough && self.target.is_some()
     }
 
     /// Replaces the files. Returns false if no file can be converted.
@@ -456,11 +534,16 @@ impl State {
         let e = &engines_for(&self.settings);
         self.files = files
             .into_iter()
-            .filter(|f| detect(f).is_some_and(|src| FORMATS.iter().any(|dst| can_convert(src, dst, e))))
+            .filter(|f| detect(f).is_some_and(|src| self.usable(src, e)))
             .collect();
         self.sizes = self.files.iter().map(|f| std::fs::metadata(f).map_or(0, |m| m.len())).collect();
         self.marks = vec![Mark::Waiting; self.files.len()];
+        self.made = vec![None; self.files.len()];
+        self.facts.retain(|p, _| self.files.contains(p));
+        self.thumbs.retain(|p, _| self.files.contains(p));
         self.files_scroll = 0.0;
+        self.options.range = None;
+        self.select(0);
         self.last = None;
         self.results.clear();
         let skipped = given - self.files.len();
@@ -491,15 +574,157 @@ impl State {
         if i < self.files.len() {
             let mut left = self.files.clone();
             left.remove(i);
-            let scroll = self.files_scroll;
+            let (scroll, selected) = (self.files_scroll, self.selected);
             self.set_files(left);
-            self.scroll_files(scroll);
+            self.files_scroll = scroll.min(self.files_room);
+            self.select(if selected > i { selected - 1 } else { selected }.min(self.files.len().saturating_sub(1)));
         }
     }
 
-    pub fn scroll_files(&mut self, to: f32) {
-        let hidden = self.files.len().saturating_sub(FILE_ROWS) as f32 * FILE_ROW;
-        self.files_scroll = to.clamp(0.0, hidden);
+    /// True if the current tool, or any conversion, can use this format.
+    fn usable(&self, src: Fmt, e: &crate::formats::Engines) -> bool {
+        FORMATS.iter().any(|dst| options::possible(self.tool, src, dst, e))
+    }
+
+    pub fn select(&mut self, i: usize) {
+        self.selected = i;
+        self.chosen_place = None;
+        self.before = None;
+        self.after = None;
+        if self.files.is_empty() {
+            self.large = false;
+        }
+    }
+
+    /// Moves a file to another place in the order.
+    pub fn move_file(&mut self, from: usize, to: usize) {
+        if from.max(to) < self.files.len() {
+            let file = self.files.remove(from);
+            self.files.insert(to, file);
+            let size = self.sizes.remove(from);
+            self.sizes.insert(to, size);
+            let mark = self.marks.remove(from);
+            self.marks.insert(to, mark);
+            let made = self.made.remove(from);
+            self.made.insert(to, made);
+            self.selected = to;
+        }
+    }
+
+    /// Starts a tool, or ends it with `None`. Files that the tool cannot use leave the list.
+    pub fn set_tool(&mut self, tool: Option<Tool>) {
+        self.tool = tool;
+        self.options = Options::default();
+        self.target = tool.and_then(|t| by_name(t.first_target()));
+        let e = engines_for(&self.settings);
+        let files = std::mem::take(&mut self.files);
+        self.set_files(files.into_iter().filter(|f| detect(f).is_some_and(|f| self.usable(f, &e))).collect());
+        if tool.is_some_and(Tool::needs_ffmpeg) && !e.ffmpeg {
+            self.status = Status::Failed("This tool needs FFmpeg. You can add it in Settings, Programs".into());
+        }
+    }
+
+    /// The options that the right panel shows.
+    pub fn controls(&self) -> Vec<Control> {
+        let Some(to) = self.target.filter(|_| !self.files.is_empty()) else { return vec![] };
+        let from = self.files.first().and_then(|f| detect(f));
+        let mut list = options::controls(from, to, self.tool, &self.options, &engines_for(&self.settings));
+        // A part has a meaning for one file only.
+        if self.files.len() > 1 {
+            list.retain(|c| *c != Control::Range);
+        }
+        list
+    }
+
+    /// The options that have an effect now.
+    pub fn active_options(&self) -> Options {
+        options::only(&self.options, &self.controls())
+    }
+
+    fn current_facts(&self) -> Option<&Facts> {
+        self.facts.get(self.files.get(self.selected)?)
+    }
+
+    /// True if the part is counted in pages instead of seconds.
+    pub fn in_pages(&self) -> bool {
+        self.current_facts().is_some_and(|f| f.pages > 0)
+    }
+
+    /// The first and the last page, or the start and the end in seconds.
+    pub fn range_ends(&self) -> (f64, f64) {
+        self.current_facts().map_or((0.0, 0.0), |f| if f.pages > 0 { (1.0, f.pages as f64) } else { (0.0, f.seconds) })
+    }
+
+    /// The page (from 0) or the second that the preview shows.
+    pub fn place(&self) -> f64 {
+        let Some(f) = self.current_facts() else { return 0.0 };
+        self.chosen_place.unwrap_or(if f.pages == 0 && f.ratio > 0.0 { (f.seconds / 2.0).min(1.0) } else { 0.0 })
+    }
+
+    /// The same place in the new file.
+    pub fn place_after(&self) -> f64 {
+        let made = self.made.get(self.selected).and_then(|m| detect(m.as_ref()?));
+        match made.map(|f| f.family) {
+            Some(Family::Pdf | Family::Video) if self.tool.is_none() => {
+                let start = self.active_options().range.map_or(0.0, |r| r.0);
+                if self.in_pages() { self.place() } else { (self.place() - start).max(0.0) }
+            }
+            _ => 0.0,
+        }
+    }
+
+    /// True if there is a picture of the result, or if one is on its way.
+    pub fn can_compare(&self) -> bool {
+        let image = |f: Option<Fmt>| f.is_some_and(|f| f.family == Family::Image);
+        let from = self.files.get(self.selected).and_then(|f| detect(f));
+        let done = self.made.get(self.selected).and_then(|m| detect(m.as_ref()?));
+        let waits = self.last.is_none() && image(from) && image(self.target) && from != self.target && self.tool.is_none();
+        waits && self.expected != Expected::Unknown || done.is_some_and(super::gallery::has_picture)
+    }
+
+    pub fn showing_after(&self) -> bool {
+        self.show_after && self.can_compare()
+    }
+
+    /// The effect on quality, with the options of the user.
+    pub fn verdict(&self) -> Option<(Quality, String)> {
+        let to = self.target?;
+        let o = self.active_options();
+        let (mut level, mut how) = match self.tool {
+            Some(Tool::Merge | Tool::Split) => (Quality::Lossless, "Pages are copied".into()),
+            Some(Tool::Join) => (Quality::Copied, "Encodes only if videos differ".into()),
+            _ => {
+                let (level, how) = quality(self.source(), to);
+                (level, how.to_string())
+            }
+        };
+        let mut parts = vec![];
+        if o.quality < 100 {
+            parts.push(format!("Quality {}", o.quality));
+        }
+        if o.side > 0 {
+            parts.push(format!("{} px", o.side));
+        }
+        if o.fps > 0 {
+            parts.push(format!("{} fps", o.fps));
+        }
+        if o.kbps > 0 {
+            parts.push(format!("{} kbps", o.kbps));
+        }
+        if o.limit > 0 {
+            parts.push(format!("under {} MB", o.limit));
+        }
+        if to.family == Family::Video && o.range.is_some_and(|r| r.0 > 0.0) {
+            parts.push("exact cut, encoded again".into());
+        }
+        if o.dpi != 300 {
+            how = format!("One image per page, {} DPI", o.dpi);
+        }
+        if !parts.is_empty() {
+            level = Quality::Lossy;
+            how = parts.join(", ");
+        }
+        Some((level, how))
     }
 
     /// The folder that receives the files, if it is known.
@@ -580,6 +805,9 @@ impl State {
     pub fn fits(&self, dst: Fmt) -> bool {
         let sources = self.sources();
         let e = &engines_for(&self.settings);
+        if let Some(tool) = self.tool {
+            return tool.makes(dst) && sources.iter().all(|src| options::possible(self.tool, src, dst, e));
+        }
         if sources.is_empty() {
             return FORMATS.iter().any(|src| can_convert(src, dst, e));
         }
@@ -788,5 +1016,30 @@ mod tests {
         assert_eq!(file_size(0), "0 bytes");
         assert_eq!(file_size(1536), "1.5 KB");
         assert_eq!(file_size(217 << 30), "217 GB");
+    }
+
+    #[test]
+    fn tools_keep_the_files_they_can_use() {
+        let mut s = with(&["a.pdf", "b.docx", "c.png"]);
+        s.set_tool(Some(Tool::Merge));
+        assert!(s.files.iter().any(|f| f.ends_with("a.pdf")) && !s.files.iter().any(|f| f.ends_with("b.docx")));
+        assert!(s.can_start() && s.target.is_some_and(|t| t.id == "pdf"));
+        s.move_file(0, 1);
+        assert_eq!(s.files, ["c.png", "a.pdf"].map(PathBuf::from));
+        s.remove_file(0);
+        assert!(!s.can_start());
+        s.set_tool(None);
+        assert!(s.target.is_none());
+    }
+
+    #[test]
+    fn options_change_the_verdict() {
+        let mut s = with(&["a.png"]);
+        s.target = by_name("jpg");
+        s.options.quality = 70;
+        s.options.fps = 15;
+        assert_eq!(s.verdict(), Some((Quality::Lossy, "Quality 70".into())));
+        s.target = by_name("bmp");
+        assert_eq!(s.verdict().unwrap().0, Quality::Lossless);
     }
 }
