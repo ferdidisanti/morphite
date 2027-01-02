@@ -1,7 +1,9 @@
 //! Video, audio, subtitles and animations. FFmpeg runs as a separate program.
 
+use super::merge::Item;
 use super::{Job, Res, process};
 use crate::formats::Family;
+use crate::settings::{Flag, Num};
 use std::path::Path;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -210,11 +212,15 @@ fn run(job: &Job, seconds: f64, args: &[String], out: &Path) -> Res<()> {
     let mut cmd = process::command(ffmpeg);
     cmd.args(["-hide_banner", "-v", "error", "-nostats", "-progress", "pipe:1", "-y"]);
     cmd.args(args);
-    if job.settings.on(crate::settings::Flag::Quiet) {
+    if job.settings.on(Flag::Quiet) {
         cmd.args(["-threads", &job.threads().to_string()]);
     }
-    if job.settings.on(crate::settings::Flag::Strip) {
-        cmd.args(["-map_metadata", "-1", "-map_chapters", "-1", "-fflags", "+bitexact"]);
+    if job.settings.on(Flag::Strip) {
+        cmd.args(["-map_metadata", "-1", "-fflags", "+bitexact"]);
+        // The chapters of a merge are new, so they stay.
+        if !args.iter().any(|a| a == "-map_chapters") {
+            cmd.args(["-map_chapters", "-1"]);
+        }
     }
     cmd.arg(out);
     let progress = job.progress;
@@ -844,7 +850,7 @@ fn audio(job: &Job, p: &Probe) -> Res<Option<String>> {
     a.extend(["-map".into(), format!("0:{}", s.index)]);
     push_codec(&mut a, 0, &codec);
     let cover = p.streams.iter().find(|s| s.kind == Kind::Cover && matches!(s.codec.as_str(), "mjpeg" | "png"));
-    if let Some(c) = cover.filter(|_| o.range.is_none() && matches!(to, "mp3" | "flac" | "m4a") && !job.settings.on(crate::settings::Flag::Strip)) {
+    if let Some(c) = cover.filter(|_| o.range.is_none() && matches!(to, "mp3" | "flac" | "m4a") && !job.settings.on(Flag::Strip)) {
         a.extend(["-map".into(), format!("0:{}", c.index)]);
         push_codec(&mut a, 1, &strings(&["copy", "-disposition", "attached_pic"]));
     }
@@ -1020,18 +1026,15 @@ mod tests {
     }
 }
 
-/// The quality that Merge encodes at when the files differ. It has no visible loss and keeps the file smaller than 100.
-const MERGE_QUALITY: u32 = 90;
-
 /// A path in a list for the concat reader of FFmpeg.
 fn concat_line(path: &Path) -> String {
     format!("file '{}'\n", path.to_string_lossy().replace('\\', "/").replace('\'', "'\\''"))
 }
 
 /// The options that read several files one after the other, as one input.
-fn concat_input(job: &Job, files: &[std::path::PathBuf]) -> Res<Vec<String>> {
+fn concat_input(job: &Job, items: &[Item]) -> Res<Vec<String>> {
     let list = job.temp("list.txt");
-    std::fs::write(&list, files.iter().map(|f| concat_line(f)).collect::<String>()).map_err(super::err("Cannot write the list"))?;
+    std::fs::write(&list, items.iter().map(|i| concat_line(&i.path)).collect::<String>()).map_err(super::err("Cannot write the list"))?;
     Ok(strings(&["-f", "concat", "-safe", "0", "-protocol_whitelist", "file,pipe,crypto,data", "-i"])
         .into_iter()
         .chain([list.to_string_lossy().into_owned()])
@@ -1048,89 +1051,353 @@ fn channels(line: &str) -> &str {
     line.split(", ").find(|p| matches!(*p, "mono" | "stereo") || p.contains("channels") || p.contains('.')).unwrap_or("")
 }
 
-/// Joins videos in the order given. The streams are copied if all files match, otherwise encoded again at the size of the first.
-pub fn merge_video(job: &Job, files: &[std::path::PathBuf]) -> Res<Option<String>> {
-    let probes = files.iter().map(|f| probe_file(f)).collect::<Res<Vec<_>>>()?;
-    let to = job.to.id;
-    for (f, p) in files.iter().zip(&probes) {
-        if p.video().is_none() {
-            return Err(format!("{} has no video", f.file_name().unwrap_or_default().to_string_lossy()));
+/// Reads a part such as "0:05-1:20", "5-" or "-90". Returns the start and the end in seconds.
+pub fn time_part(text: &str, seconds: f64) -> Res<(f64, f64)> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Ok((0.0, seconds));
+    }
+    let bad = || format!("\"{text}\" is not a part. Write a start and an end, such as 0:05-1:20");
+    let (a, b) = text.split_once('-').ok_or_else(bad)?;
+    let time = |t: &str, open: f64| match t.trim() {
+        "" => Ok(open),
+        t => t.replace(',', ".").split(':').try_fold(0.0, |sum, p| p.parse::<f64>().map(|v| sum * 60.0 + v)).map_err(|_| bad()),
+    };
+    let (start, end) = (time(a, 0.0)?, time(b, seconds)?);
+    let end = if seconds > 0.0 { end.min(seconds) } else { end };
+    if start < 0.0 || start + 0.1 > end {
+        return Err(format!("The part {text} is empty"));
+    }
+    Ok((start, end))
+}
+
+/// The part of a file that goes into the merge.
+struct Clip {
+    start: f64,
+    len: f64,
+    /// Only a part of the file, so the streams cannot be copied.
+    cut: bool,
+    /// The change of the volume in decibels.
+    gain: f64,
+}
+
+impl Clip {
+    fn input(&self, path: &Path) -> Vec<String> {
+        let mut a = vec![];
+        if self.cut {
+            a.extend(["-ss".into(), format!("{:.3}", self.start), "-t".into(), format!("{:.3}", self.len)]);
+        }
+        a.extend(input(path));
+        a
+    }
+
+    /// The filter that brings the sound to the common volume. The limiter stops peaks from clipping.
+    fn volume(&self) -> String {
+        if self.gain == 0.0 { String::new() } else { format!("volume={:.2}dB,alimiter=limit=0.89:level=0,", self.gain) }
+    }
+}
+
+fn clips(items: &[Item], probes: &[Probe]) -> Res<Vec<Clip>> {
+    let clip = |(i, p): (&Item, &Probe)| {
+        let (start, end) = time_part(&i.part, p.seconds).map_err(|e| format!("{}: {e}", i.name()))?;
+        Ok(Clip { start, len: end - start, cut: start > 0.0 || end < p.seconds - 0.05, gain: 0.0 })
+    };
+    items.iter().zip(probes).map(clip).collect()
+}
+
+/// The loudness that level files get, as music services use it for speech and music alike.
+const LOUDNESS: f64 = -16.0;
+
+/// Listens to the clip once: its real length, its loudness, and the silence at both ends.
+fn listen(job: &Job, path: &Path, clip: &mut Clip, level: bool, trim: bool) -> Res<()> {
+    let ffmpeg = process::ffmpeg().ok_or("FFmpeg is missing")?;
+    let mut cmd = process::command(ffmpeg);
+    cmd.args(["-hide_banner", "-v", "info", "-nostats", "-progress", "pipe:1"]);
+    cmd.args(clip.input(path));
+    cmd.args(["-map", "0:a:0", "-af", "silencedetect=noise=-50dB:duration=0.2,ebur128=framelog=quiet", "-f", "null", "-"]);
+    let mut length = 0.0;
+    let text = process::run(job, &mut cmd, |line| {
+        if let Some(us) = line.strip_prefix("out_time_us=").and_then(|v| v.parse::<f64>().ok()) {
+            length = us / 1e6;
+        }
+    })?;
+    if length > 0.0 {
+        clip.len = length;
+    }
+    let value = |line: &str, key: &str| line.split_once(key)?.1.split_whitespace().next()?.parse::<f64>().ok();
+    if level && let Some(loud) = text.lines().rev().find_map(|l| value(l.trim(), "I:")).filter(|l| *l > -60.0) {
+        clip.gain = (LOUDNESS - loud).clamp(-30.0, 30.0);
+    }
+    if trim {
+        let starts: Vec<f64> = text.lines().filter_map(|l| value(l, "silence_start: ")).collect();
+        let ends: Vec<f64> = text.lines().filter_map(|l| value(l, "silence_end: ")).collect();
+        let from = starts.first().filter(|s| **s < 0.05).and_then(|_| ends.first().copied()).unwrap_or(0.0);
+        // Silence up to the end has no end, or it ends with the file.
+        let open = starts.last().copied().filter(|_| ends.len() < starts.len() || ends.last().is_some_and(|e| *e > clip.len - 0.05));
+        let to = open.unwrap_or(clip.len);
+        // A file of nothing but silence stays as it is.
+        if to - from > 0.1 && (from > 0.0 || to < clip.len) {
+            clip.start += from;
+            clip.len = to - from;
+            clip.cut = true;
         }
     }
-    let seconds: f64 = probes.iter().map(|p| p.seconds).sum();
-    let audio = |p: &Probe| p.streams.iter().find(|s| s.kind == Kind::Audio).map(|s| (s.codec.clone(), sample_rate(&s.line), channels(&s.line).to_string()));
+    Ok(())
+}
+
+/// Adds the chapters as one more input, or takes the chapters of the first file away.
+fn chapters(job: &Job, a: &mut Vec<String>, input: usize, items: &[Item], starts: &[f64], end: f64) -> Res<Vec<String>> {
+    if !job.settings.on(Flag::MergeChapters) {
+        return Ok(strings(&["-map_chapters", "-1"]));
+    }
+    let mut text = String::from(";FFMETADATA1\n");
+    for (i, item) in items.iter().enumerate() {
+        let title: String = item.name().chars().flat_map(|c| if "=;#\\".contains(c) { vec!['\\', c] } else { vec![c] }).collect();
+        let next = starts.get(i + 1).copied().unwrap_or(end);
+        text += &format!("[CHAPTER]\nTIMEBASE=1/1000\nSTART={:.0}\nEND={:.0}\ntitle={title}\n", starts[i] * 1000.0, next * 1000.0);
+    }
+    let file = job.temp("chapters.txt");
+    std::fs::write(&file, text).map_err(super::err("Cannot write the chapters"))?;
+    a.extend(strings(&["-f", "ffmetadata", "-i"]));
+    a.push(file.to_string_lossy().into_owned());
+    Ok(vec!["-map_chapters".into(), input.to_string()])
+}
+
+/// The sound encoder of a merge. The filter graph sets the channels, and FFmpeg allows no second filter behind it.
+fn merged_sound(to: &str, kbps: u32) -> Vec<String> {
+    let mut v = audio_encoder(to, "", kbps);
+    if let Some(at) = v.iter().position(|o| o == "-filter") {
+        v.drain(at..at + 2);
+    }
+    v
+}
+
+/// The new file gets its own title, not the one of the first file.
+fn title(job: &Job, a: &mut Vec<String>) {
+    if !job.settings.on(Flag::Strip) {
+        a.extend(["-metadata".into(), format!("title={}", job.stem), "-metadata".into(), "track=".into()]);
+    }
+}
+
+/// Where each clip starts in the new file, and the length of the file. Clips overlap by the values of `over`.
+fn timeline(clips: &[Clip], over: &[f64]) -> (Vec<f64>, f64) {
+    let mut starts = vec![];
+    let mut at = 0.0;
+    for (i, c) in clips.iter().enumerate() {
+        starts.push(at);
+        at += c.len - over.get(i).copied().unwrap_or(0.0);
+    }
+    (starts, at)
+}
+
+/// The overlap of each clip with the next one. A short clip cannot give more than half of itself.
+fn overlaps(clips: &[Clip], wish: f64) -> Vec<f64> {
+    clips.windows(2).map(|w| wish.min(w[0].len / 2.0).min(w[1].len / 2.0)).collect()
+}
+
+/// The width and height of a merged video. `sizes` are the upright sizes of the videos.
+fn frame_size(sizes: &[(u32, u32)], frame: i32, shape: i32) -> (u32, u32) {
+    let first = sizes[0];
+    let base = if frame == 1 { sizes.iter().copied().max_by_key(|(w, h)| *w as u64 * *h as u64).unwrap_or(first) } else { first };
+    let ratio = [None, Some(16.0 / 9.0), Some(9.0 / 16.0), Some(1.0), Some(4.0 / 5.0)][shape.clamp(0, 4) as usize];
+    let short = [None, None, Some(720), Some(1080), Some(2160)][frame.clamp(0, 4) as usize];
+    let (w, h) = if ratio.is_none() && short.is_none() {
+        base
+    } else {
+        let ratio = ratio.unwrap_or(base.0 as f64 / base.1.max(1) as f64);
+        let short = short.unwrap_or(base.0.min(base.1)) as f64;
+        if ratio >= 1.0 { ((short * ratio).round() as u32, short as u32) } else { (short as u32, (short / ratio).round() as u32) }
+    };
+    (w + w % 2, h + h % 2)
+}
+
+/// The filters that put a video of any shape into the frame, from the label `[from]` to `[to]`.
+fn fill_frame(from: &str, to: &str, size: (u32, u32), frame: (u32, u32), fill: i32) -> String {
+    let (w, h) = frame;
+    let alike = (size.0 as f64 / size.1.max(1) as f64 * h as f64 / w as f64 - 1.0).abs() < 0.01;
+    match fill {
+        _ if alike => format!("[{from}]scale={w}:{h}:flags=lanczos,setsar=1[{to}];"),
+        1 => {
+            let small = |v: u32| (v / 16 * 2).max(2);
+            let (sw, sh) = (small(w), small(h));
+            format!(
+                "[{from}]split[{to}b][{to}f];\
+                 [{to}b]scale={sw}:{sh}:force_original_aspect_ratio=increase,crop={sw}:{sh},gblur=sigma=5,scale={w}:{h},setsar=1[{to}c];\
+                 [{to}f]scale={w}:{h}:force_original_aspect_ratio=decrease:flags=lanczos,setsar=1[{to}g];\
+                 [{to}c][{to}g]overlay=(W-w)/2:(H-h)/2,setsar=1[{to}];"
+            )
+        }
+        2 => format!("[{from}]scale={w}:{h}:force_original_aspect_ratio=increase:flags=lanczos,crop={w}:{h},setsar=1[{to}];"),
+        _ => format!("[{from}]scale={w}:{h}:force_original_aspect_ratio=decrease:flags=lanczos,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1[{to}];"),
+    }
+}
+
+/// Joins videos in the order given. The streams are copied if all files match and no option changes them.
+pub fn merge_video(job: &Job, items: &[Item]) -> Res<Option<String>> {
+    let s = job.settings;
+    let probes = items.iter().map(|i| probe_file(&i.path)).collect::<Res<Vec<_>>>()?;
+    let to = job.to.id;
+    for (i, p) in items.iter().zip(&probes) {
+        if p.video().is_none() {
+            return Err(format!("{} has no video", i.name()));
+        }
+    }
+    let mut clips = clips(items, &probes)?;
+    let mute = s.on(Flag::MergeMute);
+    let audio = |p: &Probe| {
+        let sound = p.streams.iter().find(|s| s.kind == Kind::Audio).filter(|_| !mute);
+        sound.map(|s| (s.codec.clone(), sample_rate(&s.line), channels(&s.line).to_string()))
+    };
     let first = &probes[0];
     let v0 = first.video().unwrap();
+    let turned = |i: usize| {
+        let (w, h) = probes[i].size().unwrap_or((1280, 720));
+        if items[i].turn % 2 == 0 { (w, h) } else { (h, w) }
+    };
+    let sizes: Vec<_> = (0..items.len()).map(turned).collect();
+    let (w, h) = frame_size(&sizes, s.num(Num::MergeFrame), s.num(Num::MergeShape));
+    let own_fps = v0.fps().filter(|f| *f > 0.0 && *f <= 120.0).unwrap_or(30.0);
+    let fps = [own_fps, 24.0, 30.0, 60.0][s.num(Num::MergeFps) as usize];
+    let (join, fade) = (s.num(Num::MergeJoin), s.seconds(Num::MergeFade));
+    let level = s.on(Flag::MergeLevel) && !mute;
+
     let same_video = probes.iter().all(|p| {
         let v = p.video().unwrap();
         v.codec == v0.codec && v.size() == v0.size() && v.fps() == v0.fps() && pixel_format(&v.line) == pixel_format(&v0.line) && p.turned == first.turned
     });
     let a0 = audio(first);
-    let same_audio = probes.iter().all(|p| audio(p) == a0);
-    let copy = same_video
-        && same_audio
-        && can_copy(Kind::Video, &v0.codec, to)
-        && a0.as_ref().is_none_or(|a| can_copy(Kind::Audio, &a.0, to));
+    let alike = same_video && probes.iter().all(|p| audio(p) == a0);
+    let round = |(w, h): (u32, u32)| (w + w % 2, h + h % 2);
+    let plain = join == 0
+        && fade == 0.0
+        && !level
+        && fps == own_fps
+        && (w, h) == round(sizes[0])
+        && clips.iter().all(|c| !c.cut)
+        && items.iter().all(|i| i.turn == 0);
     let out = job.out();
-    if copy {
-        let mut a = concat_input(job, files)?;
-        a.extend(strings(&["-map", "0:v:0", "-map", "0:a:0?", "-c", "copy"]));
+    if alike && plain && can_copy(Kind::Video, &v0.codec, to) && a0.as_ref().is_none_or(|a| can_copy(Kind::Audio, &a.0, to)) {
+        let (starts, end) = timeline(&clips, &[]);
+        let mut a = concat_input(job, items)?;
+        let marks = chapters(job, &mut a, 1, items, &starts, end)?;
+        a.extend(strings(&["-map", "0:v:0"]));
+        if !mute {
+            a.extend(strings(&["-map", "0:a:0?"]));
+        }
+        a.extend(strings(&["-c", "copy"]));
+        a.extend(marks);
+        title(job, &mut a);
         if matches!(to, "mp4" | "mov" | "m4v") {
             a.extend(strings(&["-movflags", "+faststart"]));
         }
-        run(job, seconds, &a, &out)?;
+        run(job, end, &a, &out)?;
         return Ok(Some("Streams copied, no quality loss".into()));
     }
-    let (w, h) = first.size().unwrap_or((1280, 720));
-    let (w, h) = (w + w % 2, h + h % 2);
-    let fps = v0.fps().filter(|f| *f > 0.0 && *f <= 120.0).unwrap_or(30.0);
+
     let any_audio = probes.iter().any(|p| audio(p).is_some());
-    let mut a = vec![];
-    for f in files {
-        a.extend(input(f));
-    }
-    let mut graph = String::new();
-    let mut joined = String::new();
-    for (i, p) in probes.iter().enumerate() {
-        graph += &format!(
-            "[{i}:v:0]scale={w}:{h}:force_original_aspect_ratio=decrease:flags=lanczos,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps},format=yuv420p[v{i}];"
-        );
-        joined += &format!("[v{i}]");
-        if any_audio {
-            if audio(p).is_some() {
-                graph += &format!("[{i}:a:0]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo[a{i}];");
-            } else {
-                graph += &format!("anullsrc=r=48000:cl=stereo,atrim=duration={:.3},aformat=sample_fmts=fltp[a{i}];", p.seconds.max(0.1));
-            }
-            joined += &format!("[a{i}]");
+    if level {
+        for ((item, p), clip) in items.iter().zip(&probes).zip(&mut clips).filter(|((_, p), _)| audio(p).is_some()) {
+            // The picture decides the length here.
+            let (len, _) = (clip.len, p.seconds);
+            listen(job, &item.path, clip, true, false)?;
+            clip.len = len;
         }
     }
-    let n = files.len();
-    graph += &format!("{joined}concat=n={n}:v=1:a={}[v]{}", any_audio as u8, if any_audio { "[a]" } else { "" });
-    a.extend(["-filter_complex".into(), graph, "-map".into(), "[v]".into()]);
-    let codec = video_encoder(to, &v0.line, Rate::Quality(MERGE_QUALITY), v0.codec == "hevc", 0);
-    push_codec(&mut a, 0, &codec);
-    if any_audio {
-        a.extend(["-map".into(), "[a]".into()]);
-        push_codec(&mut a, 1, &strings(&best_audio_encoder(to, "")));
+    let cross = s.seconds(Num::MergeCross);
+    let over = if join == 1 { overlaps(&clips, cross) } else { vec![0.0; clips.len() - 1] };
+    let (starts, end) = timeline(&clips, &over);
+    let deep = probes.iter().all(|p| depth(&p.video().unwrap().line) > 8 || pixel_format(&p.video().unwrap().line).contains("p10"));
+    let pixels = if deep { "yuv420p10le" } else { "yuv420p" };
+    let mut a = vec![];
+    for (item, clip) in items.iter().zip(&clips) {
+        a.extend(clip.input(&item.path));
     }
+    let middle: Vec<f64> = starts.iter().enumerate().map(|(i, s)| if i > 0 { s + over[i - 1] / 2.0 } else { *s }).collect();
+    let marks = chapters(job, &mut a, items.len(), items, &middle, end)?;
+    let mut graph = String::new();
+    for (i, (p, clip)) in probes.iter().zip(&clips).enumerate() {
+        let turn = ["", "transpose=1,", "hflip,vflip,", "transpose=2,"][items[i].turn.rem_euclid(4) as usize];
+        // Every clip gets the exact length that the sound and the fades count with.
+        let exact = if clip.len > 0.0 { format!("tpad=stop=-1:stop_mode=clone,trim=duration={:.3},setpts=PTS-STARTPTS,", clip.len) } else { String::new() };
+        graph += &format!("[{i}:v:0]{turn}null[t{i}];");
+        graph += &fill_frame(&format!("t{i}"), &format!("s{i}"), sizes[i], (w, h), s.num(Num::MergeFill));
+        // Through black, each clip fades on its own and none overlap.
+        let half = if join == 2 { (cross / 2.0).min(clip.len / 2.0) } else { 0.0 };
+        let dip = |name: &str| {
+            let mut f = String::new();
+            if half > 0.0 && i > 0 {
+                f += &format!(",{name}=t=in:d={half:.3}");
+            }
+            if half > 0.0 && i + 1 < items.len() {
+                f += &format!(",{name}=t=out:st={:.3}:d={half:.3}", clip.len - half);
+            }
+            f
+        };
+        graph += &format!("[s{i}]fps={fps}:start_time=0,{exact}settb=AVTB,format={pixels}{}[v{i}];", dip("fade"));
+        if any_audio {
+            let form = "aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo";
+            if audio(p).is_some() {
+                let exact = if clip.len > 0.0 { format!(",apad,atrim=duration={:.3}", clip.len) } else { String::new() };
+                graph += &format!("[{i}:a:0]aresample=48000:async=1:first_pts=0,{}{form}{exact}{}[a{i}];", clip.volume(), dip("afade"));
+            } else {
+                graph += &format!("anullsrc=r=48000:cl=stereo,atrim=duration={:.3},{form}[a{i}];", clip.len.max(0.1));
+            }
+        }
+    }
+    let n = items.len();
+    if join != 1 {
+        for i in 0..n {
+            graph += &format!("[v{i}]{}", if any_audio { format!("[a{i}]") } else { String::new() });
+        }
+        graph += &format!("concat=n={n}:v=1:a={}[v]{};", any_audio as u8, if any_audio { "[a]" } else { "" });
+    } else {
+        let name = |kind: &str, i: usize| if i == 0 { format!("{kind}0") } else if i == n - 1 { kind.to_string() } else { format!("{kind}x{i}") };
+        for i in 1..n {
+            let d = over[i - 1];
+            graph += &format!("[{}][v{i}]xfade=transition=fade:duration={d:.3}:offset={:.3}[{}];", name("v", i - 1), starts[i], name("v", i));
+            if any_audio {
+                graph += &format!("[{}][a{i}]acrossfade=d={d:.3}[{}];", name("a", i - 1), name("a", i));
+            }
+        }
+    }
+    let d = fade.min(end / 2.0);
+    if d > 0.0 {
+        graph += &format!("[v]fade=t=in:d={d:.3},fade=t=out:st={:.3}:d={d:.3}[vf];", end - d);
+        if any_audio {
+            graph += &format!("[a]afade=t=in:d={d:.3},afade=t=out:st={:.3}:d={d:.3}[af];", end - d);
+        }
+    }
+    let label = |l: &str| format!("[{l}{}]", if d > 0.0 { "f" } else { "" });
+    a.extend(["-filter_complex".into(), graph.trim_end_matches(';').to_string(), "-map".into(), label("v")]);
+    let quality = s.num(Num::MergeQuality) as u32;
+    // MPEG-2 knows only some frame rates, and the encoder reads the rate from this line.
+    let line = v0.line.replace(&format!(" {own_fps} fps"), &format!(" {fps} fps"));
+    push_codec(&mut a, 0, &video_encoder(to, &line, Rate::Quality(quality), v0.codec == "hevc", 0));
+    if any_audio {
+        a.extend(["-map".into(), label("a")]);
+        push_codec(&mut a, 1, &merged_sound(to, 0));
+    }
+    a.extend(marks);
+    title(job, &mut a);
     if matches!(to, "mp4" | "mov" | "m4v") {
         a.extend(strings(&["-movflags", "+faststart"]));
     }
-    run(job, seconds, &a, &out)?;
-    Ok(Some(format!("Encoded again at quality {MERGE_QUALITY} and {w}x{h}, because the files differ")))
+    run(job, end, &a, &out)?;
+    let why = if !alike && plain { ", because the files differ" } else { "" };
+    Ok(Some(format!("Encoded again at quality {quality} and {w}x{h}{why}")))
 }
 
-/// Joins audio files in the order given. The sound is copied if all files match and the format can hold it.
-pub fn merge_audio(job: &Job, files: &[std::path::PathBuf]) -> Res<Option<String>> {
-    let probes = files.iter().map(|f| probe_file(f)).collect::<Res<Vec<_>>>()?;
+/// Joins audio files in the order given. The sound is copied if all files match and no option changes it.
+pub fn merge_audio(job: &Job, items: &[Item]) -> Res<Option<String>> {
+    let s = job.settings;
+    let probes = items.iter().map(|i| probe_file(&i.path)).collect::<Res<Vec<_>>>()?;
     let to = job.to.id;
     let mut streams = vec![];
-    for (f, p) in files.iter().zip(&probes) {
+    for (i, p) in items.iter().zip(&probes) {
         let s = p.streams.iter().find(|s| s.kind == Kind::Audio);
-        streams.push(s.ok_or_else(|| format!("{} has no audio", f.file_name().unwrap_or_default().to_string_lossy()))?);
+        streams.push(s.ok_or_else(|| format!("{} has no audio", i.name()))?);
     }
-    let seconds: f64 = probes.iter().map(|p| p.seconds).sum();
+    let mut clips = clips(items, &probes)?;
     let s0 = streams[0];
     let key = |s: &Stream| (s.codec.clone(), sample_rate(&s.line), channels(&s.line).to_string());
     let same = streams.iter().all(|s| key(s) == key(s0));
@@ -1144,29 +1411,66 @@ pub fn merge_audio(job: &Job, files: &[std::path::PathBuf]) -> Res<Option<String
         "aiff" => from.starts_with("pcm_") && from.ends_with("be"),
         _ => false,
     };
+    let kbps = if matches!(to, "wav" | "aiff" | "flac") { 0 } else { [0, 256, 192, 128, 96][s.num(Num::MergeSound) as usize] };
+    let (join, fade) = (s.num(Num::MergeSoundJoin), s.seconds(Num::MergeFade));
+    let (level, trim) = (s.on(Flag::MergeLevel), s.on(Flag::MergeTrim));
+    let plain = join == 0 && fade == 0.0 && !level && !trim && kbps == 0 && clips.iter().all(|c| !c.cut);
     let out = job.out();
     let mut a;
     let note;
-    if same && fits {
-        a = concat_input(job, files)?;
+    let length;
+    if same && fits && plain {
+        let (starts, end) = timeline(&clips, &[]);
+        a = concat_input(job, items)?;
+        let marks = chapters(job, &mut a, 1, items, &starts, end)?;
         a.extend(strings(&["-map", "0:a:0", "-c", "copy"]));
+        a.extend(marks);
+        length = end;
         note = "Audio copied, no quality loss".to_string();
     } else {
+        if level || trim || fade > 0.0 || join > 0 {
+            for (item, clip) in items.iter().zip(&mut clips) {
+                listen(job, &item.path, clip, level, trim)?;
+            }
+        }
+        let gap = s.seconds(Num::MergeSoundCross);
+        let over = match join {
+            1 => overlaps(&clips, gap),
+            2 => vec![-gap; clips.len() - 1],
+            _ => vec![0.0; clips.len() - 1],
+        };
+        let (starts, end) = timeline(&clips, &over);
+        length = end;
         let rate = streams.iter().map(|s| sample_rate(&s.line)).max().unwrap_or(48000).clamp(8000, 192_000);
         let layout = if streams.iter().all(|s| channels(&s.line) == "mono") { "mono" } else { "stereo" };
         let deep = streams.iter().map(|s| depth(&s.line)).max().unwrap_or(16);
         let lossless = streams.iter().all(|s| is_lossless_audio(&s.codec));
         a = vec![];
-        for f in files {
-            a.extend(input(f));
+        for (item, clip) in items.iter().zip(&clips) {
+            a.extend(clip.input(&item.path));
         }
+        let marks = chapters(job, &mut a, items.len(), items, &starts, end)?;
+        let n = items.len();
         let mut graph = String::new();
-        for i in 0..files.len() {
-            graph += &format!("[{i}:a:0]aresample={rate},aformat=sample_fmts=fltp:channel_layouts={layout}[a{i}];");
+        for (i, clip) in clips.iter().enumerate() {
+            let pause = if join == 2 && i + 1 < n { format!(",apad=pad_dur={gap:.3}") } else { String::new() };
+            graph += &format!("[{i}:a:0]aresample={rate},{}aformat=sample_fmts=fltp:sample_rates={rate}:channel_layouts={layout}{pause}[a{i}];", clip.volume());
         }
-        graph += &(0..files.len()).map(|i| format!("[a{i}]")).collect::<String>();
-        graph += &format!("concat=n={}:v=0:a=1[a]", files.len());
-        a.extend(["-filter_complex".into(), graph, "-map".into(), "[a]".into()]);
+        if join == 1 {
+            let name = |i: usize| if i == 0 { "a0".to_string() } else if i == n - 1 { "a".into() } else { format!("ax{i}") };
+            for i in 1..n {
+                graph += &format!("[{}][a{i}]acrossfade=d={:.3}:c1=qsin:c2=qsin[{}];", name(i - 1), over[i - 1], name(i));
+            }
+        } else {
+            graph += &(0..n).map(|i| format!("[a{i}]")).collect::<String>();
+            graph += &format!("concat=n={n}:v=0:a=1[a];");
+        }
+        let d = fade.min(end / 2.0);
+        if d > 0.0 {
+            graph += &format!("[a]afade=t=in:d={d:.3},afade=t=out:st={:.3}:d={d:.3}[af];", end - d);
+        }
+        let last = if d > 0.0 { "[af]" } else { "[a]" };
+        a.extend(["-filter_complex".into(), graph.trim_end_matches(';').to_string(), "-map".into(), last.into()]);
         let codec = match (to, deep) {
             ("wav", 16) => vec!["pcm_s16le"],
             ("wav", _) => vec!["pcm_s24le"],
@@ -1174,26 +1478,66 @@ pub fn merge_audio(job: &Job, files: &[std::path::PathBuf]) -> Res<Option<String
             ("aiff", _) => vec!["pcm_s24be"],
             ("flac", 16) => vec!["flac", "-sample_fmt", "s16"],
             ("flac", _) => vec!["flac", "-sample_fmt", "s32", "-bits_per_raw_sample", "24"],
-            ("m4a", 16) if lossless => vec!["alac", "-sample_fmt", "s16p"],
-            ("m4a", _) if lossless => vec!["alac", "-sample_fmt", "s32p"],
+            ("m4a", 16) if lossless && kbps == 0 => vec!["alac", "-sample_fmt", "s16p"],
+            ("m4a", _) if lossless && kbps == 0 => vec!["alac", "-sample_fmt", "s32p"],
             _ => vec![],
         };
-        let codec = if codec.is_empty() { strings(&best_audio_encoder(to, "")) } else { strings(&codec) };
+        let codec = if codec.is_empty() { merged_sound(to, kbps) } else { strings(&codec) };
         push_codec(&mut a, 0, &codec);
         if to == "wma" && rate > 48000 {
             a.extend(strings(&["-ar", "48000"]));
         }
+        a.extend(marks);
         note = if is_lossless_audio(&codec[0]) || codec[0].starts_with("pcm_") {
             "Joined without loss".to_string()
         } else {
-            format!("Encoded again as {}, because the files differ", audio_codec_name(to))
+            let why = if plain { ", because the files differ" } else { "" };
+            let rate = if kbps > 0 { format!(" at {kbps} kbps") } else { String::new() };
+            format!("Encoded again as {}{rate}{why}", audio_codec_name(to))
         };
     }
+    title(job, &mut a);
     match to {
         "wav" => a.extend(strings(&["-rf64", "auto"])),
         "mp3" => a.extend(strings(&["-id3v2_version", "3"])),
         _ => {}
     }
-    run(job, seconds, &a, &out)?;
+    run(job, length, &a, &out)?;
     Ok(Some(note))
+}
+
+#[cfg(test)]
+mod merge_tests {
+    use super::*;
+
+    #[test]
+    fn parts_of_time() {
+        assert_eq!(time_part("", 60.0), Ok((0.0, 60.0)));
+        assert_eq!(time_part("0:05-1:20", 100.0), Ok((5.0, 80.0)));
+        assert_eq!(time_part("5,5-", 60.0), Ok((5.5, 60.0)));
+        assert_eq!(time_part("-90", 60.0), Ok((0.0, 60.0)));
+        for bad in ["5", "9-3", "61-", "a-b"] {
+            assert!(time_part(bad, 60.0).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn frames() {
+        let sizes = [(640, 360), (1920, 1080), (719, 1279)];
+        assert_eq!(frame_size(&sizes, 0, 0), (640, 360));
+        assert_eq!(frame_size(&sizes, 1, 0), (1920, 1080));
+        assert_eq!(frame_size(&sizes, 3, 0), (1920, 1080));
+        assert_eq!(frame_size(&sizes, 2, 2), (720, 1280));
+        assert_eq!(frame_size(&sizes[2..], 0, 0), (720, 1280));
+        assert_eq!(frame_size(&sizes, 0, 3), (360, 360));
+    }
+
+    #[test]
+    fn overlaps_shorten_the_file() {
+        let clip = |len| Clip { start: 0.0, len, cut: false, gain: 0.0 };
+        let clips = [clip(10.0), clip(1.0), clip(8.0)];
+        let over = overlaps(&clips, 2.0);
+        assert_eq!(over, [0.5, 0.5]);
+        assert_eq!(timeline(&clips, &over), (vec![0.0, 9.5, 10.0], 18.0));
+    }
 }

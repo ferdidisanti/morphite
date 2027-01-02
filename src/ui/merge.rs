@@ -1,0 +1,237 @@
+//! The options of Merge in the details panel, and the text fields for a name and for a part of a file.
+
+use super::gfx::{Align::*, Canvas, Font::*, Rect, rect};
+use super::panel;
+use super::state::{Hit, Knob, State};
+use super::view::*;
+use crate::engine::merge::Kind;
+use crate::formats::{Family, detect};
+use crate::settings::{Flag, Num, Settings};
+
+/// A choice, a slider or a switch among the options.
+enum Row {
+    Pick(&'static str, Num, &'static [&'static str]),
+    Slide(&'static str, Num),
+    Switch(&'static str, Flag),
+}
+
+/// The options that change something for this kind of merge.
+fn rows(s: &State, kind: Kind) -> Vec<Row> {
+    use Row::*;
+    let num = |n| s.settings.num(n);
+    let mut list = vec![];
+    match kind {
+        Kind::Pages => {
+            list.push(Pick("Page size", Num::MergePaper, &["As they are", "Same width", "A4", "Letter", "A3", "A5", "Legal"]));
+            if num(Num::MergePaper) >= 2 {
+                list.push(Pick("Orientation", Num::MergeTurn, &["Auto", "Portrait", "Landscape"]));
+            }
+            list.push(Slide("Margin", Num::MergeMargin));
+            list.push(Pick("Pages on a sheet", Num::MergeSheet, &["1", "2", "4"]));
+            list.push(Pick("Page numbers", Num::MergeNumbers, &["Off", "Left", "Middle", "Right"]));
+            list.push(Pick("Order", Num::MergeOrder, &["File by file", "Alternate pages"]));
+            // Alternate pages have no first page of a file.
+            if num(Num::MergeOrder) == 0 {
+                list.push(Switch("Bookmark for each file", Flag::MergeBookmarks));
+                list.push(Switch("Contents page", Flag::MergeContents));
+                list.push(Switch("Blank backs for two-sided print", Flag::MergeEven));
+            }
+        }
+        Kind::Video => {
+            list.push(Pick("Size", Num::MergeFrame, &["First", "Largest", "720p", "1080p", "4K"]));
+            list.push(Pick("Shape", Num::MergeShape, &["First", "16:9", "9:16", "1:1", "4:5"]));
+            list.push(Pick("Videos of another shape", Num::MergeFill, &["Bars", "Blur", "Crop"]));
+            list.push(Pick("Frame rate", Num::MergeFps, &["First", "24", "30", "60"]));
+            list.push(Pick("Between videos", Num::MergeJoin, &["Cut", "Crossfade", "Black"]));
+            if num(Num::MergeJoin) > 0 {
+                list.push(Slide("Fade length", Num::MergeCross));
+            }
+            list.push(Slide("Fade in and out", Num::MergeFade));
+            list.push(Slide("Quality if encoded again", Num::MergeQuality));
+            list.push(Switch("Chapter for each video", Flag::MergeChapters));
+            if !s.settings.on(Flag::MergeMute) {
+                list.push(Switch("Same loudness", Flag::MergeLevel));
+            }
+            list.push(Switch("Remove the sound", Flag::MergeMute));
+        }
+        Kind::Audio => {
+            list.push(Pick("Between files", Num::MergeSoundJoin, &["Nothing", "Crossfade", "Silence"]));
+            match num(Num::MergeSoundJoin) {
+                0 => {}
+                1 => list.push(Slide("Crossfade length", Num::MergeSoundCross)),
+                _ => list.push(Slide("Silence length", Num::MergeSoundCross)),
+            }
+            list.push(Slide("Fade in and out", Num::MergeFade));
+            // These formats keep every sample.
+            if !s.target.is_some_and(|t| matches!(t.id, "wav" | "aiff" | "flac")) {
+                list.push(Pick("Bit rate", Num::MergeSound, &["Best", "256", "192", "128", "96"]));
+            }
+            // WAV and AIFF have no chapters.
+            if !s.target.is_some_and(|t| matches!(t.id, "wav" | "aiff" | "aac")) {
+                list.push(Switch("Chapter for each file", Flag::MergeChapters));
+            }
+            list.push(Switch("Same loudness", Flag::MergeLevel));
+            list.push(Switch("Cut silence at both ends", Flag::MergeTrim));
+        }
+    }
+    list
+}
+
+/// True if an option on screen has another value than at first.
+fn changed(s: &State, kind: Kind) -> bool {
+    let first = Settings::default();
+    rows(s, kind).iter().any(|row| match row {
+        Row::Pick(_, num, _) | Row::Slide(_, num) => s.settings.num(*num) != first.num(*num),
+        Row::Switch(_, flag) => s.settings.on(*flag) != first.on(*flag),
+    })
+}
+
+/// Sets the options on screen back to their first values. The other kinds of merge keep theirs.
+pub fn reset(s: &mut State) {
+    let Some(kind) = s.merge_kind() else { return };
+    let first = Settings::default();
+    // An option can hide others, and they come back into view with it.
+    while changed(s, kind) {
+        for row in rows(s, kind) {
+            match row {
+                Row::Pick(_, num, _) | Row::Slide(_, num) => s.settings.set_num(num, first.num(num)),
+                Row::Switch(_, flag) => s.settings.set_flag(flag, first.on(flag)),
+            }
+        }
+    }
+}
+
+/// Choices that go on in the next line if they are too wide. Returns the height.
+fn wrapped(c: &mut Canvas, hits: &mut Hits, x: f32, y: f32, w: f32, items: &[(&str, bool, Hit)]) -> f32 {
+    let (mut from, mut at) = (0, y);
+    while from < items.len() {
+        let mut to = items.len();
+        while to > from + 1 && segments_width(c, &items[from..to]) > w {
+            to -= 1;
+        }
+        segmented(c, hits, x, at, &items[from..to]);
+        from = to;
+        at += 34.0;
+    }
+    at - y - 4.0
+}
+
+/// Draws the part of the selected file and the options. Returns the end.
+pub fn options(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, mut y: f32, w: f32) -> f32 {
+    let Some(kind) = s.merge_kind() else { return y };
+    let label = |c: &mut Canvas, text: &str, y: f32| c.text(text, rect(x, y, w, 22.0), Regular, 12.5, Left, c.t.ink(DIM + 0.15));
+    let line = |c: &mut Canvas, y: f32| c.fill(rect(x - 15.0, y, w + 31.0, 1.0), 0.0, c.t.ink(0.08));
+
+    // Only this file.
+    let file = s.files.get(s.selected);
+    let format = file.and_then(|f| detect(f));
+    let pages = s.current_facts().map_or(0, |f| f.pages);
+    let part = kind != Kind::Pages || pages > 1 || format.is_some_and(|f| f.family != Family::Image);
+    if part || kind != Kind::Audio {
+        line(c, y);
+        c.text("This file", rect(x, y + 8.0, w, 26.0), Medium, 13.5, Left, c.t.ink(TEXT));
+        y += 38.0;
+    }
+    if part {
+        let (title, hint) = if kind == Kind::Pages { ("Pages", "All, or 1-3, 8") } else { ("Part", "All, or 0:05-1:20") };
+        c.text(title, rect(x, y, 60.0, 30.0), Regular, 12.5, Left, c.t.ink(DIM + 0.15));
+        field(c, s, hits, rect(x + 60.0, y, w - 60.0, 30.0), s.part(s.selected).0, hint, Knob::Part);
+        y += 40.0;
+    }
+    if kind != Kind::Audio {
+        c.text("Turn", rect(x, y, 60.0, 30.0), Regular, 12.5, Left, c.t.ink(DIM + 0.15));
+        let now = s.part(s.selected).1;
+        let items = [("0\u{B0}", 0), ("90\u{B0}", 1), ("180\u{B0}", 2), ("270\u{B0}", 3)].map(|(t, n)| (t, now == n, Hit::Turn(n)));
+        let wide = segments_width(c, &items);
+        segmented(c, hits, x + w - wide, y, &items);
+        y += 42.0;
+    }
+
+    // All files.
+    line(c, y);
+    let title = match kind {
+        Kind::Pages => "Page options",
+        Kind::Video => "Video options",
+        Kind::Audio => "Audio options",
+    };
+    c.text(title, rect(x, y + 8.0, w - 60.0, 26.0), Medium, 13.5, Left, c.t.ink(TEXT));
+    if changed(s, kind) {
+        let r = rect(x + w - 50.0, y + 9.0, 50.0, 24.0);
+        let hover = hits.add(r, Hit::ResetMerge);
+        c.text("Reset", r, Regular, 12.5, Right, c.t.ink(if hover { TEXT } else { DIM }));
+    }
+    y += 38.0;
+    for row in rows(s, kind) {
+        match row {
+            Row::Pick(name, num, choices) => {
+                label(c, name, y);
+                let now = s.settings.num(num);
+                let items: Vec<_> = choices.iter().enumerate().map(|(i, t)| (*t, now == i as i32, Hit::Set(num, i as i32))).collect();
+                y += 25.0 + wrapped(c, hits, x, y + 25.0, w, &items) + 12.0;
+            }
+            Row::Slide(name, num) => {
+                label(c, name, y);
+                let range = num.range();
+                let value = s.settings.num(num);
+                let text = if num == Num::MergeFade && value == 0 { "Off".into() } else { range.show(value) };
+                panel::number(c, hits, s, x + w, y - 1.0, &text, Knob::Num(num), false);
+                let part = (value - range.min) as f32 / (range.max - range.min) as f32;
+                let steps = if range.step > 1 { range.steps() } else { 0 };
+                panel::slider(c, hits, s, rect(x + 8.0, y + 32.0, w - 16.0, 4.0), &[part], steps, Knob::Num(num));
+                y += 58.0;
+            }
+            Row::Switch(name, flag) => {
+                c.text(name, rect(x, y, w - 44.0, 26.0), Regular, 12.5, Left, c.t.ink(DIM + 0.15));
+                toggle(c, hits, x + w, y + 3.0, s.settings.on(flag), Hit::Toggle(flag));
+                y += 32.0;
+            }
+        }
+    }
+    y + 6.0
+}
+
+/// A field for text. A click starts to edit it.
+pub fn field(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect, text: &str, hint: &str, knob: Knob) {
+    let edit = s.edit.as_ref().filter(|e| e.knob == knob);
+    let radius = small_radius(c);
+    let hover = hits.add(r, if edit.is_some() { Hit::Modal } else { Hit::Edit(knob, false) });
+    c.fill(r, radius, c.t.ink(if edit.is_some() { 0.08 } else if hover { 0.12 } else { 0.06 }));
+    let inner = r.inset(10.0, 0.0);
+    let Some(edit) = edit else {
+        let (text, ink) = if text.is_empty() { (hint, FAINT) } else { (text, TEXT) };
+        return c.text(text, inner, Regular, 12.5, Left, c.t.ink(ink));
+    };
+    c.stroke(r, radius, c.t.accent);
+    let wide = c.measure(&edit.text, Regular, 12.5);
+    // A long text shows its end, where the letters appear.
+    let left = inner.x - (wide + 2.0 - inner.w).max(0.0);
+    c.clip(r.inset(5.0, 0.0));
+    let middle = r.y + r.h / 2.0;
+    if edit.fresh && !edit.text.is_empty() {
+        c.fill(rect(left - 2.0, middle - 9.0, wide + 4.0, 18.0), 2.0, c.t.accent.alpha(0.5));
+    } else if s.caret {
+        c.fill(rect(left + wide + 0.5, middle - 8.0, 1.2, 16.0), 0.0, c.t.ink(TEXT));
+    }
+    c.text(&edit.text, rect(left, r.y, wide + 8.0, r.h), Regular, 12.5, Left, c.t.ink(TEXT));
+    c.unclip();
+}
+
+/// The second line of the bar: the name of the new file.
+pub fn name_line(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect) {
+    let title = "Name";
+    let from = c.measure(title, Regular, 12.5) + 14.0;
+    c.text(title, rect(r.x + 4.0, r.y, from, r.h), Regular, 12.5, Left, c.t.ink(DIM));
+    let mut end = r.x + r.w;
+    if !s.settings.on(Flag::Panel) {
+        end -= button(c, hits, end, r.y + 2.0, "Options", Hit::Toggle(Flag::Panel)) + 10.0;
+    }
+    if let Some(to) = s.target {
+        let ext = format!(".{}", to.exts[0]);
+        let w = c.measure(&ext, Regular, 12.5) + 4.0;
+        c.text(&ext, rect(end - w, r.y, w, r.h), Regular, 12.5, Left, c.t.ink(DIM));
+        end -= w + 6.0;
+    }
+    let hint = if s.files.is_empty() { "The name of the first file".into() } else { s.merge_name() };
+    let x = r.x + 4.0 + from;
+    field(c, s, hits, rect(x, r.y + 2.0, (end - x).max(60.0), 30.0), &s.name, &hint, Knob::Name);
+}

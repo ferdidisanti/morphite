@@ -12,9 +12,10 @@ use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
 
-const USAGE: &str = "Usage: morphite --to FORMAT [--merge] | --compress [--under KB] [--lossless] [--codec h264|h265|av1]
+const USAGE: &str = "Usage: morphite --to FORMAT | --compress [--under KB] [--lossless] [--codec h264|h265|av1]
        [--out FOLDER] [--strip] [--quiet] [--office] [--quality 10-100] [--size PIXELS] [--width PIXELS]
-       [--height PIXELS] [--fps N] [--kbps N] [--dpi N] [--limit MB] [--range FIRST-LAST] FILE...";
+       [--height PIXELS] [--fps N] [--kbps N] [--dpi N] [--limit MB] [--range FIRST-LAST] FILE...
+       morphite --merge --to FORMAT [--name NAME] [--set OPTION=VALUE] FILE [--part 1-3,8|0:05-1:20] [--turn 90] FILE...";
 
 fn set_axis(options: &mut Options, axis: Axis) -> bool {
     options.axis = axis;
@@ -50,6 +51,7 @@ fn command_line(args: Vec<String>) -> ExitCode {
     let mut settings = settings::Settings::default();
     let (mut to, mut compress, mut merge, mut files) = (None, false, false, vec![]);
     let mut options = Options::default();
+    let (mut name, mut parts) = (String::new(), vec![]);
     let mut args = args.into_iter();
     while let Some(a) = args.next() {
         let mut number = |slot: &mut u32| args.next().and_then(|n| n.parse().ok()).map(|n| *slot = n).is_some();
@@ -77,6 +79,20 @@ fn command_line(args: Vec<String>) -> ExitCode {
                 let range = args.next();
                 let ends = range.as_deref().and_then(|r| r.split_once('-'));
                 options.range = ends.and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)));
+            }
+            "--name" => name = args.next().unwrap_or_default(),
+            // These two belong to the file before them.
+            "--part" => parts.push((files.len(), args.next().unwrap_or_default(), 0)),
+            "--turn" => {
+                let turn: i32 = args.next().and_then(|t| t.parse().ok()).unwrap_or(0);
+                parts.push((files.len(), String::new(), (turn / 90).rem_euclid(4)));
+            }
+            "--set" => {
+                let line = args.next().unwrap_or_default();
+                if !line.split_once('=').is_some_and(|(k, v)| settings.set_line(k, v)) {
+                    eprintln!("{line} is not an option");
+                    return ExitCode::from(2);
+                }
             }
             "--to" => to = args.next().and_then(|f| formats::by_name(&f)),
             "--out" => settings.out_dir = args.next().and_then(|d| std::path::absolute(d).ok()),
@@ -114,7 +130,15 @@ fn command_line(args: Vec<String>) -> ExitCode {
     let failed = AtomicBool::new(false);
     let plan = engine::Plan { to, options, settings };
     if merge {
-        return match engine::merge::merge(&files, &plan, &AtomicBool::new(false), &|_| {}) {
+        let mut items: Vec<_> = files.into_iter().map(|path| engine::merge::Item { path, ..Default::default() }).collect();
+        for (after, part, turn) in parts {
+            let Some(item) = usize::checked_sub(after, 1).and_then(|i| items.get_mut(i)) else {
+                eprintln!("{USAGE}");
+                return ExitCode::from(2);
+            };
+            if part.is_empty() { item.turn = turn } else { item.part = part }
+        }
+        return match engine::merge::merge(&items, &name, &plan, &AtomicBool::new(false), &|_| {}) {
             Ok(o) => {
                 let names: Vec<String> = o.files.iter().map(|f| f.display().to_string()).collect();
                 println!("{}{}", names.join("\n"), o.note.map(|n| format!("\n  {n}")).unwrap_or_default());

@@ -3,6 +3,7 @@
 mod gallery;
 mod gfx;
 mod loader;
+mod merge;
 mod panel;
 mod state;
 mod view;
@@ -16,6 +17,7 @@ use crate::keys::{Action, Combo};
 use crate::settings::{AUTO, Flag, Num, Paint, Settings, Tool, save_recent};
 use gfx::{Backdrop, Color, Gfx, Look, Rect, Theme};
 use loader::{Got, Loader, Shot, Want};
+use state::{MERGE_FLAGS, MERGE_NUMS, TileDrag};
 use state::{
     Find,
     Choice, Drag, Edit, Expected, Hit, Knob, Last, MAX_LENS, Mark, MenuKind, Phase, Setup, State, Status, Task, parse_number, quality_at,
@@ -849,6 +851,17 @@ impl Ui {
     }
 
     fn hold(&mut self, hit: Hit, lparam: LPARAM) -> bool {
+        if let Hit::File(index) = hit
+            && self.state.merge()
+            && self.state.files.len() > 1
+            && self.state.running.is_none()
+        {
+            self.hide_menu();
+            self.select_file(index);
+            let at = self.point(lparam);
+            self.state.tile_drag = Some(TileDrag { index, from: at, at, moved: false, over: None });
+            return true;
+        }
         let Hit::Folder(index) = hit else { return false };
         self.hide_menu();
         self.state.folder_drag = Some(Drag { index, from: self.point(lparam), moved: false });
@@ -879,7 +892,35 @@ impl Ui {
         redraw(self.main);
     }
 
+    /// Moves the picture of the held file, and finds the place where the file would land.
+    fn drag_tile(&mut self, lparam: LPARAM) {
+        let (x, y) = self.point(lparam);
+        let area = self.state.gallery_area;
+        let away = |r: &Rect| (r.x - x).max(x - r.x - r.w).max(0.0).hypot((r.y - y).max(y - r.y - r.h).max(0.0));
+        let tiles = self.areas[0].iter().filter_map(|(r, hit)| if let Hit::File(i) = hit { Some((*i, *r)) } else { None });
+        let near = tiles.min_by(|a, b| away(&a.1).total_cmp(&away(&b.1))).map(|(i, r)| (i, x > r.x + r.w / 2.0));
+        let Some(drag) = &mut self.state.tile_drag else { return };
+        drag.moved |= (x - drag.from.0).abs() > 4.0 || (y - drag.from.1).abs() > 4.0;
+        drag.at = (x, y);
+        drag.over = near;
+        if drag.moved {
+            // Near the upper and the lower edge the list scrolls.
+            let step = if y < area.y + 24.0 { -14.0 } else if y > area.y + area.h - 24.0 { 14.0 } else { 0.0 };
+            let s = &mut self.state;
+            s.files_scroll = (s.files_scroll + step).clamp(0.0, s.files_room);
+            redraw(self.main);
+        }
+    }
+
     fn drop_held(&mut self) {
+        if let Some(drag) = self.state.tile_drag.take() {
+            if let Some(slot) = drag.slot()
+                && self.state.move_to(drag.index, slot)
+            {
+                self.guess_soon();
+            }
+            redraw(self.main);
+        }
         if let Some(drag) = self.state.folder_drag.take() {
             if drag.moved {
                 self.save_settings();
@@ -1131,12 +1172,14 @@ impl Ui {
     /// Opens the field next to a slider. The old number is selected, so the first key replaces it.
     fn start_edit(&mut self, knob: Knob, end: bool) {
         let s = &mut self.state;
-        if s.running.is_some() && matches!(knob, Knob::Option(_) | Knob::Num(Num::Quality)) {
+        if s.running.is_some() && matches!(knob, Knob::Option(_) | Knob::Num(Num::Quality) | Knob::Name | Knob::Part) {
             return;
         }
         let (first, last) = s.range_ends();
         let text = match knob {
-            Knob::Num(num) => s.settings.num(num).to_string(),
+            Knob::Num(num) => num.range().number(s.settings.num(num)),
+            Knob::Name => s.merge_name(),
+            Knob::Part => s.part(s.selected).0.to_string(),
             Knob::Option(Control::Range) => {
                 let (a, b) = s.options.range.unwrap_or((first, last));
                 let v = if end { b } else { a };
@@ -1161,6 +1204,21 @@ impl Ui {
     fn commit_edit(&mut self) {
         let Some(edit) = self.state.edit.take() else { return };
         redraw(self.main);
+        if matches!(edit.knob, Knob::Name | Knob::Part) {
+            if edit.fresh {
+                return;
+            }
+            let s = &mut self.state;
+            if edit.knob == Knob::Name {
+                s.name = edit.text.trim().into();
+                s.outdate();
+            } else if let Err(e) = s.set_part(&edit.text) {
+                s.status = Status::Failed(e);
+            } else if matches!(s.status, Status::Failed(_)) {
+                s.status = Status::Idle;
+            }
+            return;
+        }
         // A size can end with its unit, such as 300k or 2mb.
         let unit = edit.text.chars().find(|c| c.is_ascii_alphabetic()).map(|c| c.to_ascii_lowercase());
         let digits: String = edit.text.chars().filter(|c| !c.is_ascii_alphabetic()).collect();
@@ -1172,7 +1230,7 @@ impl Ui {
         match edit.knob {
             Knob::Num(Num::Zoom) => self.set_zoom(whole as i32),
             Knob::Num(num) => {
-                s.settings.set_num(num, whole as i32);
+                s.settings.set_num(num, num.range().read(value));
                 self.save_settings();
                 self.number_changed(num);
             }
@@ -1204,13 +1262,16 @@ impl Ui {
             Knob::Place if pages => s.chosen_place = Some(whole.clamp(1.0, last) - 1.0),
             Knob::Place => s.chosen_place = Some(value.clamp(first, (last - 0.1).max(0.0))),
             Knob::Zoom => s.lens.zoom_to(value as f32 / 100.0, None),
-            Knob::Split | Knob::Pan | Knob::Edge(_) => {}
+            Knob::Split | Knob::Pan | Knob::Edge(_) | Knob::Name | Knob::Part => {}
         }
     }
 
     /// The quality of Compress is a setting, and it changes the result too.
     fn number_changed(&mut self, num: Num) {
         let methods = matches!(num, Num::Quality | Num::CompressBy | Num::JpgMethod | Num::PngMethod | Num::WebpMethod | Num::VideoCodec);
+        if MERGE_NUMS.contains(&num) && self.state.merge() && self.state.running.is_none() {
+            self.state.outdate();
+        }
         let s = &self.state;
         if s.running.is_none() && (s.compress() && methods || num == Num::SideBy && s.options.side > 0 || num == Num::ConvertBy) {
             self.options_changed();
@@ -1294,7 +1355,7 @@ impl Ui {
             }
             Knob::Place => s.chosen_place = Some(if pages { place - 1.0 } else { place.min((last - 0.1).max(0.0)) }),
             Knob::Zoom => s.lens.zoom_to(MAX_LENS.powf(part), None),
-            Knob::Split | Knob::Pan | Knob::Edge(_) => {}
+            Knob::Split | Knob::Pan | Knob::Edge(_) | Knob::Name | Knob::Part => {}
         }
     }
 
@@ -1384,6 +1445,18 @@ impl Ui {
                     self.guess_soon();
                 }
             }
+            Hit::Turn(turn) if self.state.running.is_none() => {
+                if let Some(file) = self.state.files.get(self.state.selected).cloned() {
+                    self.state.parts.entry(file).or_default().1 = turn;
+                    self.state.outdate();
+                }
+            }
+            Hit::ResetMerge if self.state.running.is_none() => {
+                merge::reset(&mut self.state);
+                self.save_settings();
+                self.state.outdate();
+            }
+            Hit::Turn(_) | Hit::ResetMerge => {}
             Hit::ShowResult(on) => self.state.show_result = on,
             Hit::Fold(tool) => {
                 let flag = state::fold_flag(tool);
@@ -1467,6 +1540,9 @@ impl Ui {
                     save_recent(if on { &self.state.recent } else { &[] });
                 }
                 self.save_settings();
+                if (MERGE_FLAGS.contains(&flag) || flag == Flag::Strip) && self.state.merge() && self.state.running.is_none() {
+                    self.state.outdate();
+                }
                 if matches!(flag, Flag::Strip | Flag::Panel) && self.state.last.is_none() {
                     self.guess_soon();
                 }
@@ -1596,6 +1672,11 @@ impl Ui {
         if self.state.edit.is_some() {
             match key {
                 VK_RETURN | VK_TAB => self.commit_edit(),
+                // Keeps the old text, so that the next letters go behind it.
+                VK_RIGHT | VK_END => {
+                    self.state.edit.iter_mut().for_each(|e| e.fresh = false);
+                    redraw(self.main);
+                }
                 VK_ESCAPE => {
                     self.state.edit = None;
                     redraw(self.main);
@@ -1727,15 +1808,25 @@ impl Ui {
     fn type_char(&mut self, c: char) {
         if let Some(edit) = &mut self.state.edit {
             let size = edit.knob == Knob::Option(Control::Goal) && "kKmMbB".contains(c);
-            if c != '\u{8}' && !(c.is_ascii_digit() || ".,:".contains(c) || size) {
-                return;
+            let (known, longest) = match edit.knob {
+                // Windows does not allow these in a name.
+                Knob::Name => (!c.is_control() && !r#"<>:"/\|?*"#.contains(c), 120),
+                Knob::Part => (c.is_ascii_digit() || ".,:;- ".contains(c), 60),
+                _ => (c.is_ascii_digit() || ".,:".contains(c) || size, 9),
+            };
+            // Ctrl+Backspace deletes everything.
+            if c == '\u{7F}' {
+                edit.text.clear();
+            }
+            if c != '\u{8}' && !known {
+                return redraw(self.main);
             }
             if std::mem::take(&mut edit.fresh) {
                 edit.text.clear();
             }
             if c == '\u{8}' {
                 edit.text.pop();
-            } else if edit.text.len() < 9 {
+            } else if edit.text.chars().count() < longest {
                 edit.text.push(c);
             }
             self.state.caret = true;
@@ -1788,6 +1879,7 @@ impl Ui {
         state.after = None;
         state.full[1] = None;
         let before = state.batch.iter().filter_map(|i| state.sizes.get(*i)).sum();
+        let (items, name) = (state.merge_items(), state.name.clone());
         let files: Vec<PathBuf> = state.batch.iter().map(|i| state.files[*i].clone()).collect();
         let total = if merge { 1 } else { files.len() };
         let cancel = Arc::new(AtomicBool::new(false));
@@ -1811,7 +1903,7 @@ impl Ui {
                         post(WM_PROGRESS, p as usize * 5, 0);
                     }
                 };
-                let done = Event::Done(0, engine::merge::merge(&files, &plan, &cancel, &progress));
+                let done = Event::Done(0, engine::merge::merge(&items, &name, &plan, &cancel, &progress));
                 let raw = Box::into_raw(Box::new(done));
                 if !post(WM_FILE_DONE, 0, raw as isize) {
                     drop(unsafe { Box::from_raw(raw) });
@@ -2214,6 +2306,8 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                 with(|ui| {
                     if ui.drag.is_some() {
                         ui.slide(lparam);
+                    } else if ui.state.tile_drag.is_some() {
+                        ui.drag_tile(lparam);
                     } else if ui.state.folder_drag.is_some() {
                         ui.drag_folder(lparam);
                     } else {
@@ -2267,6 +2361,9 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                 with(|ui| {
                     ui.end_slide();
                     ui.state.folder_drag = None;
+                    if ui.state.tile_drag.take().is_some() {
+                        redraw(ui.main);
+                    }
                 });
             }
             WM_MOUSEWHEEL => {
