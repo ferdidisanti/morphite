@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.43.0
+
+### Faster
+
+- Morphite now draws only the parts of the window that change. In a test with eight pictures in Compress, a move of the mouse takes about 1 ms of processor time instead of 9 ms.
+- The motion follows the refresh rate of your screen, so its steps are even.
+- All animations are still there. A window that stands still uses no processor time.
+
+### Changed
+
+- Convert and Compress have their options next to the large preview. A click on the preview opens it, and so does "Preview and options" below the files.
+- The options of Merge are only in its editors.
+- The details at the right keep the preview, the hidden info, the original and the result, and the presets.
+- The bar at the bottom is one thin row, less than half as high as before. A small window can need two rows.
+- The logo is no longer at the top left.
+- Every large preview shows the sign of the open tool on its "Files" button.
+- "Max size" is now "Max file size", and the pages of a merged PDF have the section "Page format".
+
+### Update from 0.42.0
+
+Your settings, your colors, your presets and your recent list stay. Close Morphite, then run the installer or replace the old `morphite.exe`.
+
+Not tested yet: real HEIC and camera RAW photos (only sample files with the same structure), PSD files from Photoshop, RAR and password-protected files.
+
 ## 0.42.0
 
 ### A new design for the whole app
