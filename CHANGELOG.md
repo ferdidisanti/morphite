@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.22.0
+
+- `morphite-0.22.0-setup.exe` installs Morphite for your user account, without an administrator. It adds Morphite to the Start menu and to the list of installed apps.
+- `morphite-0.22.0-portable.zip` needs no installation. Unpack it and open `morphite.exe`.
+
+### New in the large preview of a merged PDF
+
+- The plus below the colors opens a dialog for any other color. It works for the pen, the highlighter, the shapes and the texts. The last four of these colors stay next to the plus, also after you close Morphite.
+
+### Fixed
+
+- The options panel and the details panel each have their own width. Before, a change of one also changed the other.
+- The cursor shows resize arrows over the corners of a drawing and the ends of a line, also while you pull them. Over the drawing itself, it shows that you can move it.
+
+### Update from 0.21.0
+
+Your settings and your recent list stay. The options panel starts with its first width. Close Morphite, then run the installer or replace the old `morphite.exe`.
+
+Not tested yet: real HEIC and camera RAW photos (only sample files with the same structure), PSD files from Photoshop, RAR and password-protected files.
+
 ## 0.21.0
 
 - `morphite-0.21.0-setup.exe` installs Morphite for your user account, without an administrator. It adds Morphite to the Start menu and to the list of installed apps.
