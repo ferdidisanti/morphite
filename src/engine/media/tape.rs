@@ -127,13 +127,26 @@ pub fn blends(items: &[Item], s: &Settings) -> Vec<Option<Join>> {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Room {
     pub len: f64,
-    /// What its file has before and after the part that plays.
+    /// What its file has before and after the part that plays. `keep_cut` leaves only what may sound.
     pub before: f64,
     pub after: f64,
 }
 
-/// A transition with the cut in its middle. While both sounds play, each one goes on over the cut with the rest of
-/// its file. Without such a rest, a sound ends that much earlier.
+/// Takes away the room that would bring back what the user cut away. The parts of a split keep theirs, as far as
+/// the part on the other side goes.
+pub fn keep_cut(items: &[Item], rooms: &mut [Room]) {
+    let speed = |i: usize| items[i].touch.speed.clamp(SPEEDS.0, SPEEDS.1) as f64 / 100.0;
+    for i in 0..rooms.len() {
+        let other = |k: usize| rooms[k].len * speed(k) / speed(i);
+        let before = if i > 0 && goes_on(&items[i - 1], &items[i]) { other(i - 1) } else { 0.0 };
+        let after = if i + 1 < rooms.len() && goes_on(&items[i], &items[i + 1]) { other(i + 1) } else { 0.0 };
+        let room = &mut rooms[i];
+        (room.before, room.after) = (room.before.min(before), room.after.min(after));
+    }
+}
+
+/// A transition with the cut in its middle. While both sounds play, each one goes on over the cut with the room
+/// that it has. Without room, a sound ends that much earlier.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub struct Cross {
     /// The seconds on each side of the cut.
@@ -239,6 +252,7 @@ impl Mix<'_> {
                 join.kind = EVEN;
             }
         }
+        keep_cut(items, &mut rooms);
         let cross = crosses(joins.iter().copied(), &rooms);
         let shared = |i: usize| if joins[i].is_some_and(|j| j.kind < OVERLAPS) { cross[i].half } else { 0.0 };
         for (i, clip) in clips.iter_mut().enumerate() {
@@ -527,14 +541,15 @@ pub fn listen_all(items: &[Item], s: &Settings, cancel: &AtomicBool) -> Res<Hear
 pub fn play(items: &[Item], s: &Settings, from: f64, seconds: f64, cancel: &AtomicBool) -> Res<Vec<Vec<String>>> {
     let ears = ears(items, s, cancel, known_length)?;
     let mix = Mix::new(items, s, &ears)?;
-    let live = live(&mix.clips, &mix.starts, &mix.over, from);
-    let (first, skip) = live[0];
+    let until = from + seconds;
+    let (from, extra) = run_up(&mix.starts, &mix.over, from);
+    let (first, skip) = live(&mix.clips, &mix.starts, from)[0];
     let layout = "stereo";
     let rate = super::super::player::RATE as u32;
     let mut all = vec![];
     for (n, run) in mix.runs(first).into_iter().enumerate() {
         let begins = if n == 0 { from } else { mix.starts[run.start] };
-        if begins >= from + seconds {
+        if begins >= until {
             break;
         }
         let (mut args, mut graph) = mix.graph(run.clone(), if n == 0 { skip } else { 0.0 }, rate, layout);
@@ -544,9 +559,10 @@ pub fn play(items: &[Item], s: &Settings, from: f64, seconds: f64, cancel: &Atom
         if lead > 0.0 {
             graph += &format!(",adelay={:.0}:all=1", lead * 1000.0);
         }
-        graph += &format!("{}[o]", mix.ends(s, begins));
+        let extra = if n == 0 { extra } else { 0.0 };
+        graph += &format!("{}{}[o]", mix.ends(s, begins), dropped(true, extra));
         args.extend(["-filter_complex".into(), graph, "-map".into(), "[o]".into()]);
-        sound_out(&mut args, from + seconds - begins);
+        sound_out(&mut args, until - begins - extra);
         all.push(args);
     }
     Ok(all)
@@ -719,23 +735,22 @@ mod tests {
         items[1].join = Some(Join { kind: SILENCE, way: 0, tenths: 15 });
         items[2].touch.speed = 200;
         let mix = Mix::new(&items, &Settings::default(), &known(&[("a", 10.0), ("b", 9.0)])).unwrap();
-        // The first sound has nothing after its end, so it ends 1.5 seconds earlier. The second one has 2 seconds
-        // before its start, and it starts 1.5 of them over the cut.
-        assert_eq!((mix.over.clone(), mix.starts.clone(), mix.end), (vec![3.0, -1.5], vec![0.0, 7.0, 14.0], 19.0));
-        assert_eq!((mix.clips[0].len, mix.clips[1].start, mix.places()), (10.0, 0.5, vec![0.0, 8.5, 14.0]));
+        // The transition takes at most half of the second sound. What the user cut away before its start stays away.
+        assert_eq!((mix.over.clone(), mix.starts.clone(), mix.end), (vec![2.0, -1.5], vec![0.0, 8.0, 13.5], 18.5));
+        assert_eq!((mix.clips[0].len, mix.clips[1].start, mix.places()), (10.0, 2.0, vec![0.0, 9.0, 13.5]));
     }
 
     #[test]
-    fn a_transition_moves_nothing_if_the_files_go_on() {
-        let mut items = vec![item("a", "0-5"), item("a", "20-23"), item("a", "8-12")];
+    fn a_transition_moves_nothing_in_a_split() {
+        let mut items = vec![item("a", "0-5"), item("a", "5-8"), item("a", "20-24")];
         items[0].join = Some(Join { kind: 0, way: 0, tenths: 20 });
         items[1].join = Some(Join { kind: 0, way: 0, tenths: 90 });
         items[2].touch.back = true;
         let mix = Mix::new(&items, &Settings::default(), &known(&[("a", 60.0)])).unwrap();
-        // The second transition is as long as the shorter sound.
-        assert_eq!((mix.places(), mix.end, mix.over.clone()), (vec![0.0, 5.0, 8.0], 12.0, vec![2.0, 3.0]));
+        // The other two sounds are not parts of a split, so they overlap. That takes at most half of the shorter one.
+        assert_eq!((mix.places(), mix.end, mix.over.clone()), (vec![0.0, 5.0, 7.25], 10.5, vec![2.0, 1.5]));
         let part = |i: usize| (mix.clips[i].start, mix.clips[i].start + mix.clips[i].len);
-        assert_eq!([part(0), part(1), part(2)], [(0.0, 6.0), (19.0, 24.5), (8.0, 13.5)]);
+        assert_eq!([part(0), part(1), part(2)], [(0.0, 6.0), (4.0, 8.0), (20.0, 24.0)]);
     }
 
     #[test]
