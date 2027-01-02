@@ -514,8 +514,6 @@ fn expected_rows(s: &State, from: Fmt, to: Fmt, facts: &Facts) -> Vec<(&'static 
                 3 => "AV1".into(),
                 _ => value.clone(),
             },
-            // Sound may be encoded again, so its details are known only afterwards.
-            "Audio" if s.compress() => continue,
             _ => value.clone(),
         };
         rows.push((*label, value));

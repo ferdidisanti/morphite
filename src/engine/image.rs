@@ -446,20 +446,13 @@ pub fn shrink(img: DynamicImage, side: u32) -> DynamicImage {
 /// Writes one picture with the size and the limit from the options.
 pub fn save_fitted(job: &Job, pic: &mut Pic, out: &Path) -> Res<()> {
     let (w, h) = job.options.fit(pic.img.width(), pic.img.height(), false);
-    let resized = (w, h) != (pic.img.width(), pic.img.height());
-    if resized {
+    if (w, h) != (pic.img.width(), pic.img.height()) {
         pic.img = pic.img.resize_exact(w, h, image::imageops::FilterType::Lanczos3);
     }
     let limit = job.options.limit_bytes();
     let lossy = matches!(job.to.id, "jpg" | "webp" | "avif") || (job.shrinks() && job.to.id == "png");
-    // Resizing makes new in-between colors, so lossless WebP of a smaller picture can be larger than of the
-    // whole picture. The pixels change anyway, so the highest quality is 95, or lossless if that is smaller.
-    let start = match start_quality(job) {
-        100 if resized && job.to.id == "webp" && job.options.quality == 0 => 95,
-        q => q,
-    };
     if limit == 0 {
-        return save_as(job, pic, out, start);
+        return save_as(job, pic, out, start_quality(job));
     }
     let first = Pic { img: pic.img.clone(), icc: pic.icc.clone(), exif: pic.exif.clone() };
     let write = |quality: u32, side: u32| -> Res<u64> {
@@ -469,7 +462,7 @@ pub fn save_fitted(job: &Job, pic: &mut Pic, out: &Path) -> Res<()> {
         save_as(job, &mut copy, out, quality)?;
         Ok(std::fs::metadata(out).map_or(0, |m| m.len()))
     };
-    let best = start;
+    let best = start_quality(job);
     let mut quality = best;
     let mut size = write(quality, 0)?;
     if size <= limit {
