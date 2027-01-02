@@ -198,6 +198,9 @@ pub enum Dial {
     Clean,
     Even,
     Side,
+    /// An option of the effect of a sound, and of the one of a picture.
+    Tune(usize),
+    Look(usize),
     /// Of a drawing on a video: how long it stays and how long it takes to appear.
     Long,
     Fade,
@@ -255,6 +258,8 @@ pub enum Do {
     Back,
     Pauses,
     Effect(usize),
+    /// Gives a picture an effect.
+    Look(usize),
     /// Takes the changes of a clip in the open tab back, or gives them to all clips.
     PlainClip,
     AllClips,
@@ -2160,8 +2165,10 @@ pub enum Row {
     PageColor,
     /// A switch for a color that only this page or this clip has, and the color.
     OwnColor(&'static str),
-    /// The effects of a sound, and the button that takes its pauses out.
-    Effects,
+    /// The effects of a sound (false) or of a picture, and the picture of the chosen one that the mouse can change.
+    Effects(bool),
+    Pad,
+    /// The button that takes the pauses out.
     Pauses,
     /// The types of transitions, the directions of the chosen one, and its two buttons.
     Joins,
@@ -2186,7 +2193,7 @@ impl Row {
     /// The same heights as in the details. The rows with nothing here give their own height when they are drawn.
     fn height(&self) -> f32 {
         match self {
-            Row::Merge(_) | Row::Part(_) | Row::Metadata | Row::PageColor | Row::OwnColor(_) | Row::Joins | Row::Effects | Row::Pauses | Row::Ways | Row::Note(_) => 0.0,
+            Row::Merge(_) | Row::Part(_) | Row::Metadata | Row::PageColor | Row::OwnColor(_) | Row::Joins | Row::Effects(_) | Row::Pad | Row::Pauses | Row::Ways | Row::Note(_) => 0.0,
             Row::Kinds(_) => 36.0 + 10.0,
             Row::Sample(_) => SAMPLE + 16.0,
             Row::Colors(count) | Row::Backdrop(count) => tiles_height(*count) + 12.0,
@@ -2237,6 +2244,7 @@ fn dial_text(s: &State, dial: Dial) -> String {
         Dial::Bass | Dial::Middle | Dial::Treble => return format!("{}{value} dB", if value > 0.0 { "+" } else { "" }),
         Dial::Side if value != 0.0 => return format!("{} {}", value.abs(), if value < 0.0 { "left" } else { "right" }),
         Dial::Side => return "Middle".into(),
+        Dial::Tune(_) | Dial::Look(_) => return s.tune(dial).map_or(String::new(), |t| t.text((value * t.scale()).round() as i32)),
         Dial::Light | Dial::Contrast | Dial::Vivid | Dial::X | Dial::Y | Dial::Pitch if value > 0.0 => return format!("+{value}"),
         Dial::Light | Dial::Contrast | Dial::Vivid | Dial::X | Dial::Y | Dial::Pitch => return format!("{value}"),
         Dial::Long | Dial::Fade | Dial::Rise | Dial::Fall | Dial::Cross => return format!("{} s", (value * 10.0).round() / 10.0),
@@ -2252,7 +2260,8 @@ fn option_rows(s: &State) -> (Vec<Row>, Vec<Section>) {
     let Some(kind) = e.kind() else {
         if e.tool != InkTool::Eraser {
             if s.timed() && e.film.clip.is_some() {
-                return (super::film::clip_tab(s), vec![]);
+                let one = |(group, title, inside, rows)| Section { group, title, inside, rows };
+                return (super::film::clip_tab(s), super::film::clip_sections(s).into_iter().map(one).collect());
             }
             if s.joint_now().is_some() {
                 return (super::film::joint_tab(s), vec![]);
@@ -2484,7 +2493,8 @@ fn draw_rows(c: &mut Canvas, s: &mut State, hits: &mut Hits, rows: &[Row], x: f3
                 }
             }
             Row::Joins => y += super::film::joins(c, s, hits, x, y, w) + 10.0,
-            Row::Effects => y += super::tape::effects(c, s, hits, x, y, w) + 12.0,
+            Row::Effects(look) => y += super::tape::effects(c, s, hits, *look, x, y, w) + 12.0,
+            Row::Pad => y += super::tape::pad(c, s, hits, x, y, w) + 12.0,
             Row::Pauses => y += super::tape::pauses(c, s, hits, x, y, w) + 14.0,
             Row::Ways => {
                 label(c, "Direction", y);
@@ -2738,7 +2748,7 @@ pub fn tip(s: &State, what: Do) -> Option<String> {
         Do::Double => "Duplicate  (Ctrl+D)",
         Do::Delete => "Delete  (Delete)",
         Do::Back if s.can_reverse() => "Play backwards",
-        Do::Back => "Only sounds of up to 10 minutes can play backwards",
+        Do::Back => "Only clips of up to 10 minutes can play backwards",
         Do::Pauses => "Take out the pauses",
         Do::PlainClip => "Take back the changes of this tab",
         Do::AllClips => "Give all clips the values of this tab",

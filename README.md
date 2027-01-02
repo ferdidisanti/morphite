@@ -51,18 +51,18 @@ Draw, write and highlight on the pages. Turn them, color the paper, add page num
 <details>
 <summary><b>Video editor</b></summary>
 
-A timeline where you split, trim, speed up and mirror clips, and change their sound and colors. Drag one of 15 transitions between two clips, and put text and drawings on top.
+A timeline where you split, trim, mirror and speed up clips, or play them backwards. Change their colors, add one of eight effects such as VHS and glow, and edit their sound with the same tools as in the audio editor. Drag one of 15 transitions between two clips, and put text and drawings on top.
 
-![The video editor with three clips and two transitions on the timeline](assets/video-editor.png)
+![The video editor with three clips, two transitions and the old film effect](assets/video-editor.png)
 
 </details>
 
 <details>
 <summary><b>Audio editor</b></summary>
 
-The same timeline for sounds. Split, trim, fade and reverse them, take out the pauses with one click, and change volume, tone, pitch and speed. It has six transitions, effects such as echo and phone, and a live view of the frequencies.
+The same timeline for sounds. Split, trim, fade and reverse them, take out the pauses with one click, and change volume, tone, pitch and speed. It has six transitions, seven effects such as echo and phone that you adjust by dragging, and a live view of the frequencies.
 
-![The audio editor with a tune that fades into an interview](assets/audio-editor.png)
+![The audio editor with a tune that fades into an interview, and the controls of the echo](assets/audio-editor.png)
 
 </details>
 

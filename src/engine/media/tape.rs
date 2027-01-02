@@ -2,7 +2,8 @@
 //! all build their sound here, so that they are the same.
 
 use super::*;
-use crate::engine::merge::{BLENDS, DIP, EFFECTS, OVERLAPS, PLAIN, SILENCE, TONES};
+use crate::engine::effects;
+use crate::engine::merge::{BLENDS, DIP, EVEN, OVERLAPS, PLAIN, SILENCE, TONES};
 use std::ops::Range;
 use std::sync::{Arc, OnceLock};
 use std::sync::atomic::Ordering;
@@ -122,18 +123,59 @@ pub fn blends(items: &[Item], s: &Settings) -> Vec<Option<Join>> {
     items.windows(2).map(one).collect()
 }
 
-/// The seconds that two sounds of these lengths play together. Silence between them counts below zero.
-pub fn overlap(join: Option<Join>, before: f64, after: f64) -> f64 {
-    match join {
-        Some(j) if j.kind < OVERLAPS => (j.tenths.max(1) as f64 / 10.0).min(before / 2.0).min(after / 2.0),
-        Some(j) if j.kind == SILENCE => -(j.tenths.max(1) as f64 / 10.0),
-        _ => 0.0,
+/// What a sound has for the transitions at its ends, in seconds of the new file.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Room {
+    pub len: f64,
+    /// What its file has before and after the part that plays.
+    pub before: f64,
+    pub after: f64,
+}
+
+/// A transition with the cut in its middle. While both sounds play, each one goes on over the cut with the rest of
+/// its file. Without such a rest, a sound ends that much earlier.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct Cross {
+    /// The seconds on each side of the cut.
+    pub half: f64,
+    /// What the first sound loses at its end, and the second one at its start.
+    pub loss: [f64; 2],
+    /// The silence between both sounds.
+    pub gap: f64,
+}
+
+/// The longest half of a transition. Another one can follow at the other end, so a sound gives at most half of itself.
+fn half_most(len: f64, rest: f64) -> f64 {
+    (len / 2.0).min((len / 2.0 + rest) / 2.0)
+}
+
+/// The longest transition of this kind between two sounds, in seconds.
+pub fn longest(kind: usize, a: &Room, b: &Room) -> f64 {
+    match kind {
+        k if k < OVERLAPS => 2.0 * half_most(a.len, a.after).min(half_most(b.len, b.before)),
+        DIP => a.len.min(b.len),
+        _ => f64::INFINITY,
     }
 }
 
-/// How long a dip takes on one of its sides.
-fn dip(join: Option<Join>, len: f64) -> f64 {
-    join.filter(|j| j.kind == DIP).map_or(0.0, |j| (j.tenths as f64 / 20.0).min(len / 2.0))
+pub fn cross(join: Option<Join>, a: &Room, b: &Room) -> Cross {
+    let Some(join) = join.filter(|j| j.kind != PLAIN) else { return Cross::default() };
+    let long = (join.tenths.max(1) as f64 / 10.0).min(longest(join.kind, a, b));
+    match join.kind {
+        SILENCE => Cross { gap: long, ..Default::default() },
+        DIP => Cross { half: long / 2.0, ..Default::default() },
+        _ => Cross { half: long / 2.0, loss: [(long / 2.0 - a.after).max(0.0), (long / 2.0 - b.before).max(0.0)], gap: 0.0 },
+    }
+}
+
+/// The transitions between all sounds.
+pub fn crosses(joins: impl Iterator<Item = Option<Join>>, rooms: &[Room]) -> Vec<Cross> {
+    rooms.windows(2).zip(joins).map(|(w, j)| cross(j, &w[0], &w[1])).collect()
+}
+
+/// What the transitions at both ends of a sound take from it.
+pub fn losses(all: &[Cross], i: usize) -> [f64; 2] {
+    [if i > 0 { all[i - 1].loss[1] } else { 0.0 }, all.get(i).map_or(0.0, |c| c.loss[0])]
 }
 
 /// The start, the end and the change of the volume in decibels that the options give a whole file.
@@ -164,6 +206,8 @@ struct Mix<'a> {
     items: &'a [Item],
     clips: Vec<Clip>,
     joins: Vec<Option<Join>>,
+    cross: Vec<Cross>,
+    /// The seconds that two sounds play together. Silence between them counts below zero.
     over: Vec<f64>,
     starts: Vec<f64>,
     end: f64,
@@ -171,6 +215,7 @@ struct Mix<'a> {
 
 impl Mix<'_> {
     fn new<'a>(items: &'a [Item], s: &Settings, ears: &HashMap<PathBuf, Ear>) -> Res<Mix<'a>> {
+        let mut rooms = vec![];
         let one = |item: &Item| {
             let (first, last, gain) = ears[&item.path];
             let (a, b) = time_part(&item.part, last.max(0.1)).map_err(|e| format!("{}: {e}", item.name()))?;
@@ -178,19 +223,47 @@ impl Mix<'_> {
             let start = if a <= 0.0 && first < b - 0.1 { first } else { a };
             let speed = item.touch.speed.clamp(SPEEDS.0, SPEEDS.1) as f64 / 100.0;
             let (rise, fall) = (item.touch.rise.max(0) as f64 / 10.0, item.touch.fall.max(0) as f64 / 10.0);
-            // `cut` means that the sound ends before its file does, also because of the silence there.
-            Ok(Clip { start, cut: b < last - 0.02 || s.on(Flag::MergeTrim), gain, speed, loud: item.touch.gain(), rise, fall, ..Clip::of((b - start) / speed) })
+            let (low, high) = ((start - first).max(0.0) / speed, (last - b).max(0.0) / speed);
+            let (before, after) = if item.touch.back { (high, low) } else { (low, high) };
+            rooms.push(Room { len: (b - start) / speed, before, after });
+            Ok(Clip { start, gain, speed, loud: item.touch.gain(), rise, fall, ..Clip::of((b - start) / speed) })
         };
-        let clips = items.iter().map(one).collect::<Res<Vec<Clip>>>()?;
-        let joins = blends(items, s);
-        let over: Vec<f64> = joins.iter().zip(clips.windows(2)).map(|(j, w)| overlap(*j, w[0].len, w[1].len)).collect();
+        let mut clips = items.iter().map(one).collect::<Res<Vec<Clip>>>()?;
+        let mut joins = blends(items, s);
+        for (join, w) in joins.iter_mut().zip(items.windows(2)) {
+            // The same sound on both sides stays as loud as it is.
+            if let Some(join) = join.as_mut().filter(|j| j.kind < OVERLAPS)
+                && goes_on(&w[0], &w[1])
+                && (w[0].touch.speed, w[0].touch.pitch) == (w[1].touch.speed, w[1].touch.pitch)
+            {
+                join.kind = EVEN;
+            }
+        }
+        let cross = crosses(joins.iter().copied(), &rooms);
+        let shared = |i: usize| if joins[i].is_some_and(|j| j.kind < OVERLAPS) { cross[i].half } else { 0.0 };
+        for (i, clip) in clips.iter_mut().enumerate() {
+            let [lost, end] = losses(&cross, i);
+            (clip.head, clip.tail) = (if i > 0 { shared(i - 1) } else { 0.0 }, if i < cross.len() { shared(i) } else { 0.0 });
+            // The seconds that both ends add to the part, and the ones that they take from it.
+            let (more, rest) = (clip.head - lost, clip.tail - end);
+            clip.start = (clip.start - if items[i].touch.back { rest } else { more } * clip.speed).max(0.0);
+            clip.len += more + rest;
+            // The sound ends before its file does, also because of the silence there.
+            clip.cut = clip.start + clip.len * clip.speed < ears[&items[i].path].1 - 0.02 || s.on(Flag::MergeTrim);
+        }
+        let over: Vec<f64> = (0..cross.len()).map(|i| shared(i) * 2.0 - cross[i].gap).collect();
         let (starts, end) = timeline(&clips, &over);
-        Ok(Mix { items, clips, joins, over, starts, end })
+        Ok(Mix { items, clips, joins, cross, over, starts, end })
+    }
+
+    /// Where the sounds start in the new file, without what a transition adds before that.
+    fn places(&self) -> Vec<f64> {
+        cuts(&self.starts, &self.clips)
     }
 
     /// The transitions at both ends of a sound, with their lengths.
     fn sides(&self, i: usize) -> [(Option<Join>, f64); 2] {
-        let side = |i: usize| (self.joins[i], self.over[i]);
+        let side = |i: usize| (self.joins[i], self.cross[i].half * 2.0);
         [if i > 0 { side(i - 1) } else { (None, 0.0) }, if i < self.joins.len() { side(i) } else { (None, 0.0) }]
     }
 
@@ -234,21 +307,9 @@ impl Mix<'_> {
             if touch.back {
                 graph += "areverse,";
             }
-            let pitch = (rate as f64 * 2f64.powf(touch.pitch as f64 / 12.0)).round();
-            if touch.pitch != 0 {
-                graph += &format!("asetrate={pitch:.0},aresample={rate},");
-            }
-            let pace = tempo(clip.speed * rate as f64 / pitch);
-            graph += &pace;
-            graph += &voice(touch, rate);
-            graph += &clip.volume();
-            graph += &format!("aformat=sample_fmts=fltp:sample_rates={rate}:channel_layouts={layout}");
-            if touch.pan != 0 {
-                let side = touch.pan as f64 / 100.0;
-                graph += &format!(",pan=stereo|c0={:.3}*c0|c1={:.3}*c1", (1.0 - side).min(1.0), (1.0 + side).min(1.0));
-            }
+            graph += &toned(touch, clip, rate, layout, skip);
             if !last.is_empty() {
-                let long = if pace.is_empty() && touch.pitch == 0 { b - a } else { sample(clip.len - skip) };
+                let long = if clip.speed == 1.0 && touch.pitch == 0 { b - a } else { sample(clip.len - skip) };
                 graph += &format!(",apad=whole_len={long},atrim=end_sample={long}");
             }
             for fade in self.fades(i) {
@@ -286,7 +347,8 @@ impl Mix<'_> {
     fn fades(&self, i: usize) -> Vec<String> {
         let (clip, [before, after]) = (&self.clips[i], self.sides(i));
         let mut all = clip.swell();
-        let (a, b) = (dip(before.0, clip.len), dip(after.0, clip.len));
+        let dip = |side: (Option<Join>, f64)| if side.0.is_some_and(|j| j.kind == DIP) { side.1 / 2.0 } else { 0.0 };
+        let (a, b) = (dip(before), dip(after));
         if a > 0.0 {
             all.push(format!("afade=t=in:d={a:.3}:curve=qsin"));
         }
@@ -311,7 +373,7 @@ impl Mix<'_> {
 
     /// True if something can be louder than the files, so that a limiter must stop the peaks.
     fn loud(&self) -> bool {
-        self.over.iter().any(|o| *o > 0.0) || self.items.iter().any(|i| i.touch.effect > 0 || TONES.iter().any(|t| (t.2)(&i.touch) > 0))
+        self.over.iter().any(|o| *o > 0.0) || self.items.iter().any(|i| louder(&i.touch))
     }
 
     /// The filters behind the join of all sounds, from the second `from` on.
@@ -323,10 +385,35 @@ impl Mix<'_> {
             f += &shifted(true, from, &format!("afade=t=in:d={d:.3},afade=t=out:st={:.3}:d={d:.3}", self.end - d));
         }
         if self.loud() {
-            f += ",alimiter=limit=0.98:level=0";
+            f += ",alimiter=limit=0.98:level=0:latency=1";
         }
         f
     }
+}
+
+/// True if the changes can make a sound louder than its file.
+pub fn louder(touch: &Touch) -> bool {
+    touch.effect.kind > 0 || TONES.iter().any(|t| (t.2)(touch) > 0)
+}
+
+/// The filters for everything that the user changed on a sound, except its place and its fades.
+pub(super) fn changed(touch: &Touch, clip: &Clip, rate: u32, layout: &str, skip: f64) -> String {
+    clean(touch) + &toned(touch, clip, rate, layout, skip)
+}
+
+/// The same after the filter against noise. The sound starts `skip` seconds late.
+fn toned(touch: &Touch, clip: &Clip, rate: u32, layout: &str, skip: f64) -> String {
+    let pitch = (rate as f64 * 2f64.powf(touch.pitch as f64 / 12.0)).round();
+    let mut f = if touch.pitch != 0 { format!("asetrate={pitch:.0},aresample={rate},") } else { String::new() };
+    f += &tempo(clip.speed * rate as f64 / pitch);
+    f += &voice(touch, rate, skip);
+    f += &clip.volume();
+    f += &format!("aformat=sample_fmts=fltp:sample_rates={rate}:channel_layouts={layout}");
+    if touch.pan != 0 {
+        let side = touch.pan as f64 / 100.0;
+        f += &format!(",pan=stereo|c0={:.3}*c0|c1={:.3}*c1", (1.0 - side).min(1.0), (1.0 + side).min(1.0));
+    }
+    f
 }
 
 /// The filter against noise. It runs before the cut, so that it knows the noise when the sound starts.
@@ -337,8 +424,8 @@ fn clean(touch: &Touch) -> String {
     }
 }
 
-/// The filters for the tone, for even loudness and for the effect.
-fn voice(touch: &Touch, rate: u32) -> String {
+/// The filters for the tone, for even loudness and for the effect. The sound starts `at` seconds late.
+fn voice(touch: &Touch, rate: u32, at: f64) -> String {
     let mut f = String::new();
     // No filter may work above what the samples can hold.
     let hertz = |wish: f64| wish.min(rate as f64 * 0.42);
@@ -354,12 +441,7 @@ fn voice(touch: &Touch, rate: u32) -> String {
         let limit = 10f64.powf(-(8.0 + 22.0 * k) / 20.0);
         f += &format!("acompressor=threshold={limit:.4}:ratio={:.2}:attack=12:release=220:knee=6:makeup={:.3},", 1.5 + 4.5 * k, 10f64.powf((2.0 + 10.0 * k) / 20.0));
     }
-    let effect = EFFECTS.get(touch.effect).map_or("", |e| e.1);
-    if !effect.is_empty() {
-        f += effect;
-        f += ",";
-    }
-    f
+    f + &effects::sound(touch.effect, rate, at)
 }
 
 /// The most that a tone changes, in decibels.
@@ -376,7 +458,7 @@ fn curve(name: &str, x: f64) -> f64 {
 }
 
 /// How strong a sound is at one of its seconds, with its own fades and the transitions at both ends.
-/// Each transition comes with the seconds that it covers.
+/// Each transition comes with the seconds that it covers. Half of them are over the cut.
 pub fn strength(touch: &Touch, [before, after]: [(Option<Join>, f64); 2], own: f64, len: f64) -> f64 {
     let ramp = |now: f64, long: f64| if long > 0.0 { (now / long).clamp(0.0, 1.0) } else { 1.0 };
     let (rise, fall) = ((touch.rise as f64 / 10.0).min(len), (touch.fall as f64 / 10.0).min(len));
@@ -384,9 +466,9 @@ pub fn strength(touch: &Touch, [before, after]: [(Option<Join>, f64); 2], own: f
     for (side, now, first) in [(before, own, false), (after, len - own, true)] {
         let Some(join) = side.0 else { continue };
         if join.kind < OVERLAPS && side.1 > 0.0 {
-            k *= curve(if first { BLENDS[join.kind].1 } else { BLENDS[join.kind].2 }, now / side.1);
+            k *= curve(if first { BLENDS[join.kind].1 } else { BLENDS[join.kind].2 }, now / side.1 + 0.5);
         } else if join.kind == DIP {
-            k *= curve("qsin", ramp(now, dip(side.0, len)));
+            k *= curve("qsin", ramp(now, side.1 / 2.0));
         }
     }
     k
@@ -430,12 +512,12 @@ pub fn listen_all(items: &[Item], s: &Settings, cancel: &AtomicBool) -> Res<Hear
             let second = |own: f64| clip.start + if touch.back { clip.len - own } else { own } * clip.speed;
             let (x, y) = (second(a), second(b));
             let peak = loud_between(&waves[i], x.min(y), x.max(y))[0] as f64 * gain;
-            let own = (a + b) / 2.0;
+            let own = (a + b) / 2.0 - clip.head;
             let dim = if fade > 0.0 { ((t + step / 2.0) / fade).min((mix.end - t - step / 2.0) / fade).clamp(0.0, 1.0) } else { 1.0 };
-            *most = most.max((peak * strength(touch, mix.sides(i), own, clip.len) * dim).min(1.0) as f32);
+            *most = most.max((peak * strength(touch, mix.sides(i), own, clip.len - clip.head - clip.tail) * dim).min(1.0) as f32);
         }
     }
-    Ok(Heard { loud, seconds: mix.end, starts: mix.starts, ears: ears.into_iter().collect() })
+    Ok(Heard { loud, seconds: mix.end, starts: mix.places(), ears: ears.into_iter().collect() })
 }
 
 /// The merged sound for the player, from the second `from`. Each list of arguments is one FFmpeg, and they play
@@ -524,7 +606,7 @@ pub fn merge(job: &Job, items: &[Item]) -> Res<Option<String>> {
     let ears = ears(items, s, job.cancel, exact)?;
     let mix = Mix::new(items, s, &ears)?;
     let rate = streams.iter().map(|s| sample_rate(&s.line)).max().unwrap_or(48000).clamp(8000, 192_000);
-    let sides = items.iter().any(|i| i.touch.pan != 0);
+    let sides = items.iter().any(|i| i.touch.pan != 0 || effects::wide(i.touch.effect));
     let layout = if !sides && streams.iter().all(|s| channels(&s.line) == "mono") { "mono" } else { "stereo" };
     let deep = streams.iter().map(|s| depth(&s.line)).max().unwrap_or(16);
     let lossless = streams.iter().all(|s| is_lossless_audio(&s.codec));
@@ -556,7 +638,7 @@ pub fn merge(job: &Job, items: &[Item]) -> Res<Option<String>> {
         (a, graph) = mix.graph(runs[0].clone(), 0.0, rate, layout);
     }
     let count = a.iter().filter(|o| o.as_str() == "-i").count();
-    let marks = chapters(job, Flag::SoundChapters, &mut a, count, items, &mix.starts, mix.end)?;
+    let marks = chapters(job, Flag::SoundChapters, &mut a, count, items, &mix.places(), mix.end)?;
     graph += &format!(";[m]anull{}[o]", mix.ends(s, 0.0));
     a.extend(["-filter_complex".into(), graph, "-map".into(), "[o]".into()]);
     let codec = match (to, deep) {
@@ -635,8 +717,23 @@ mod tests {
         items[1].join = Some(Join { kind: SILENCE, way: 0, tenths: 15 });
         items[2].touch.speed = 200;
         let mix = Mix::new(&items, &Settings::default(), &known(&[("a", 10.0), ("b", 9.0)])).unwrap();
-        // The second sound gives at most half of itself.
-        assert_eq!((mix.over.clone(), mix.starts.clone(), mix.end), (vec![2.0, -1.5], vec![0.0, 8.0, 13.5], 18.5));
+        // The first sound has nothing after its end, so it ends 1.5 seconds earlier. The second one has 2 seconds
+        // before its start, and it starts 1.5 of them over the cut.
+        assert_eq!((mix.over.clone(), mix.starts.clone(), mix.end), (vec![3.0, -1.5], vec![0.0, 7.0, 14.0], 19.0));
+        assert_eq!((mix.clips[0].len, mix.clips[1].start, mix.places()), (10.0, 0.5, vec![0.0, 8.5, 14.0]));
+    }
+
+    #[test]
+    fn a_transition_moves_nothing_if_the_files_go_on() {
+        let mut items = vec![item("a", "0-5"), item("a", "20-23"), item("a", "8-12")];
+        items[0].join = Some(Join { kind: 0, way: 0, tenths: 20 });
+        items[1].join = Some(Join { kind: 0, way: 0, tenths: 90 });
+        items[2].touch.back = true;
+        let mix = Mix::new(&items, &Settings::default(), &known(&[("a", 60.0)])).unwrap();
+        // The second transition is as long as the shorter sound.
+        assert_eq!((mix.places(), mix.end, mix.over.clone()), (vec![0.0, 5.0, 8.0], 12.0, vec![2.0, 3.0]));
+        let part = |i: usize| (mix.clips[i].start, mix.clips[i].start + mix.clips[i].len);
+        assert_eq!([part(0), part(1), part(2)], [(0.0, 6.0), (19.0, 24.5), (8.0, 13.5)]);
     }
 
     #[test]
@@ -653,7 +750,7 @@ mod tests {
     fn strength_follows_the_fades() {
         let touch = Touch { rise: 20, ..Default::default() };
         let at = |own| (strength(&touch, [(None, 0.0), (Some(Join { kind: 1, way: 0, tenths: 40 }), 4.0)], own, 10.0) * 100.0).round();
-        assert_eq!([0.0, 1.0, 5.0, 8.0, 10.0].map(at), [0.0, 50.0, 100.0, 50.0, 0.0]);
+        assert_eq!([0.0, 1.0, 5.0, 9.0, 10.0].map(at), [0.0, 50.0, 100.0, 75.0, 50.0]);
     }
 
     #[test]
