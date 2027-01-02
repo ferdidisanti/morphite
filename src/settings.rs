@@ -62,6 +62,8 @@ pub enum Flag {
     SoundChapters,
     /// Shows Compare in the sidebar.
     Compare,
+    /// Buttons, sliders and drawings move.
+    Motion,
 }
 
 /// What the main window does with the files.
@@ -76,7 +78,7 @@ pub enum Tool {
     Compare,
 }
 
-const FLAGS: [(&str, bool); 31] = [
+const FLAGS: [(&str, bool); 32] = [
     ("quiet", false),
     ("strip_metadata", false),
     ("lossless_only", false),
@@ -108,6 +110,7 @@ const FLAGS: [(&str, bool); 31] = [
     ("editor_snap", true),
     ("merge_sound_chapters", true),
     ("compare", true),
+    ("motion", true),
 ];
 
 /// Settings that hold a number. Choices store the index of the option. The order matches `NUMS`.
@@ -240,7 +243,7 @@ const NUMS: [Range; 44] = [
     range("image_dim", 0, 95, 40, "%"),
     range("backdrop", 0, 1, 0, ""),
     range("tint", 0, 100, 45, "%"),
-    range("pattern", 0, 2, 1, ""),
+    range("pattern", 0, 2, 0, ""),
     range("pattern_strength", 5, 100, 35, "%"),
     range("panel_opacity", 0, 100, 85, "%"),
     range("radius", 0, 20, 12, " px"),

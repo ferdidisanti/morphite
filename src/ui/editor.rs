@@ -1,6 +1,7 @@
 //! The large preview of a merged PDF: the small pages at the side, the bar with the tools, the options, and what
 //! the user draws and writes on the pages.
 
+use super::art;
 use super::film::{Cut, Film};
 use super::gfx::{Align::*, Canvas, Color, Font::*, Rect, rect};
 use super::panel;
@@ -1778,8 +1779,8 @@ pub fn editor(c: &mut Canvas, s: &mut State, hits: &mut Hits) {
     let shown = s.settings.on(Flag::EditorPages) && many && c.w - right >= 560.0;
     let left = if shown { wish(s, Num::PagesWidth).min(c.w - right - 420.0) } else { 0.0 };
     // At the top the tools share the bar with the title and the buttons at both ends.
-    let start = if shown { left + 16.0 } else if many || film { 52.0 } else { 16.0 };
-    let end = if options { c.w - right - 52.0 } else { c.w - 230.0 };
+    let start = title_at(left, many || film);
+    let end = title_end(c, right);
     let title = c.measure(&panel::preview_name(s), Medium, 14.0) + super::merge::TITLE_MORE + 12.0;
     // The title needs room to be read and clicked.
     let least = title.min(150.0);
@@ -1837,6 +1838,32 @@ pub fn editor(c: &mut Canvas, s: &mut State, hits: &mut Hits) {
     let r = rect(((left + c.w - right - parts.w) / 2.0).round() - 5.0, c.h - below - HIGH - if film { 2.0 } else { 10.0 }, parts.w + 10.0, HIGH);
     plate(c, hits, r);
     tool_row(c, s, hits, &parts, r.x + 5.0, r.y + 5.0);
+}
+
+/// Where the name of the file starts: after the button that goes back, the one that shows the small pages, and the sign.
+pub fn title_at(pages: f32, button: bool) -> f32 {
+    let from = if button { 134.0 } else { 94.0 };
+    if pages > 0.0 { (pages + 12.0).max(from) } else { from }
+}
+
+/// Where the room for the name ends. Without the options, the button that makes the file is at the top.
+pub fn title_end(c: &Canvas, options: f32) -> f32 {
+    if options > 0.0 { c.w - options - 12.0 } else { c.w - 192.0 - EXPORT - 8.0 }
+}
+
+/// The width of that button.
+pub const EXPORT: f32 = 104.0;
+
+/// The button that goes back to the files.
+pub fn back(c: &mut Canvas, hits: &mut Hits) {
+    let r = rect(8.0, 8.0, 76.0, 28.0);
+    let hover = hits.add(r, Hit::Large(false));
+    let warm = c.ease_on("back", hover);
+    c.fill(r, small_radius(c), c.t.ink(0.07 + 0.08 * warm));
+    let ink = c.t.ink(DIM + (TEXT - DIM) * warm);
+    let x = r.x + 15.0 - 2.0 * warm;
+    c.lines(&[(x + 5.0, 17.0), (x, 22.0), (x + 5.0, 27.0)], 1.6, ink);
+    c.text("Files", rect(r.x + 28.0, r.y, 44.0, r.h), Medium, 13.0, Left, ink);
 }
 
 fn plate(c: &Canvas, hits: &mut Hits, r: Rect) {
@@ -2171,6 +2198,9 @@ pub enum Row {
     /// The effects of a sound (false) or of a picture, and the picture of the chosen one that the mouse can change.
     Effects(bool),
     Pad,
+    /// The curve of the tones, and the place of a clip in the frame.
+    Tones,
+    Spot,
     /// The button that takes the pauses out.
     Pauses,
     /// The types of transitions, the directions of the chosen one, and its two buttons.
@@ -2196,17 +2226,17 @@ impl Row {
     /// The same heights as in the details. The rows with nothing here give their own height when they are drawn.
     fn height(&self) -> f32 {
         match self {
-            Row::Merge(_) | Row::Part(_) | Row::Metadata | Row::PageColor | Row::OwnColor(_) | Row::Joins | Row::Effects(_) | Row::Pad | Row::Pauses | Row::Ways | Row::Note(_) => 0.0,
+            Row::Merge(_) | Row::Part(_) | Row::Metadata | Row::PageColor | Row::OwnColor(_) | Row::Joins | Row::Effects(_) | Row::Pad | Row::Tones | Row::Spot | Row::Pauses | Row::Ways | Row::Note(_) => 0.0,
             Row::Kinds(_) => 36.0 + 10.0,
             Row::Sample(_) => SAMPLE + 16.0,
             Row::Colors(count) | Row::Backdrop(count) => tiles_height(*count) + 12.0,
-            Row::Slider(_, dial) if !super::film::stops(*dial).is_empty() => 72.0,
-            Row::Slider(..) | Row::Number(..) => 58.0,
+            Row::Slider(_, dial) if !super::film::stops(*dial).is_empty() => 29.0 + art::LOW + 28.0,
+            Row::Slider(..) | Row::Number(..) => 29.0 + art::LOW + 13.0,
             Row::Pair(..) | Row::Takes | Row::Clear | Row::Font => 25.0 + 30.0 + 12.0,
             Row::Letters | Row::Acts | Row::JoinActs => 30.0 + 14.0,
             Row::Ends => 34.0 * 3.0 + 10.0,
             Row::Numbers => super::merge::SPOTS + 14.0,
-            Row::Switch(..) => 58.0,
+            Row::Switch(..) => 54.0 + 10.0,
             Row::Fact(..) => 30.0,
         }
     }
@@ -2239,7 +2269,7 @@ pub fn color_name(color: u32) -> String {
 }
 
 /// The value of a slider for a drawing.
-fn dial_text(s: &State, dial: Dial) -> String {
+pub fn dial_text(s: &State, dial: Dial) -> String {
     let value = s.dial(dial);
     match dial {
         Dial::Speed => return format!("{}x", value / 100.0),
@@ -2449,25 +2479,21 @@ fn draw_rows(c: &mut Canvas, s: &mut State, hits: &mut Hits, rows: &[Row], x: f3
                 mix_tile(c, hits, all[count - 1], Hit::PickPaint(Paint::Preview));
             }
             Row::Number(name, num) => {
-                label(c, name, y);
                 let (range, value) = (num.range(), s.settings.num(*num));
-                panel::number(c, hits, s, x + w, y + 24.0, &super::merge::shown(*num, value), Knob::Num(*num), false);
                 let part = (value - range.min) as f32 / (range.max - range.min) as f32;
-                panel::slider(c, hits, s, rect(x + 8.0, y + 34.0, w - 78.0, 4.0), &[part], 0, Knob::Num(*num));
+                art::named(c, s, hits, x, y, w, name, &super::merge::shown(*num, value), part, 0, art::LOW, Knob::Num(*num));
             }
             Row::Slider(name, dial) => {
-                label(c, name, y);
-                panel::number(c, hits, s, x + w, y + 24.0, &dial_text(s, *dial), Knob::Dial(*dial), false);
-                let track = rect(x + 8.0, y + 34.0, w - 78.0, 4.0);
+                let track = rect(x + 10.0, y + 29.0 + art::LOW, w - 20.0, 4.0);
                 let part = s.dial_part(*dial);
                 for (value, name) in super::film::stops(*dial) {
                     let at = super::film::part_of(*dial, *value);
                     let mark = track.x + track.w * at;
                     let here = (at - part).abs() < 0.004;
-                    c.fill(rect(mark - 0.75, track.y + 12.0, 1.5, 4.0), 0.75, c.t.ink(if here { TEXT } else { 0.3 }));
-                    c.text(name, rect(mark - 20.0, track.y + 17.0, 40.0, 14.0), Regular, 10.0, Center, c.t.ink(if here { TEXT } else { FAINT }));
+                    c.fill(rect(mark - 0.75, track.y + 2.0, 1.5, 4.0), 0.75, c.t.ink(if here { TEXT } else { 0.3 }));
+                    c.text(name, rect(mark - 20.0, track.y + 6.0, 40.0, 14.0), Regular, 10.0, Center, c.t.ink(if here { TEXT } else { FAINT }));
                 }
-                panel::slider(c, hits, s, track, &[part], 0, Knob::Dial(*dial));
+                art::named(c, s, hits, x, y, w, name, &dial_text(s, *dial), part, 0, art::LOW, Knob::Dial(*dial));
             }
             Row::Pair(name, items) => {
                 label(c, name, y);
@@ -2498,6 +2524,8 @@ fn draw_rows(c: &mut Canvas, s: &mut State, hits: &mut Hits, rows: &[Row], x: f3
             Row::Joins => y += super::film::joins(c, s, hits, x, y, w) + 10.0,
             Row::Effects(look) => y += super::tape::effects(c, s, hits, *look, x, y, w) + 12.0,
             Row::Pad => y += super::tape::pad(c, s, hits, x, y, w) + 12.0,
+            Row::Tones => y += art::tones(c, s, hits, x, y, w),
+            Row::Spot => y += art::spot(c, s, hits, x, y, w),
             Row::Pauses => y += super::tape::pauses(c, s, hits, x, y, w) + 14.0,
             Row::Ways => {
                 label(c, "Direction", y);
@@ -2585,9 +2613,7 @@ fn draw_rows(c: &mut Canvas, s: &mut State, hits: &mut Hits, rows: &[Row], x: f3
                 }
             }
             Row::Switch(name, about, flag) => {
-                c.text(name, rect(x, y, w - 50.0, 24.0), Regular, 12.5, Left, c.t.ink(DIM + 0.15));
-                toggle(c, hits, x + w, y + 2.0, s.settings.on(*flag), Hit::Toggle(*flag));
-                c.text(about, rect(x, y + 23.0, w, 20.0), Regular, 11.5, Left, c.t.ink(FAINT + 0.06));
+                art::switch(c, hits, x, y, w, super::merge::sign(*flag), name, about, s.settings.on(*flag), Hit::Toggle(*flag));
             }
             Row::Fact(name, value) => {
                 label(c, name, y);
@@ -2624,16 +2650,29 @@ fn options_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect) {
     let film = s.timed();
     // A video has its tabs right below the name of what they change.
     let title = match () {
-        _ if !film => "Options",
+        _ if !film => "PDF editor",
         _ if s.joint_now().is_some() && e.kind().is_none() && clip.is_none() => "Transition",
-        _ if clip.is_none() && e.kind().is_none() && e.tool == InkTool::Select => "Project",
+        _ if clip.is_none() && e.kind().is_none() && e.tool == InkTool::Select => if s.tape() { "Audio editor" } else { "Video editor" },
         _ if e.target().is_some() => one_name(e),
         _ => name,
     };
-    // In a narrow panel with large text, a long title gets smaller before it reaches the buttons.
-    let size = 14.0 * ((all.w - 192.0) / c.measure(title, Medium, 14.0)).min(1.0);
-    c.text(title, rect(all.x + 16.0, 8.0, 100.0, 28.0), Medium, size, Left, c.t.ink(TEXT));
+    // A narrow panel has room for one word. A long one gets smaller before it reaches the buttons.
+    let room = all.w - 218.0;
+    let title = if c.measure(title, Medium, 14.0) > room { title.trim_end_matches(" editor") } else { title };
+    let wide = c.measure(title, Medium, 14.0);
+    let mut left = all.x + 16.0;
+    // A long name takes the place of the sign.
+    if wide * 0.88 <= room {
+        art::badge(c, rect(all.x + 14.0, 11.0, 22.0, 22.0), s.tool, c.t.accent, 0.0);
+        left += 28.0;
+    }
+    let size = 14.0 * ((all.x + 44.0 + room - left) / wide).min(1.0);
+    c.text(title, rect(left, 8.0, 130.0, 28.0), Medium, size, Left, c.t.ink(TEXT));
     let mut area = rect(all.x, TITLE_HEIGHT, all.w, all.h - TITLE_HEIGHT);
+    // The button that makes the file has its own place below everything that scrolls.
+    let foot = super::home::export_height(s);
+    area.h -= foot;
+    super::home::export(c, s, hits, rect(area.x, area.y + area.h, area.w, foot));
     let top = if film { 14.0 } else { 42.0 };
     let tabs = if film { super::film::tabs(s) } else { (&[][..], 0) };
     if !tabs.0.is_empty() {

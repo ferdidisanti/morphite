@@ -2,10 +2,9 @@
 
 use super::editor::Do;
 use super::gfx::{Align::*, Canvas, Color, Font::*, Rect, rect};
-use super::state::{Choice, Confirm, Expected, FOLDER_ACTIONS, Hit, Knob, METHODS, Menu, MenuKind, Phase, Setup, State, Status, Task, ago, file_size, folder_name, less, quality_place, QUALITY_STEPS};
-use super::{gallery, panel};
+use super::state::{Choice, Confirm, FOLDER_ACTIONS, Hit, Knob, METHODS, Menu, MenuKind, Phase, Setup, State, Status, Task, ago, folder_name};
+use super::{art, panel};
 use crate::engine::engines;
-use crate::engine::options::{self, goal_text, place_of};
 use crate::engine::parts::Part;
 use crate::engine::setup::app_dir;
 use crate::formats::{Cat, Fmt, Quality, detect, quality};
@@ -24,7 +23,6 @@ pub mod glyph {
     pub const CONVERT: char = '\u{E8AB}';
     pub const COMPRESS: char = '\u{E73F}';
     pub const MERGE: char = '\u{E71B}';
-    pub const COMPARE: char = '\u{E89A}';
     pub const STOP: char = '\u{E71A}';
     pub const SEARCH: char = '\u{E721}';
     pub const CHECK: char = '\u{E73E}';
@@ -194,7 +192,7 @@ pub fn layout_button(c: &mut Canvas, hits: &mut Hits, r: Rect, right: bool, on: 
 }
 
 /// The select box. Returns its area.
-fn select_box(c: &mut Canvas, hits: &mut Hits, x: f32, y: f32, label: Option<&str>, open: bool, hit: Hit) -> Rect {
+pub fn select_box(c: &mut Canvas, hits: &mut Hits, x: f32, y: f32, label: Option<&str>, open: bool, hit: Hit) -> Rect {
     let text = label.unwrap_or("select");
     let width = c.measure(text, Medium, 15.0) + 44.0;
     let r = rect(x, y, width, 34.0);
@@ -211,7 +209,8 @@ pub fn button(c: &mut Canvas, hits: &mut Hits, right: f32, y: f32, text: &str, h
     let w = (c.measure(text, Regular, 12.5) + 26.0).min(240.0);
     let r = rect(right - w, y, w, 30.0);
     let hover = hits.add(r, hit);
-    c.fill(r, small_radius(c), c.t.ink(if hover { 0.14 } else { 0.08 }));
+    let warm = c.ease_on(("button", hit), hover);
+    c.fill(r, small_radius(c), c.t.ink(0.08 + 0.07 * warm));
     c.text(text, r.inset(10.0, 0.0), Regular, 12.5, Center, c.t.ink(TEXT));
     w
 }
@@ -219,10 +218,10 @@ pub fn button(c: &mut Canvas, hits: &mut Hits, right: f32, y: f32, text: &str, h
 pub fn toggle(c: &mut Canvas, hits: &mut Hits, right: f32, y: f32, on: bool, hit: Hit) {
     let r = rect(right - 36.0, y, 36.0, 20.0);
     let hover = hits.add(r.inset(-6.0, -6.0), hit);
-    let color = if on { c.t.accent } else { c.t.ink(if hover { 0.26 } else { 0.18 }) };
-    c.fill(r, 10.0, color);
-    let knob = if on { c.t.accent.contrast() } else { c.t.ink(0.85) };
-    c.circle(r.x + if on { 26.0 } else { 10.0 }, y + 10.0, 7.0, knob);
+    let part = c.ease_on(("toggle", hit), on);
+    c.fill(r, 10.0, c.t.ink(if hover { 0.26 } else { 0.18 }).blend(c.t.accent, part));
+    let knob = WHITE.alpha(0.85 + 0.15 * part);
+    c.circle(r.x + 10.0 + 16.0 * part, y + 10.0, if hover { 7.5 } else { 7.0 }, knob);
 }
 
 /// Draws the main window.
@@ -244,7 +243,8 @@ pub fn main_window(c: &mut Canvas, s: &mut State, maximized: bool, hits: &mut Hi
     s.editor.options = Rect::default();
 
     // Without room for both sides, the details stay.
-    let details = s.settings.on(Flag::Panel) && c.w >= PANEL_MIN + CENTER;
+    // Without files there is nothing to set.
+    let details = !s.files.is_empty() && s.settings.on(Flag::Panel) && c.w >= PANEL_MIN + CENTER;
     let used = if details { PANEL_MIN } else { 0.0 };
     let left = s.settings.on(Flag::Sidebar) && c.w >= used + SIDE_MIN + CENTER;
     // In a small window both get thinner before one of them goes away. The left one gives way first.
@@ -260,7 +260,7 @@ pub fn main_window(c: &mut Canvas, s: &mut State, maximized: bool, hits: &mut Hi
         noted.truncate(1);
     }
     let note_h = if noted.is_empty() { 0.0 } else { noted.len() as f32 * NOTE_ITEM + NOTE_END };
-    center(c, s, hits, rect(side, 0.0, right - side, c.h));
+    super::home::center(c, s, hits, rect(side, 0.0, right - side, c.h));
     s.panel_area = Rect::default();
     if details {
         let covered = if note_h > 0.0 { note_h + 20.0 } else { 0.0 };
@@ -317,8 +317,11 @@ pub fn main_window(c: &mut Canvas, s: &mut State, maximized: bool, hits: &mut Hi
                 c.t.ink = panel::preview_ink(c, s);
             }
         }
-        icon_button(c, hits, rect(end - 44.0, 8.0, 36.0, 28.0), glyph::REMOVE, 12.0, Hit::Large(false));
-    } else if s.page.is_none() {
+        // An editor has the button that goes back to the files.
+        if !s.edits() {
+            icon_button(c, hits, rect(end - 44.0, 8.0, 36.0, 28.0), glyph::REMOVE, 12.0, Hit::Large(false));
+        }
+    } else if s.page.is_none() && !s.files.is_empty() {
         layout_button(c, hits, rect(x - 44.0, 8.0, 36.0, 28.0), true, details, Hit::Toggle(Flag::Panel));
     }
     c.t.ink = ink;
@@ -502,8 +505,13 @@ pub fn setup_window(c: &mut Canvas, s: &State, hits: &mut Hits) {
         (Phase::Failed(_), false) => ("Morphite is not installed", ""),
         (Phase::Failed(_), true) => ("Some things are still there", ""),
     };
-    c.text(title, rect(x, 44.0, w, 34.0), Medium, 22.0, Center, c.t.ink(TEXT));
-    c.text(about, rect(x, 80.0, w, 22.0), Regular, 13.0, Center, c.t.ink(DIM));
+    let accent = c.t.accent;
+    c.shade(rect(0.0, 0.0, c.w, SETUP_TOP), 0.0, accent.alpha(0.20), accent.alpha(0.0));
+    art::logo(c, rect(x + 2.0, 38.0, 60.0, 60.0));
+    let (tx, tw) = (x + 80.0, w - 80.0);
+    let top = if about.is_empty() { 51.0 } else { 40.0 };
+    c.text(title, rect(tx, top, tw, 34.0), Medium, 22.0, Left, c.t.ink(TEXT));
+    c.text(about, rect(tx, 74.0, tw, 22.0), Regular, 13.0, Left, c.t.ink(DIM));
 
     let card = rect(x, SETUP_TOP, w, c.h - SETUP_TOP - 70.0);
     panel(c, card, 0.05);
@@ -596,50 +604,6 @@ pub fn folder_menu(c: &mut Canvas, s: &State, menu: &Menu, hits: &mut Hits) {
     }
 }
 
-/// Places the folders below the drop area in rows. The last one is the plus button.
-fn place_chips(c: &mut Canvas, names: &[String], width: f32) -> (Vec<Rect>, f32) {
-    let (mut x, mut y) = (0.0, 0.0);
-    let mut places = vec![];
-    for i in 0..=names.len() {
-        let w = if i < names.len() { (c.measure(&names[i], Regular, 12.5) + 44.0).min(200.0) } else { CHIP };
-        if x > 0.0 && x + w > width {
-            x = 0.0;
-            y += CHIP + 6.0;
-        }
-        places.push(rect(x, y, w, CHIP));
-        x += w + 6.0;
-    }
-    (places, y + CHIP)
-}
-
-const CHIP: f32 = 30.0;
-
-/// Draws the folders. A click picks one, a right click opens its menu, and dragging moves it.
-fn folder_chips(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, names: &[String], places: &[Rect]) {
-    for (i, place) in places.iter().enumerate() {
-        let r = rect(x + place.x, y + place.y, place.w, place.h);
-        let Some(name) = names.get(i) else {
-            let hover = hits.add(r, Hit::AddFolder);
-            c.fill(r, small_radius(c), c.t.ink(if hover { 0.12 } else { 0.05 }));
-            c.icon(glyph::ADD, r, 11.0, c.t.ink(if hover { TEXT } else { DIM }));
-            continue;
-        };
-        let selected = match i {
-            0 => s.out_dir().is_none(),
-            _ => s.out_dir().as_ref() == s.settings.folders.get(i - 1),
-        };
-        let hover = hits.add(r, Hit::Folder(i));
-        let held = s.folder_drag.as_ref().is_some_and(|d| d.moved && d.index == i);
-        c.fill(r, small_radius(c), if selected { c.t.accent.alpha(0.26) } else { c.t.ink(if hover { 0.12 } else { 0.05 }) });
-        if held {
-            c.stroke(r, small_radius(c), c.t.accent);
-        }
-        let ink = c.t.ink(if selected || hover { TEXT } else { DIM });
-        c.icon(glyph::FOLDER, rect(r.x + 9.0, r.y, 18.0, r.h), 13.0, ink);
-        c.text(name, rect(r.x + 33.0, r.y, r.w - 41.0, r.h), Regular, 12.5, Left, ink);
-    }
-}
-
 fn sidebar(c: &mut Canvas, s: &mut State, hits: &mut Hits, width: f32) {
     if width > 0.0 {
         let color = c.t.base.mix(if c.t.dark() { BLACK } else { c.t.ink }, if c.t.dark() { 0.25 } else { 0.04 });
@@ -647,63 +611,65 @@ fn sidebar(c: &mut Canvas, s: &mut State, hits: &mut Hits, width: f32) {
         if c.t.borders {
             c.fill(rect(width - 1.0, 0.0, 1.0, c.h), 0.0, c.t.ink(0.09));
         }
-        c.text("Morphite", rect(48.0, 8.0, width - 56.0, 28.0), Medium, 14.0, Left, c.t.ink(TEXT));
-
-        let mut y = 54.0;
-        let new = match s.tool {
-            Tool::Convert => "New conversion",
-            Tool::Compress => "New compression",
-            Tool::Merge => "New merge",
-            Tool::Compare => "New comparison",
-        };
-        side_row(c, hits, &mut y, 8.0, width, glyph::ADD, new, "", TEXT, Hit::New);
-        y += 10.0;
-        tool_lists(c, s, hits, y, width);
+        art::logo(c, rect(50.0, 11.0, 22.0, 22.0));
+        c.text("Morphite", rect(81.0, 8.0, width - 88.0, 28.0), Medium, 14.5, Left, c.t.ink(TEXT));
+        tool_lists(c, s, hits, 56.0, width);
     }
     layout_button(c, hits, rect(8.0, 8.0, 34.0, 28.0), false, width > 0.0, Hit::Toggle(Flag::Sidebar));
     let y = c.h - 42.0;
-    icon_button(c, hits, rect(8.0, y, 34.0, 30.0), glyph::SETTINGS, 15.0, Hit::Settings(0));
     if width > 0.0 {
-        icon_button(c, hits, rect(48.0, y, 34.0, 30.0), glyph::FOLDER, 15.0, Hit::OpenFolder);
+        icon_button(c, hits, rect(width - 42.0, y, 34.0, 30.0), glyph::FOLDER, 15.0, Hit::OpenFolder);
+        let r = rect(8.0, y, (c.measure("Settings", Regular, 13.0) + 48.0).min(width - 56.0), 30.0);
+        let hover = hits.add(r, Hit::Settings(0));
+        c.fill(r, small_radius(c), c.t.ink(0.10 * c.ease_on("settings", hover)));
+        let ink = c.t.ink(if hover { TEXT } else { DIM });
+        c.icon(glyph::SETTINGS, rect(r.x, r.y, 34.0, r.h), 15.0, ink);
+        c.text("Settings", rect(r.x + 36.0, r.y, r.w - 38.0, r.h), Regular, 13.0, Left, ink);
+    } else {
+        // Without the sidebar, the button is next to the one that brings it back.
+        icon_button(c, hits, rect(44.0, 8.0, 32.0, 28.0), glyph::SETTINGS, 14.0, Hit::Settings(0));
     }
 }
 
+/// The height of a tool in the sidebar.
+const TOOL_ROW: f32 = 54.0;
+
 /// Each tool with the files it made last. A list can fold away, and each file can leave it.
 fn tool_lists(c: &mut Canvas, s: &mut State, hits: &mut Hits, top: f32, width: f32) {
-    let shown = |tool: Tool, flag: Flag| s.tool == tool || s.settings.on(flag);
-    let tools: Vec<(Tool, char, &str, Option<Flag>)> = [
-        (Tool::Convert, glyph::CONVERT, "Convert", true),
-        (Tool::Compress, glyph::COMPRESS, "Compress", shown(Tool::Compress, Flag::Compress)),
-        (Tool::Merge, glyph::MERGE, "Merge", shown(Tool::Merge, Flag::Merge)),
-        (Tool::Compare, glyph::COMPARE, "Compare", shown(Tool::Compare, Flag::Compare)),
-    ]
-    .into_iter()
-    .filter(|t| t.3)
-    .map(|(tool, icon, name, _)| (tool, icon, name, super::state::fold_flag(tool)))
-    .collect();
+    let tools: Vec<(Tool, Option<Flag>)> = super::home::shown_tools(s).into_iter().map(|t| (t, super::state::fold_flag(t))).collect();
     let tools = &tools[..];
     let count = |s: &State, tool: Tool| s.recent.iter().filter(|r| r.tool == tool).count();
     // A list stays folded until it has a file.
     let open = |s: &State, tool: Tool, flag: Option<Flag>| flag.is_some_and(|f| !s.settings.on(f)) && count(s, tool) > 0;
-    let content: f32 = tools.iter().map(|t| 32.0 + if open(s, t.0, t.3) { count(s, t.0) as f32 * 30.0 + 8.0 } else { 0.0 }).sum();
+    let content: f32 = tools.iter().map(|t| TOOL_ROW + 4.0 + if open(s, t.0, t.1) { count(s, t.0) as f32 * 30.0 + 8.0 } else { 0.0 }).sum();
     let list = rect(0.0, top, width, (c.h - 52.0 - top).max(0.0));
     s.side_room = (content - list.h).max(0.0);
     s.side_scroll = s.side_scroll.clamp(0.0, s.side_room);
     c.clip(list);
     hits.range = Some((list.y, list.y + list.h));
     let mut y = top - s.side_scroll;
-    for &(tool, icon, name, flag) in tools {
+    for &(tool, flag) in tools {
         let chosen = s.tool == tool;
-        if chosen {
-            c.fill(rect(8.0, y, width - 16.0, 30.0), small_radius(c), c.t.accent.alpha(0.26));
-        }
         let over = matches!(hits.hover, Hit::Tool(t) | Hit::Fold(t) | Hit::ClearTool(t) if t == tool);
-        let fold = rect(width - 38.0, y + 3.0, 24.0, 24.0);
-        let clear = rect(fold.x - 26.0, y + 3.0, 24.0, 24.0);
+        let r = rect(8.0, y, width - 16.0, TOOL_ROW);
+        hits.add(r, Hit::Tool(tool));
+        let warm = c.ease_on(("tool", tool), over);
+        let on = c.ease_on(("chosen", tool), chosen);
+        let color = art::tool_color(s, tool);
+        c.fill(r, small_radius(c) + 2.0, c.t.ink(0.07 * warm * (1.0 - on)));
+        c.fill(r, small_radius(c) + 2.0, color.alpha(0.20 * on));
+        c.fill(rect(r.x, r.y + TOOL_ROW / 2.0 - 13.0 * on, 3.0, 26.0 * on), 1.5, color.alpha(on));
+        // While files are in work, the other tools wait.
+        let waits = !chosen && s.running.is_some();
+        let tile = if waits { color.mix(c.t.base, 0.6) } else { color };
+        art::badge(c, rect(r.x + 11.0, r.y + 11.0, 32.0, 32.0), tool, tile, warm);
+        let fold = rect(width - 38.0, y + 15.0, 24.0, 24.0);
+        let clear = rect(fold.x - 26.0, fold.y, 24.0, 24.0);
         let has = count(s, tool) > 0;
-        let room = if over && has { clear.x + 4.0 } else { fold.x + 4.0 };
-        let strength = if chosen { TEXT } else if s.running.is_some() { FAINT } else { DIM + 0.1 };
-        side_row(c, hits, &mut y, 8.0, if has { room } else { width }, icon, name, "", strength, Hit::Tool(tool));
+        let end = if has && over { clear.x } else if has { fold.x } else { r.x + r.w - 4.0 };
+        let left = r.x + 54.0;
+        c.text(art::tool_name(tool), rect(left, r.y + 8.0, end - left, 21.0), Medium, 13.5, Left, c.t.ink(if waits { FAINT } else { TEXT }));
+        c.text(art::tool_about(tool), rect(left, r.y + 27.0, end - left, 18.0), Regular, 11.5, Left, c.t.ink(if waits { 0.28 } else { FAINT + 0.08 }));
         if has {
             let hover = hits.add(fold, Hit::Fold(tool));
             if hover {
@@ -719,13 +685,15 @@ fn tool_lists(c: &mut Canvas, s: &mut State, hits: &mut Hits, top: f32, width: f
             }
             c.icon(glyph::REMOVE, clear, 9.0, c.t.ink(if hover { TEXT } else { DIM }));
         }
-        y += 2.0;
+        y += TOOL_ROW + 4.0;
         if !open(s, tool, flag) {
             continue;
         }
         for (i, r) in s.recent.iter().enumerate().filter(|r| r.1.tool == tool) {
             let name = r.path.file_name().unwrap_or_default().to_string_lossy();
-            let icon = detect(&r.path).map_or('\u{E8A5}', |f| category_icon(f.cat));
+            let format = detect(&r.path);
+            let icon = format.map_or('\u{E8A5}', |f| category_icon(f.cat));
+            let tint = format.map(|f| art::category_color(f.cat));
             let cross = rect(width - 36.0, y + 3.0, 24.0, 24.0);
             // The cross takes the place of the time while the mouse is on the row.
             let over = matches!(hits.hover, Hit::Recent(n) | Hit::Forget(n) if n == i);
@@ -734,7 +702,7 @@ fn tool_lists(c: &mut Canvas, s: &mut State, hits: &mut Hits, top: f32, width: f
             if over {
                 c.fill(rect(20.0, y, width - 28.0, 30.0), small_radius(c), c.t.ink(0.07));
             }
-            side_row(c, hits, &mut y, 20.0, row, icon, &name, &time, DIM, Hit::Recent(i));
+            side_row(c, hits, &mut y, 20.0, row, icon, tint, &name, &time, DIM, Hit::Recent(i));
             let hover = hits.add(cross, Hit::Forget(i));
             if hover {
                 c.fill(cross, 5.0, c.t.ink(0.12));
@@ -758,6 +726,7 @@ fn side_row(
     left: f32,
     width: f32,
     icon: char,
+    tint: Option<Color>,
     text: &str,
     note: &str,
     strength: f32,
@@ -767,134 +736,11 @@ fn side_row(
     if hits.add(r, hit) && !matches!(hit, Hit::Recent(_)) {
         c.fill(r, small_radius(c), c.t.ink(0.07));
     }
-    c.icon(icon, rect(r.x + 7.0, r.y, 20.0, r.h), 13.0, c.t.ink(strength));
+    c.icon(icon, rect(r.x + 7.0, r.y, 20.0, r.h), 13.0, tint.unwrap_or(c.t.ink(strength)));
     let note_w = if note.is_empty() { 0.0 } else { c.measure(note, Regular, 11.5) + 8.0 };
     c.text(text, rect(r.x + 34.0, r.y, r.w - 42.0 - note_w, r.h), Regular, 13.0, Left, c.t.ink(strength));
     c.text(note, rect(r.x + r.w - 8.0 - note_w, r.y, note_w, r.h), Regular, 11.5, Right, c.t.ink(FAINT));
     *y += 30.0;
-}
-
-/// The title, the sentence and the drop area.
-fn center(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
-    if s.compare() {
-        return super::compare::center(c, s, hits, area);
-    }
-    let some = !s.files.is_empty();
-    // Pictures use the space of a large window.
-    let w = (area.w - 48.0).min(if some { 900.0 } else { 580.0 });
-    let x = (area.x + (area.w - w) / 2.0).round();
-    let mut names = vec!["Original folder".to_string()];
-    names.extend(s.folder_names());
-    let (places, chips_h) = place_chips(c, &names, w);
-    // A low window gets a lower drop area.
-    let compress = s.compress();
-    let bar_h = if compress || s.merge() || s.bar_options() { 110.0 } else { 62.0 };
-    let mut rest = 46.0 + 20.0 + bar_h + 12.0 + 12.0 + chips_h + 32.0;
-    let mut room = c.h - TITLE_HEIGHT - rest - 8.0;
-    // In a low window the files need the place of the title.
-    let title = !some || room >= 250.0;
-    if !title {
-        rest -= 60.0;
-        room += 60.0;
-    }
-    let drop_h = if some { room.clamp(116.0, 900.0) } else { room.clamp(116.0, 168.0) };
-    let total = rest + drop_h;
-    let mut y = ((c.h - total) / 2.0).max(TITLE_HEIGHT).round();
-    if title {
-        let question = match s.tool {
-            Tool::Convert => "What should we convert?",
-            Tool::Compress => "What should we compress?",
-            Tool::Merge => "What should we merge?",
-            Tool::Compare => "What should we compare?",
-        };
-        c.text(question, rect(x, y, w, 46.0), Regular, 28.0, Center, c.t.ink(TEXT));
-        y += 66.0;
-    } else {
-        y += 6.0;
-    }
-
-    // The sentence: Convert [select] to [select], or Compress [select].
-    let line = rect(x, y, w, bar_h);
-    panel(c, line, 0.05);
-    let word = |c: &mut Canvas, x: f32, text: &str| {
-        let w = c.measure(text, Regular, 15.0);
-        c.text(text, rect(x, y + 14.0, w + 4.0, 34.0), Regular, 15.0, Left, c.t.ink(DIM));
-        x + w + 10.0
-    };
-    let source = s.source_label();
-    let menu_open = |s: &State, kind| s.menu.as_ref().is_some_and(|m| m.kind == kind);
-    let at = word(c, x + 18.0, tool_verb(s.tool));
-    let r = select_box(c, hits, at, y + 14.0, source.as_deref(), menu_open(s, MenuKind::Source), Hit::Source);
-    s.anchors.0 = r;
-    if compress {
-        let from = r.x + r.w + 10.0;
-        shrunk_size(c, s, rect(from, y + 14.0, (x + w - 62.0 - from).max(0.0), 34.0));
-        shrink_options(c, s, hits, rect(x + 14.0, y + 62.0, w - 28.0, 34.0));
-    } else {
-        let at = word(c, r.x + r.w + 10.0, if s.merge() { "into" } else { "to" });
-        let open = menu_open(s, MenuKind::Target);
-        s.anchors.1 = select_box(c, hits, at, y + 14.0, s.target.map(|t| t.name), open, Hit::Target);
-        if s.merge() {
-            super::merge::name_line(c, s, hits, rect(x + 14.0, y + 62.0, w - 28.0, 34.0));
-        } else if s.bar_options() {
-            convert_options(c, s, hits, rect(x + 14.0, y + 62.0, w - 28.0, 34.0));
-        }
-    }
-
-    let running = s.running.is_some();
-    let ready = running || s.can_start();
-    let go = rect(x + w - 48.0, y + 14.0, 34.0, 34.0);
-    let hover = hits.add(go, if running { Hit::Stop } else { Hit::Start }) && ready;
-    let (fill, ink) = if ready {
-        (if hover { c.t.accent.mix(c.t.ink, 0.15) } else { c.t.accent }, c.t.accent.contrast())
-    } else {
-        (c.t.ink(0.10), c.t.ink(FAINT))
-    };
-    c.circle(go.x + 17.0, go.y + 17.0, 17.0, fill);
-    let icon = match s.tool {
-        _ if running => glyph::STOP,
-        Tool::Convert => glyph::CONVERT,
-        Tool::Compress => glyph::COMPRESS,
-        Tool::Merge => glyph::MERGE,
-        Tool::Compare => glyph::COMPARE,
-    };
-    c.icon(icon, go, 15.0, ink);
-    if let Status::Working { progress, .. } = &s.status {
-        let track = rect(x + 14.0, y + bar_h - 2.5, w - 28.0, 2.0);
-        c.fill(rect(track.x, track.y, track.w * progress, 2.0), 1.0, c.t.accent);
-    }
-    y += bar_h + 12.0;
-
-    // The drop area.
-    let drop = rect(x, y, w, drop_h);
-    // Between the pictures a click would be a mistake, so the button adds more files.
-    let hover = !some && hits.add(drop, Hit::AddFiles) && !running;
-    c.fill(drop, c.t.radius, c.t.base.mix(c.t.ink, if hover { 0.08 } else { 0.035 }).alpha(c.t.panel));
-    c.dashes(drop, c.t.radius, if hover { c.t.accent } else { c.t.ink(0.24) });
-    let (mid, top) = (x + w / 2.0, y + (drop_h - 100.0) / 2.0);
-    if s.files.is_empty() {
-        drop_icon(c, mid, top, if hover { c.t.accent.mix(c.t.ink, 0.35) } else { c.t.ink(DIM) });
-        c.text("Drop files here", rect(x, top + 52.0, w, 24.0), Medium, 15.0, Center, c.t.ink(TEXT));
-        c.text("or click to choose them", rect(x, top + 76.0, w, 20.0), Regular, 12.5, Center, c.t.ink(FAINT));
-    } else {
-        gallery::gallery(c, s, hits, rect(x + 8.0, y + 12.0, w - 12.0, drop_h - 12.0 - 46.0));
-        let bar = y + drop_h - 38.0;
-        let count = s.files.len();
-        let size = file_size(s.sizes.iter().sum());
-        let text = format!("{count} file{}, {size}", if count == 1 { "" } else { "s" });
-        let mut end = x + w - 10.0;
-        if !running {
-            end -= button(c, hits, end, bar, "Clear", Hit::ClearFiles) + 8.0;
-            end -= button(c, hits, end, bar, "Add files", Hit::AddFiles) + 8.0;
-        }
-        c.text(&text, rect(x + 16.0, bar, end - x - 16.0, 30.0), Regular, 12.5, Left, c.t.ink(DIM));
-    }
-    y += drop_h + 12.0;
-
-    // Where files go, and what happened.
-    folder_chips(c, s, hits, x, y, &names, &places);
-    y += chips_h + 6.0;
-    status_line(c, s, hits, rect(x, y, w, 26.0));
 }
 
 /// What happened, or what the mouse is on.
@@ -925,86 +771,6 @@ pub fn status_line(c: &mut Canvas, s: &State, hits: &mut Hits, status: Rect) {
             c.text(text, status, Regular, 12.5, Center, ink);
         }
         Status::Failed(text) => c.text(text, status, Regular, 12.5, Center, c.t.status(WARM)),
-    }
-}
-
-/// The size of all files, and how small they get.
-fn shrunk_size(c: &mut Canvas, s: &State, r: Rect) {
-    let before: u64 = s.sizes.iter().sum();
-    let after = match (&s.last, s.expected) {
-        (Some(last), _) => last.after,
-        (_, Expected::About(bytes)) => bytes,
-        _ => return,
-    };
-    if after * 100 >= before * 99 {
-        return;
-    }
-    let small = format!("{} smaller", less(before, after));
-    let long = format!("{} to {}, {small}", file_size(before), file_size(after));
-    let text = if c.measure(&long, Regular, 13.0) < r.w { long } else { small };
-    if c.measure(&text, Regular, 13.0) < r.w {
-        c.text(&text, r, Regular, 13.0, Right, c.t.status(GREEN));
-    }
-}
-
-/// The second line of Compress: to a quality or to a size, with the slider for it.
-fn shrink_options(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect) {
-    let size = s.by_size();
-    let choices = [("Quality", !size, Hit::Set(Num::CompressBy, 0)), ("Max size", size, Hit::Set(Num::CompressBy, 1))];
-    segmented(c, hits, r.x, r.y + 2.0, &choices);
-    let x = r.x + segments_width(c, &choices) + 22.0;
-    let right = r.x + r.w;
-    let track = rect(x, r.y + 15.0, (right - 84.0 - x).max(40.0), 4.0);
-    if size {
-        let goal = options::Control::Goal;
-        let stops = s.stops(goal);
-        if stops.is_empty() {
-            let hint = rect(x, r.y, right - x, r.h);
-            return c.text("Add a file to choose its size", hint, Regular, 12.5, Left, c.t.ink(FAINT));
-        }
-        panel::slider(c, hits, s, track, &[place_of(&stops, s.goal())], stops.len() as i32 - 1, Knob::Option(goal));
-        panel::number(c, hits, s, right, r.y + 5.0, &goal_text(s.goal()), Knob::Option(goal), false);
-    } else {
-        if s.all_lossless() {
-            let hint = rect(x, r.y, right - x, r.h);
-            return c.text("Every pixel stays, so the quality has no effect", hint, Regular, 12.5, Left, c.t.ink(FAINT));
-        }
-        let (value, range, knob) = (s.settings.num(Num::Quality), Num::Quality.range(), Knob::Num(Num::Quality));
-        let text = value.to_string();
-        let part = (value - range.min) as f32 / (range.max - range.min) as f32;
-        panel::slider(c, hits, s, track, &[part], range.steps(), knob);
-        panel::number(c, hits, s, right, r.y + 5.0, &text, knob, false);
-    }
-}
-
-/// The second line of Convert: the quality or the size of the new files, with the slider for it.
-fn convert_options(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect) {
-    let size = s.settings.num(Num::ConvertBy) == 1;
-    let choices = [("Quality", !size, Hit::Set(Num::ConvertBy, 0)), ("Max size", size, Hit::Set(Num::ConvertBy, 1))];
-    segmented(c, hits, r.x, r.y + 2.0, &choices);
-    let x = r.x + segments_width(c, &choices) + 22.0;
-    let right = r.x + r.w;
-    let hint = rect(x, r.y, right - x, r.h);
-    let control = if size { options::Control::Limit } else { options::Control::Quality };
-    if let Some(reason) = s.bar_reason(control).filter(|_| !s.convert_open()) {
-        return c.text(&reason, hint, Regular, 12.5, Left, c.t.ink(FAINT));
-    }
-    let track = rect(x, r.y + 15.0, (right - 84.0 - x).max(40.0), 4.0);
-    if size {
-        let goal = options::Control::Goal;
-        let stops = s.stops(goal);
-        if stops.is_empty() {
-            let text = if s.files.is_empty() { "Add a file to choose its size" } else { "Choose the format to choose its size" };
-            return c.text(text, hint, Regular, 12.5, Left, c.t.ink(FAINT));
-        }
-        panel::slider(c, hits, s, track, &[place_of(&stops, s.goal())], stops.len() as i32 - 1, Knob::Option(goal));
-        panel::number(c, hits, s, right, r.y + 5.0, &goal_text(s.goal()), Knob::Option(goal), false);
-    } else {
-        let now = s.value(options::Control::Quality);
-        let text = if now == 0 { "100".to_string() } else { now.to_string() };
-        let knob = Knob::Option(options::Control::Quality);
-        panel::slider(c, hits, s, track, &[quality_place(if now > 0 { now } else { 100 })], QUALITY_STEPS, knob);
-        panel::number(c, hits, s, right, r.y + 5.0, &text, knob, false);
     }
 }
 
@@ -1108,7 +874,11 @@ pub fn format_menu(c: &mut Canvas, s: &State, menu: &Menu, hits: &mut Hits) {
         if hover && !selected {
             c.fill(r, 7.0, c.t.ink(0.07));
         }
-        c.icon(icon, r, 16.0, c.t.ink(if selected { TEXT } else if enabled { DIM } else { 0.18 }));
+        let color = if i == 0 { GOLD } else { art::category_color(Cat::ALL[i - 1]) };
+        let on = c.ease_on(("category", i), selected);
+        c.fill(r, 7.0, color.alpha(0.20 * on));
+        let ink = c.t.ink(if enabled { DIM } else { 0.18 });
+        c.icon(icon, r, 16.0, if selected || hover { c.t.status(color) } else { ink });
         if selected {
             c.fill(rect(RAIL - 4.0, y + 6.0, 3.0, 24.0), 1.5, c.t.accent);
         }
@@ -1136,7 +906,10 @@ pub fn format_menu(c: &mut Canvas, s: &State, menu: &Menu, hits: &mut Hits) {
         if i == menu.selected {
             c.fill(r, 7.0, c.t.ink(0.10));
         }
-        c.icon(category_icon(fmt.cat), rect(r.x + 8.0, r.y, 20.0, r.h), 14.0, c.t.ink(DIM));
+        let tile = rect(r.x + 6.0, r.y + (r.h - 24.0) / 2.0, 24.0, 24.0);
+        let color = art::category_color(fmt.cat);
+        c.fill(tile, 6.0, color.alpha(0.18));
+        c.icon(category_icon(fmt.cat), tile, 12.5, c.t.status(color));
         c.text(fmt.name, rect(r.x + 38.0, r.y, 90.0, r.h), Medium, 14.0, Left, c.t.ink(TEXT));
         let name_w = c.measure(fmt.name, Medium, 14.0);
         let chosen = if menu.kind == MenuKind::Source { source } else { s.target };
@@ -1204,7 +977,7 @@ fn details(c: &mut Canvas, menu: &Menu, fmt: Option<Fmt>, source: Option<Fmt>, r
     item(c, "Best for", fmt.best_for, ink);
     if target {
         let (level, how) = quality(source, fmt);
-        let color = c.t.status(if level == Quality::Lossy { WARM } else { GREEN });
+        let color = c.t.status(if level == Quality::Lossy { GOLD } else { GREEN });
         item(c, "Quality", level.label(), color);
         item(c, "What happens", how, ink);
     }
@@ -1226,9 +999,8 @@ pub fn segmented(c: &mut Canvas, hits: &mut Hits, x: f32, y: f32, items: &[(&str
         let w = c.measure(text, Regular, 12.5) + 24.0;
         let r = rect(at, y, w, 30.0);
         let hover = hits.add(r, *hit);
-        if *active {
-            c.fill(r, radius, c.t.accent.alpha(0.42));
-        }
+        let on = c.ease_on(("choice", hit), *active);
+        c.fill(r, radius, c.t.accent.alpha(0.42 * on));
         c.text(text, r, Regular, 12.5, Center, c.t.ink(if *active || hover { TEXT } else { DIM }));
         at += w;
     }
@@ -1256,9 +1028,8 @@ pub fn choices(c: &mut Canvas, hits: &mut Hits, x: f32, y: f32, w: f32, items: &
             let (text, active, hit) = items[i];
             let r = rect(left, at, sizes[i] + more, 30.0);
             let hover = hits.add(r, hit);
-            if active {
-                c.fill(r, radius, c.t.accent.alpha(0.42));
-            }
+            let on = c.ease_on(("choice", hit), active);
+            c.fill(r, radius, c.t.accent.alpha(0.42 * on));
             c.text(text, r, Regular, 12.5, Center, c.t.ink(if active || hover { TEXT } else { DIM }));
             left += r.w;
         }
@@ -1275,6 +1046,13 @@ enum Control {
     Slider(Num),
     Key(Action),
     Colors(Paint, &'static [u32]),
+    /// A small window with parts to click.
+    Window,
+    /// Small windows in the colors of the backgrounds.
+    Themes,
+    /// The top of the page of a tool.
+    Top(Tool),
+    About,
     Folder(Tool),
     Button(String, Hit),
     Text(String),
@@ -1292,14 +1070,31 @@ fn row(title: &'static str, about: &'static str, control: Control) -> Row {
     Row { title, about: about.into(), control }
 }
 
+/// The first card on the page of a tool. It has no title.
+fn hero(tool: Tool) -> (&'static str, Vec<Row>) {
+    ("", vec![row("", "", Control::Top(tool))])
+}
+
+impl Row {
+    fn height(&self) -> f32 {
+        match self.control {
+            Control::Window => 196.0,
+            Control::Themes => 44.0 + 2.0 * (THEME + 8.0) + 8.0,
+            Control::Top(_) => 92.0,
+            Control::About => 116.0,
+            _ => SETTING,
+        }
+    }
+}
+
+/// The height of the title above a group.
+fn group_height(title: &str) -> f32 {
+    if title.is_empty() { 6.0 } else { GROUP }
+}
+
 /// The word on the start button of a tool.
 pub fn tool_verb(tool: Tool) -> &'static str {
-    match tool {
-        Tool::Convert => "Convert",
-        Tool::Compress => "Compress",
-        Tool::Merge => "Merge",
-        Tool::Compare => "Compare",
-    }
+    art::tool_name(tool)
 }
 
 /// The page that shows FFmpeg and LibreOffice.
@@ -1329,7 +1124,8 @@ fn page_rows(s: &State, page: usize) -> Vec<(&'static str, Vec<Row>)> {
     match page {
         0 => vec![
             ("Layout", vec![
-                row("Sidebar", "New conversion and recent files", Toggle(Flag::Sidebar)),
+                row("Window", "Click a part to show or hide it", Window),
+                row("Sidebar", "The tools and the recent files", Toggle(Flag::Sidebar)),
                 row("Details panel", "Preview, options, expected size and file details", Toggle(Flag::Panel)),
                 row("Show Compress", "The tool that makes files smaller", Toggle(Flag::Compress)),
                 row("Show Merge", "The tool that joins files into one", Toggle(Flag::Merge)),
@@ -1400,7 +1196,7 @@ fn page_rows(s: &State, page: usize) -> Vec<(&'static str, Vec<Row>)> {
             let font = if set.font.is_empty() { "Windows default".into() } else { set.font.clone() };
             vec![
             ("Colors", vec![
-                row("Background", "", Colors(Paint::Background, BACKGROUNDS)),
+                row("Background", "", Themes),
                 row("Convert accent", "The color of Convert", Colors(Paint::Accent, ACCENTS)),
                 row("Compress accent", "The color of Compress", Colors(Paint::Compress, ACCENTS)),
                 row("Merge accent", "The color of Merge", Colors(Paint::Merge, ACCENTS)),
@@ -1416,6 +1212,7 @@ fn page_rows(s: &State, page: usize) -> Vec<(&'static str, Vec<Row>)> {
                 row("Borders", "Thin lines around panels", Toggle(Flag::Borders)),
             ]),
             ("Menus", vec![row("Blur behind menus", "Needs Windows transparency effects", Toggle(Flag::BlurMenus))]),
+            ("Motion", vec![row("Smooth motion", "Buttons and drawings move. It follows Windows if you turned its animations off", Toggle(Flag::Motion))]),
                 ("Text", vec![
                     row("Font", "Any font installed on this PC", Button(font, Hit::Fonts)),
                     row("Size", "", Slider(Num::TextSize)),
@@ -1425,6 +1222,7 @@ fn page_rows(s: &State, page: usize) -> Vec<(&'static str, Vec<Row>)> {
             ]
         }
         2 => vec![
+            hero(Tool::Convert),
             ("Formats", vec![
                 row("Lossless formats only", "Hides formats that lose data", Toggle(Flag::Lossless)),
                 row("Word, Excel and PowerPoint files", office_note(set), Choice(Num::Office, &["LibreOffice", "Microsoft Office"])),
@@ -1436,14 +1234,15 @@ fn page_rows(s: &State, page: usize) -> Vec<(&'static str, Vec<Row>)> {
             ("New files", vec![row("Save converted files to", "", Folder(Tool::Convert))]),
         ],
         3 => vec![
+            hero(Tool::Compress),
             ("Compress to", vec![
                 row("Aim", "Max size keeps each file under a limit", Choice(Num::CompressBy, &["Quality", "Max size"])),
                 row("Compression quality", "Lower numbers make smaller files", Slider(Num::Quality)),
             ]),
             ("Method", vec![
-                row("JPG", "Optimize keeps every pixel and saves less", Choice(Num::JpgMethod, METHODS[0].choices)),
-                row("PNG", "Fewer colors follows the quality", Choice(Num::PngMethod, METHODS[1].choices)),
-                row("WebP", "Lossless keeps every pixel", Choice(Num::WebpMethod, METHODS[2].choices)),
+                row("JPG", "\"Same pixels\" loses nothing and saves less", Choice(Num::JpgMethod, METHODS[0].choices)),
+                row("PNG", "\"Same pixels\" loses nothing and saves less", Choice(Num::PngMethod, METHODS[1].choices)),
+                row("WebP", "\"Same pixels\" loses nothing and saves less", Choice(Num::WebpMethod, METHODS[2].choices)),
                 row("Video", "AV1 makes the smallest files and takes the longest", Choice(Num::VideoCodec, METHODS[3].choices)),
             ]),
             ("Start", vec![row("Compress at once", "Start as soon as you add files", Toggle(Flag::CompressStart))]),
@@ -1453,12 +1252,7 @@ fn page_rows(s: &State, page: usize) -> Vec<(&'static str, Vec<Row>)> {
             ]),
         ],
         4 => vec![
-            ("What it joins", vec![
-                row("Pages", "PDFs, pictures and documents become one PDF", Text("PDF".into())),
-                row("Videos", "Copied if all videos match, otherwise encoded once", Text("Same format".into())),
-                row("Audio", "Copied if all files match, otherwise encoded once", Text("Same format".into())),
-            ]),
-            ("Order", vec![row("Left to right", "Drag a file, or move the selected one with Alt+Left and Alt+Right", Text("".into()))]),
+            hero(Tool::Merge),
             ("New files", vec![row("Save merged files to", "Without a name of your own, photo.jpg becomes photo-merged.pdf", Folder(Tool::Merge))]),
         ],
         PROGRAMS => {
@@ -1495,8 +1289,9 @@ fn page_rows(s: &State, page: usize) -> Vec<(&'static str, Vec<Row>)> {
             ]
         }
         _ => {
-            vec![("Morphite", vec![
-                row("Version", "MIT license", Text(env!("CARGO_PKG_VERSION").into())),
+            vec![("", vec![
+                row("", "", About),
+                row("License", "Free and open source. Anyone can read and change the code", Text("MIT".into())),
                 row("Design", "Inspired by CapCut (video editor), T3 Code (menus) and Eagle (file view)", Text("".into())),
                 row("Privacy", "It goes online only when you click Install for a program", Text("Works offline".into())),
             ])]
@@ -1554,7 +1349,7 @@ pub struct Found {
 
 /// Other words that people may type for a row.
 const ALSO: &[(&str, &str)] = &[
-    ("Background", "colour theme dark light"),
+    ("Background", "colour theme dark light color"),
     ("Convert accent", "colour theme highlight"),
     ("Text", "colour"),
     ("Type", "colour wallpaper picture transparent blur mica"),
@@ -1562,6 +1357,8 @@ const ALSO: &[(&str, &str)] = &[
     ("Color behind it", "colour background large preview editor"),
     ("Opacity of the color", "transparency background large preview editor"),
     ("Style", "pattern background"),
+    ("Smooth motion", "animation animations movement"),
+    ("Window", "hide show tools"),
     ("Interface size", "scale bigger smaller"),
     ("Sidebar", "hide show"),
     ("Details panel", "hide show preview"),
@@ -1570,7 +1367,6 @@ const ALSO: &[(&str, &str)] = &[
     ("Compress accent", "colour theme highlight"),
     ("Merge accent", "colour theme highlight"),
     ("Show Merge", "hide tool sidebar join combine"),
-    ("Pages", "merge join combine pdf"),
     ("Save merged files to", "folder output location destination"),
     ("Compression quality", "smaller size"),
     ("JPG", "method lossless optimize jpegtran"),
@@ -1599,13 +1395,14 @@ pub fn find_rows(s: &State) -> Vec<Found> {
     for (page, (_, name)) in PAGES.iter().enumerate() {
         let mut y = 10.0;
         for (group, rows) in page_rows(s, page) {
-            y += GROUP;
+            y += group_height(group);
             for item in rows {
+                let height = item.height();
                 let title = item.title.to_lowercase();
                 let also = ALSO.iter().find(|a| a.0 == item.title).map_or("", |a| a.1);
                 let choices = if let Control::Choice(_, names) = &item.control { names.join(" ") } else { String::new() };
                 let all = format!("{title} {name} {group} {} {also} {choices}", item.about).to_lowercase();
-                if words.iter().all(|w| all.contains(w)) {
+                if !title.is_empty() && words.iter().all(|w| all.contains(w)) {
                     let rank = match () {
                         _ if title.starts_with(&query) => 0,
                         _ if words.iter().all(|w| title.contains(w)) => 1,
@@ -1613,7 +1410,7 @@ pub fn find_rows(s: &State) -> Vec<Found> {
                     };
                     found.push((rank, Found { page, group, title: item.title, y }));
                 }
-                y += SETTING;
+                y += height;
             }
             y += 16.0;
         }
@@ -1698,7 +1495,9 @@ fn settings_window(c: &mut Canvas, s: &mut State, hits: &mut Hits) {
     c.clip(r);
     c.fill(r, 0.0, BLACK.alpha(0.5));
     c.unclip();
-    c.fill(r, c.t.radius, c.t.base.mix(c.t.ink, 0.02).alpha(c.t.panel.max(0.86)));
+    // Black behind a light window would make it grey.
+    let solid = if c.t.dark() { c.t.panel.max(0.86) } else { 1.0 };
+    c.fill(r, c.t.radius, c.t.base.mix(c.t.ink, 0.02).alpha(solid));
     c.stroke(r, c.t.radius, c.t.ink(0.14));
     c.fill(rect(r.x + NAV, r.y, 1.0, r.h), 0.0, c.t.ink(0.08));
 
@@ -1709,8 +1508,16 @@ fn settings_window(c: &mut Canvas, s: &mut State, hits: &mut Hits) {
         let step = ((r.h - 62.0) / PAGES.len() as f32).min(37.0);
         for (i, (icon, name)) in PAGES.iter().enumerate() {
             let item = rect(r.x + 10.0, y, NAV - 20.0, step - 3.0);
+            let old = c.t.accent;
+            if let Some(tool) = page_tool(i) {
+                c.t.accent = art::tool_color(s, tool);
+            }
             let ink = nav_item(c, hits, item, i == page, Hit::Settings(i));
-            c.icon(*icon, rect(item.x + 8.0, y, 20.0, item.h), 14.0, ink);
+            c.t.accent = old;
+            match page_tool(i) {
+                Some(tool) => art::badge(c, rect(item.x + 8.0, y + (item.h - 20.0) / 2.0, 20.0, 20.0), tool, art::tool_color(s, tool), 0.0),
+                None => c.icon(*icon, rect(item.x + 8.0, y, 20.0, item.h), 14.0, ink),
+            }
             c.text(name, rect(item.x + 38.0, y, item.w - 42.0, item.h), Regular, 13.5, Left, ink);
             y += step;
         }
@@ -1742,8 +1549,13 @@ fn settings_window(c: &mut Canvas, s: &mut State, hits: &mut Hits) {
 
     let view = rect(r.x + NAV + 1.0, r.y + 53.0, r.w - NAV - 2.0, r.h - 54.0);
     let groups = page_rows(s, page);
-    let rows: usize = groups.iter().map(|g| g.1.len()).sum();
-    let content = rows as f32 * SETTING + groups.len() as f32 * (GROUP + 16.0) + 12.0;
+    let rows: f32 = groups.iter().flat_map(|g| &g.1).map(Row::height).sum();
+    let content = rows + groups.iter().map(|g| group_height(g.0) + 16.0).sum::<f32>() + 12.0;
+    // The page of a tool has the color of the tool.
+    let old = c.t.accent;
+    if let Some(tool) = page_tool(page) {
+        c.t.accent = art::tool_color(s, tool);
+    }
     s.page_room = (content - view.h).max(0.0);
     s.page_scroll = s.page_scroll.clamp(0.0, s.page_room);
     c.clip(view);
@@ -1751,8 +1563,8 @@ fn settings_window(c: &mut Canvas, s: &mut State, hits: &mut Hits) {
     let mut y = view.y + 10.0 - s.page_scroll;
     for (title, rows) in groups {
         c.text(title, rect(x, y, inner, 36.0), Medium, 13.5, Left, c.t.ink(TEXT));
-        y += GROUP;
-        let card = rect(x, y, inner, rows.len() as f32 * SETTING);
+        y += group_height(title);
+        let card = rect(x, y, inner, rows.iter().map(Row::height).sum());
         c.fill(card, c.t.radius, c.t.ink(0.03));
         if c.t.borders {
             c.stroke(card, c.t.radius, c.t.ink(0.10));
@@ -1762,13 +1574,14 @@ fn settings_window(c: &mut Canvas, s: &mut State, hits: &mut Hits) {
                 c.fill(rect(x, y, inner, 1.0), 0.0, c.t.ink(0.07));
             }
             if s.find.mark == Some((title, item.title)) {
-                c.fill(rect(x, y, inner, SETTING).inset(4.0, 4.0), small_radius(c), c.t.accent.alpha(0.20));
+                c.fill(rect(x, y, inner, item.height()).inset(4.0, 4.0), small_radius(c), c.t.accent.alpha(0.20));
             }
-            setting(c, s, hits, rect(x + 16.0, y, inner - 32.0, SETTING), item);
-            y += SETTING;
+            setting(c, s, hits, rect(x + 16.0, y, inner - 32.0, item.height()), item);
+            y += item.height();
         }
         y += 16.0;
     }
+    c.t.accent = old;
     hits.range = None;
     c.unclip();
     scroll_bar(c, view, content, s.page_scroll);
@@ -1779,7 +1592,22 @@ fn setting(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect, item: &Row) 
     let y = r.y + (r.h - 30.0) / 2.0;
     let before = hits.areas.len();
     let edge;
+    // The rows about one tool begin with its sign.
+    let sign = match item.control {
+        Control::Toggle(Flag::Compress) => Some(Tool::Compress),
+        Control::Toggle(Flag::Merge) => Some(Tool::Merge),
+        Control::Toggle(Flag::Compare) => Some(Tool::Compare),
+        Control::Colors(Paint::Accent, _) => Some(Tool::Convert),
+        Control::Colors(Paint::Compress, _) => Some(Tool::Compress),
+        Control::Colors(Paint::Merge, _) => Some(Tool::Merge),
+        Control::Colors(Paint::Compare, _) => Some(Tool::Compare),
+        _ => None,
+    };
     match &item.control {
+        Control::Window => edge = window_map(c, s, hits, r),
+        Control::Themes => return themes(c, s, hits, r, item.title),
+        Control::Top(tool) => return tool_top(c, s, r, *tool),
+        Control::About => return about_top(c, r),
         Control::Toggle(flag) => {
             toggle(c, hits, right, y + 5.0, s.settings.on(*flag), Hit::Toggle(*flag));
             edge = right - 36.0;
@@ -1795,28 +1623,34 @@ fn setting(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect, item: &Row) 
             let range = num.range();
             let value = s.next_zoom.filter(|_| *num == Num::Zoom).unwrap_or(s.settings.num(*num));
             let w = (r.w * 0.36).clamp(90.0, 190.0);
-            let track = rect(right - 66.0 - w, y + 13.0, w, 4.0);
+            let track = rect(right - 66.0 - w, y - 2.0, w, 34.0);
             let part = (value - range.min) as f32 / (range.max - range.min) as f32;
             let steps = if range.step > 1 { range.steps() } else { 0 };
-            panel::slider(c, hits, s, track, &[part], steps, Knob::Num(*num));
+            let knob = Knob::Num(*num);
+            art::drawn(c, hits, s, track, art::look_of(s, knob), part, steps, knob);
             panel::number(c, hits, s, right, y + 3.0, &range.show(value), Knob::Num(*num), false);
             edge = track.x - 8.0;
         }
         Control::Key(action) => {
             let recording = s.recording == Some(*action);
             let text = if recording { "Press the new keys".into() } else { s.settings.keys.name(*action) };
-            let w = (c.measure(&text, Medium, 12.0) + 24.0).max(64.0);
-            edge = right - w;
-            let r = rect(edge, y + 1.0, w, 28.0);
-            let hover = hits.add(r, Hit::Record(*action));
-            let fill = if recording { c.t.accent.alpha(0.3) } else { c.t.ink(if hover { 0.14 } else { 0.07 }) };
-            c.fill(r, small_radius(c), fill);
-            if recording {
-                c.stroke(r, small_radius(c), c.t.accent);
-            }
             let set = s.settings.keys.get(*action).key != 0;
-            let ink = c.t.ink(if recording || hover { TEXT } else if set { DIM + 0.12 } else { FAINT });
-            c.text(&text, r, Medium, 12.0, Center, ink);
+            edge = if set && !recording {
+                key_caps(c, hits, right, y + 1.0, &text, Hit::Record(*action))
+            } else {
+                let w = (c.measure(&text, Medium, 12.0) + 24.0).max(64.0);
+                let r = rect(right - w, y + 1.0, w, 28.0);
+                let hover = hits.add(r, Hit::Record(*action));
+                let radius = small_radius(c);
+                if recording {
+                    c.fill(r, radius, c.t.accent.alpha(0.3));
+                    c.stroke(r, radius, c.t.accent);
+                } else {
+                    c.dashes(r, radius, c.t.ink(if hover { 0.4 } else { 0.2 }));
+                }
+                c.text(&text, r, Medium, 12.0, Center, c.t.ink(if recording || hover { TEXT } else { FAINT }));
+                r.x
+            };
         }
         Control::Colors(paint, list) => {
             use super::editor::{auto_tile, color_tile, mix_tile};
@@ -1873,6 +1707,14 @@ fn setting(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect, item: &Row) 
         hits.areas.truncate(before);
         hits.add(rect(r.x - 16.0, r.y, r.w + 32.0, r.h), Hit::Toggle(*flag));
     }
+    let r = if let Some(tool) = sign {
+        let shown = if let Control::Toggle(flag) = &item.control { c.ease_on((flag, "sign"), s.settings.on(*flag)) } else { 1.0 };
+        let color = art::tool_color(s, tool);
+        art::badge(c, rect(r.x, r.y + (r.h - 26.0) / 2.0, 26.0, 26.0), tool, c.t.ink.mix(c.t.base, 0.7).blend(color, shown), 0.0);
+        rect(r.x + 38.0, r.y, r.w - 38.0, r.h)
+    } else {
+        r
+    };
     let w = edge - r.x - 12.0;
     if item.about.is_empty() {
         c.text(item.title, rect(r.x, r.y, w, r.h), Regular, 13.5, Left, c.t.ink(TEXT));
@@ -1880,6 +1722,157 @@ fn setting(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect, item: &Row) 
         c.text(item.title, rect(r.x, r.y + 8.0, w, 21.0), Regular, 13.5, Left, c.t.ink(TEXT));
         c.text(&item.about, rect(r.x, r.y + 28.0, w, 19.0), Regular, 11.5, Left, c.t.ink(FAINT + 0.06));
     }
+}
+
+/// The tool that a page of the settings is about.
+fn page_tool(page: usize) -> Option<Tool> {
+    [Tool::Convert, Tool::Compress, Tool::Merge].get(page.checked_sub(2)?).copied()
+}
+
+/// A picture of the window. A click on a part shows or hides it. Returns the left edge.
+fn window_map(c: &Canvas, s: &State, hits: &mut Hits, r: Rect) -> f32 {
+    let (w, h) = ((r.w * 0.58).min(312.0), r.h - 28.0);
+    let all = rect(r.x + r.w - w, r.y + 14.0, w, h);
+    let accent = c.t.accent.alpha(1.0);
+    let set = &s.settings;
+    let part = |hits: &mut Hits, r: Rect, flag: Flag| {
+        let hover = hits.add(r, Hit::Toggle(flag));
+        let (on, warm) = (c.ease_on((flag, "map"), set.on(flag)), c.ease_on((flag, "map warm"), hover));
+        c.fill(r, 6.0, c.t.ink((0.05 + 0.03 * warm) * on).blend(accent.alpha(0.20 + 0.10 * warm), on * 0.8));
+        if on < 0.5 {
+            c.dashes(r, 6.0, c.t.ink(0.22 + 0.3 * warm));
+        }
+        on
+    };
+    c.fill(all, 9.0, c.t.base.alpha(1.0));
+    c.stroke(all, 9.0, c.t.ink(0.16));
+    let inside = all.inset(7.0, 7.0);
+    let side = inside.w * 0.27;
+    let (left, right) = (rect(inside.x, inside.y, side, inside.h), rect(inside.x + inside.w - side, inside.y, side, inside.h));
+    let shown = part(hits, left, Flag::Sidebar);
+    let step = ((inside.h - 16.0) / 4.0).min(32.0);
+    let size = (step - 9.0).min(20.0);
+    for (i, tool) in art::TOOLS.into_iter().enumerate() {
+        let flag = [None, Some(Flag::Compress), Some(Flag::Merge), Some(Flag::Compare)][i];
+        let line = rect(left.x + 3.0, left.y + 8.0 + i as f32 * step, side - 6.0, step);
+        let on = flag.is_none_or(|f| set.on(f));
+        let hover = flag.is_some_and(|f| hits.add(line, Hit::Toggle(f)));
+        let lit = c.ease_on((i, "map tool"), on) * (0.35 + 0.65 * shown);
+        if hover {
+            c.fill(line, 5.0, c.t.ink(0.12));
+        }
+        let color = c.t.ink.mix(c.t.base, 0.75).blend(art::tool_color(s, tool), lit);
+        art::badge(c, rect(line.x + 5.0, line.y + (step - size) / 2.0, size, size), tool, color, 0.0);
+        c.fill(rect(line.x + size + 11.0, line.y + step / 2.0 - 2.0, (line.w - size - 18.0).max(4.0), 4.0), 2.0, c.t.ink(0.10 + 0.32 * lit));
+    }
+    let shown = part(hits, right, Flag::Panel);
+    let ink = c.t.ink(0.12 + 0.24 * shown);
+    c.fill(rect(right.x + 7.0, right.y + 8.0, right.w - 14.0, right.h * 0.32), 4.0, ink);
+    for i in 0..4 {
+        let y = right.y + right.h * 0.32 + 20.0 + i as f32 * 14.0;
+        c.fill(rect(right.x + 7.0, y, (right.w - 14.0) * [0.9, 0.6, 0.8, 0.5][i], 4.0), 2.0, ink);
+    }
+    let middle = rect(left.x + side + 7.0, inside.y, inside.w - 2.0 * side - 14.0, inside.h);
+    c.fill(rect(middle.x, middle.y + 4.0, middle.w, middle.h - 32.0), 6.0, c.t.ink(0.05));
+    c.fill(rect(middle.x + middle.w * 0.3, middle.y + middle.h - 18.0, middle.w * 0.7, 14.0), 5.0, accent);
+    all.x
+}
+
+/// The height of a theme with its name.
+const THEME: f32 = 80.0;
+
+/// The backgrounds as small windows. The last one opens the color dialog of Windows.
+fn themes(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect, title: &str) {
+    const NAMES: [&str; 8] = ["Night", "Graphite", "Navy", "Forest", "Wine", "Coffee", "Paper", "White"];
+    c.text(title, rect(r.x, r.y + 8.0, r.w, 28.0), Regular, 13.5, Left, c.t.ink(TEXT));
+    let now = s.settings.paint(Paint::Background);
+    let own = !BACKGROUNDS.contains(&now);
+    let wide = (r.w + 10.0) / 5.0 - 10.0;
+    for i in 0..=BACKGROUNDS.len() {
+        let r = rect(r.x + (i % 5) as f32 * (wide + 10.0), r.y + 44.0 + (i / 5) as f32 * (THEME + 8.0), wide, THEME - 22.0);
+        let last = i == BACKGROUNDS.len();
+        let on = if last { own } else { now == BACKGROUNDS[i] };
+        let hit = if last { Hit::PickPaint(Paint::Background) } else { Hit::Paint(Paint::Background, BACKGROUNDS[i]) };
+        let hover = hits.add(rect(r.x, r.y, r.w, THEME), hit);
+        let (lit, warm) = (c.ease_on((i, "theme"), on), c.ease_on((i, "theme warm"), hover));
+        if last && !own {
+            c.dashes(r, 8.0, c.t.ink(0.22 + 0.3 * warm));
+            c.icon(glyph::ADD, r, 13.0, c.t.ink(DIM + 0.2 * warm));
+        } else {
+            let color = Color::rgb(if last { now } else { BACKGROUNDS[i] });
+            let ink = color.contrast();
+            c.fill(r, 8.0, color);
+            c.fill(rect(r.x + 5.0, r.y + 5.0, r.w * 0.26, r.h - 10.0), 4.0, ink.alpha(0.10));
+            for (k, tool) in art::TOOLS.into_iter().enumerate() {
+                c.circle(r.x + 5.0 + r.w * 0.13, r.y + 13.0 + k as f32 * (r.h - 26.0) / 3.0, 2.6, art::tool_color(s, tool));
+            }
+            let x = r.x + r.w * 0.26 + 13.0;
+            let room = r.x + r.w - 8.0 - x;
+            c.fill(rect(x, r.y + 10.0, room * 0.75, 4.0), 2.0, ink.alpha(0.75));
+            c.fill(rect(x, r.y + 19.0, room * 0.5, 4.0), 2.0, ink.alpha(0.30));
+            c.fill(rect(x + room * 0.4, r.y + r.h - 17.0, room * 0.6, 9.0), 3.5, c.t.accent.alpha(1.0));
+        }
+        c.stroke(r, 8.0, c.t.ink(0.14 + 0.16 * warm).blend(c.t.accent.alpha(1.0), lit));
+        if on {
+            c.stroke(rect(r.x - 1.0, r.y - 1.0, r.w + 2.0, r.h + 2.0), 9.0, c.t.accent);
+        }
+        let name = if last { "Your own" } else { NAMES[i] };
+        c.text(name, rect(r.x, r.y + r.h + 2.0, r.w, 18.0), if on { Medium } else { Regular }, 11.5, Center, c.t.ink(if on || hover { TEXT } else { DIM }));
+    }
+}
+
+/// The sign of a tool with its name, on top of its page.
+fn tool_top(c: &mut Canvas, s: &State, r: Rect, tool: Tool) {
+    let color = art::tool_color(s, tool);
+    c.shade(rect(r.x - 16.0, r.y, r.w + 32.0, r.h), c.t.radius, color.alpha(0.22), color.alpha(0.05));
+    art::badge(c, rect(r.x + 4.0, r.y + 22.0, 48.0, 48.0), tool, color, 0.0);
+    c.text(art::tool_name(tool), rect(r.x + 68.0, r.y + 21.0, r.w - 68.0, 27.0), Medium, 18.0, Left, c.t.ink(TEXT));
+    let about = match tool {
+        Tool::Convert => "Turns a file into another format",
+        Tool::Compress => "Makes files smaller and keeps their format",
+        Tool::Merge => "Joins pages into a PDF, and videos or sounds into one file",
+        Tool::Compare => "Shows two files next to each other",
+    };
+    c.text(about, rect(r.x + 68.0, r.y + 47.0, r.w - 68.0, 20.0), Regular, 12.5, Left, c.t.ink(DIM + 0.1));
+}
+
+/// The logo with the name and the version.
+fn about_top(c: &mut Canvas, r: Rect) {
+    let accent = c.t.accent;
+    c.shade(rect(r.x - 16.0, r.y, r.w + 32.0, r.h), c.t.radius, accent.alpha(0.20), accent.alpha(0.04));
+    art::logo(c, rect(r.x + 4.0, r.y + 24.0, 68.0, 68.0));
+    let x = r.x + 92.0;
+    c.text("Morphite", rect(x, r.y + 27.0, r.w - 92.0, 34.0), Medium, 24.0, Left, c.t.ink(TEXT));
+    c.text(concat!("Version ", env!("CARGO_PKG_VERSION")), rect(x, r.y + 62.0, r.w - 92.0, 22.0), Regular, 13.0, Left, c.t.ink(DIM + 0.1));
+}
+
+/// A shortcut as keys next to each other. Returns the left edge.
+fn key_caps(c: &mut Canvas, hits: &mut Hits, right: f32, y: f32, text: &str, hit: Hit) -> f32 {
+    // The last key can be a plus itself.
+    let mut caps: Vec<&str> = vec![];
+    let mut rest = text;
+    while let Some(at) = rest.find('+').filter(|at| *at > 0 && at + 1 < rest.len()) {
+        caps.push(&rest[..at]);
+        rest = &rest[at + 1..];
+    }
+    caps.push(rest);
+    let sizes: Vec<f32> = caps.iter().map(|t| (c.measure(t, Medium, 12.0) + 18.0).max(28.0)).collect();
+    let total = sizes.iter().sum::<f32>() + 5.0 * (caps.len() - 1) as f32;
+    let left = right - total;
+    let hover = hits.add(rect(left, y, total, 28.0), hit);
+    let warm = c.ease_on((hit, "key"), hover);
+    let mut x = left;
+    for (cap, w) in caps.iter().zip(sizes) {
+        // The key goes down under the mouse.
+        let down = warm * 1.5;
+        c.fill(rect(x, y + 2.0, w, 26.0), 6.0, c.t.ink(0.16));
+        let top = rect(x, y + down, w, 25.0);
+        c.fill(top, 6.0, c.t.base.mix(c.t.ink, 0.12 + 0.06 * warm).alpha(1.0));
+        c.stroke(top, 6.0, c.t.ink(0.14));
+        c.text(cap, top, Medium, 12.0, Center, c.t.ink(DIM + 0.15 + 0.2 * warm));
+        x += w + 5.0;
+    }
+    left
 }
 
 #[cfg(test)]
@@ -1906,6 +1899,7 @@ mod tests {
         // A title that starts with the text comes before one that only has it.
         let side = found("sidebar");
         assert_eq!(side[..2], ["Sidebar", "Sidebar width"]);
+        assert!(!found("convert").contains(&""));
     }
 
     #[test]

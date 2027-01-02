@@ -120,7 +120,7 @@ pub fn rows_of(s: &State, tab: usize) -> Vec<Row> {
     let slider = |name, dial| Row::Slider(name, dial);
     match tab {
         0 => vec![slider("Volume", Dial::Loud), slider("Fade in", Dial::Rise), slider("Fade out", Dial::Fall), slider("Left and right", Dial::Side)],
-        1 => vec![slider("Bass", Dial::Bass), slider("Middle", Dial::Middle), slider("Treble", Dial::Treble), slider("Less noise", Dial::Clean), slider("Even loudness", Dial::Even)],
+        1 => vec![Row::Tones, slider("Less noise", Dial::Clean), slider("Even loudness", Dial::Even)],
         2 => effect_rows(s),
         _ => vec![slider("Speed", Dial::Speed), Row::Ends, Row::Pauses],
     }
@@ -344,6 +344,23 @@ impl State {
         };
         let all: Vec<f32> = grips(&one).iter().map(away).collect();
         self.editor.film.grip = (0..all.len()).min_by(|a, b| all[*a].total_cmp(&all[*b])).unwrap_or(0);
+    }
+
+    /// The mouse takes the nearest handle of the curve.
+    pub fn press_tones(&mut self, r: Rect, x: f32) {
+        let away = |i: &usize| (r.x + r.w * super::art::tone_place(*i) - x).abs();
+        self.editor.film.grip = (0..3).min_by(|a, b| away(a).total_cmp(&away(b))).unwrap_or(0);
+    }
+
+    pub fn drag_tones(&mut self, r: Rect, y: f32) {
+        let dial = [Dial::Bass, Dial::Middle, Dial::Treble][self.editor.film.grip.min(2)];
+        self.slide_dial(dial, (1.0 - (y - r.y - 11.0) / (r.h - 22.0)).clamp(0.0, 1.0));
+    }
+
+    /// Moves a picture in its frame.
+    pub fn drag_spot(&mut self, r: Rect, x: f32, y: f32) {
+        self.slide_dial(Dial::X, ((x - r.x) / r.w).clamp(0.0, 1.0));
+        self.slide_dial(Dial::Y, ((y - r.y) / r.h).clamp(0.0, 1.0));
     }
 
     pub fn drag_pad(&mut self, r: Rect, x: f32, y: f32) {
@@ -585,11 +602,13 @@ pub fn stage(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect) {
     let r = r.inset(16.0, 14.0);
     let side = if r.w > 420.0 { 58.0 } else { 0.0 };
     let main = rect(r.x, r.y, r.w - side - if side > 0.0 { 18.0 } else { 0.0 }, r.h);
-    let low = if r.h > 170.0 { (r.h * 0.36).min(190.0) } else { 0.0 };
-    let top = rect(main.x, main.y, main.w, main.h - low - if low > 0.0 { 16.0 } else { 0.0 });
+    // The ranges only show while something plays. Until then the sound has all the room.
+    let plays = c.ease_on("ranges", s.playing.is_some());
+    let low = if r.h > 170.0 { (r.h * 0.36).min(190.0) * plays } else { 0.0 };
+    let top = rect(main.x, main.y, main.w, main.h - low - 16.0 * plays);
     let seconds = s.play_length().max(0.01);
     overview(c, s, hits, top, &d.loud, seconds);
-    if low > 0.0 {
+    if low > 40.0 {
         spectrum(c, &meter, rect(main.x, main.y + main.h - low, main.w, low));
     }
     if side > 0.0 {

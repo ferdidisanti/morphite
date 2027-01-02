@@ -37,7 +37,7 @@ PDFs, pictures and documents become one PDF. Videos become one video, and audios
 
 ![Merge with a PDF and three pictures, and the preview of the new PDF](assets/merge.png)
 
-Merge has three editors. Click the preview to open them.
+Merge has three editors. A button below the files opens the one that fits them.
 
 <details>
 <summary><b>PDF editor</b></summary>
@@ -104,7 +104,7 @@ The installer is the same file as the program. It installs when its name contain
 
 - `src/formats.rs`: the format list and the rules for what converts to what
 - `src/engine/`: one file per group of formats, `merge.rs` for Merge, `pages.rs` for the pages of a merged PDF, `ink.rs` for the drawings on pages and videos, `draft.rs` for the preview of a merge, `options.rs` for the options, `preview.rs` for thumbnails, file details and the expected size, `parts.rs` for downloads and `setup.rs` for the installer
-- `src/ui/`: the window, drawn with Direct2D on the CPU. `gallery.rs` is the file view, `panel.rs` is the details sidebar, `editor.rs` is the editor of a merge, `compare.rs` is Compare and `film.rs` is the timeline of a video
+- `src/ui/`: the window, drawn with Direct2D on the CPU. `home.rs` is the middle of the window, `art.rs` has the drawings and the sliders, `gallery.rs` is the file view, `panel.rs` is the details sidebar, `editor.rs` is the editor of a merge, `compare.rs` is Compare and `film.rs` is the timeline of a video
 - `src/keys.rs`: the shortcuts
 
 ## Credits
