@@ -363,8 +363,8 @@ pub enum Expected {
 /// A picture in the right sidebar with its file and its place. `None` means that it cannot be read.
 pub type Loaded = (PathBuf, f64, Option<Shot>);
 
-/// The same picture with all its pixels, for the zoom.
-pub type Full = (PathBuf, f64, Option<Pixels>);
+/// The same picture with more pixels, and the longest side that it was asked for.
+pub type Full = (PathBuf, f64, Option<Pixels>, u32);
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum MenuKind {
@@ -693,6 +693,10 @@ pub struct State {
     pub full: [Option<Full>; 2],
     /// The large preview needs more pixels than it has.
     pub need_full: bool,
+    /// The longest side of a PDF page on the screen in pixels, before and after. 0 for other files.
+    pub page_sides: [u32; 2],
+    /// How long the last job took.
+    pub took: Option<std::time::Duration>,
     pub lens: Lens,
     pub large: bool,
     /// The slider that the mouse holds, and the place of the mouse on it from 0 to 1.
@@ -974,6 +978,8 @@ impl State {
             after: None,
             full: [None, None],
             need_full: false,
+            page_sides: [0; 2],
+            took: None,
             lens: Lens::default(),
             large: false,
             held: None,
@@ -1855,7 +1861,9 @@ impl State {
         let from = self.files.get(self.selected).and_then(|f| detect(f));
         let done = self.made.get(self.selected).and_then(|m| detect(m.as_ref()?));
         let video = |f: Option<Fmt>| f.is_some_and(|f| f.family == Family::Video);
-        let alike = image(from) && image(self.to()) || video(from) && video(self.to()) && self.how.as_deref() != Some("Copied");
+        let page = |f: Option<Fmt>| f.is_some_and(|f| f.family == Family::Pdf);
+        let pages = image(from) && page(self.to()) || page(from) && image(self.to());
+        let alike = image(from) && image(self.to()) || pages || video(from) && video(self.to()) && self.how.as_deref() != Some("Copied");
         let waits = self.last.is_none() && alike && !self.merge() && (self.compress() || from != self.target);
         waits && self.expected != Expected::Unknown || done.is_some_and(|f| f.cat != Cat::Audio && super::gallery::has_picture(f))
     }
@@ -2222,6 +2230,17 @@ impl State {
     }
 }
 
+/// How long a job took: "1.2 s", "1 min 30 s" or "1 h 4 min".
+pub fn duration(time: std::time::Duration) -> String {
+    let tenths = (time.as_secs_f64() * 10.0).round().max(1.0);
+    if tenths < 600.0 {
+        return format!("{:.1} s", tenths / 10.0);
+    }
+    let s = time.as_secs_f64().round() as u64;
+    let (big, small, names) = if s < 3600 { (s / 60, s % 60, ["min", "s"]) } else { (s / 3600, s / 60 % 60, ["h", "min"]) };
+    if small == 0 { format!("{big} {}", names[0]) } else { format!("{big} {} {small} {}", names[0], names[1]) }
+}
+
 /// How much smaller `after` is, as "62%".
 pub fn less(before: u64, after: u64) -> String {
     let part = 100.0 - after as f64 / before.max(1) as f64 * 100.0;
@@ -2337,6 +2356,12 @@ mod tests {
         let mut s = State::new(Settings::default());
         s.set_files(files.iter().map(PathBuf::from).collect());
         s
+    }
+
+    #[test]
+    fn durations_are_short_texts() {
+        let text = |seconds: f64| duration(std::time::Duration::from_secs_f64(seconds));
+        assert_eq!([0.01, 1.24, 59.94, 59.96, 90.0, 3599.7, 3840.0].map(text), ["0.1 s", "1.2 s", "59.9 s", "1 min", "1 min 30 s", "1 h", "1 h 4 min"]);
     }
 
     #[test]

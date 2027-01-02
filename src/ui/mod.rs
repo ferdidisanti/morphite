@@ -132,7 +132,7 @@ struct Ui {
     /// Where the mouse took the enlarged picture, and the middle of the view at that time.
     pan: ((f32, f32), (f32, f32), f32),
     /// The estimate that made the last result at full size.
-    full_request: usize,
+    full_request: (usize, f64),
     /// The estimate and the second of the last frame that was asked for.
     frame_request: (usize, f64),
     loader: Loader,
@@ -322,7 +322,7 @@ pub fn run(mode: Mode) -> Result<()> {
             old_options: Options::default(),
             edge_click: None,
             pan: Default::default(),
-            full_request: usize::MAX,
+            full_request: (usize::MAX, -1.0),
             frame_request: (usize::MAX, -1.0),
             loader: Loader::default(),
             drafts: Drafts::default(),
@@ -667,8 +667,9 @@ impl Ui {
             (Want::Shot(path, place, true), Got::Shot(shot)) if s.made.get(s.selected) == Some(&Some(path.clone())) => {
                 s.after = Some((path, place, shot));
             }
-            (Want::Full(path, place, after), Got::Full(picture)) if s.looks() => {
-                s.full[after as usize] = Some((path, place, picture));
+            // The small preview keeps only small pictures.
+            (Want::Full(path, place, after, side), Got::Full(picture)) if s.looks() || side <= loader::LARGE => {
+                s.full[after as usize] = Some((path, place, picture, side));
             }
             (Want::Still(path, n, _), Got::Still(picture)) => _ = s.stills.insert((path, n), picture),
             (Want::Tape(path), Got::Tape(all)) if s.files.contains(&path) => _ = s.tapes.insert(path, all),
@@ -779,7 +780,7 @@ impl Ui {
             let old = |p: &&u32| s.leaves.get(p).is_none_or(|l| l.id < from);
             // First the document, then its sharp pages, then the files and the small pages.
             let mut missing = s.leaf_wants[0].iter().find(old).copied();
-            let few = |w: &&(u32, u32)| s.sharp.get(&w.0).is_none_or(|l| l.id < from || l.limit < w.1);
+            let few = |w: &&(u32, u32)| s.sharp.get(&w.0).is_none_or(|l| l.id < from || l.limit != w.1);
             let few = sharp.iter().find(few).filter(|_| missing.is_none()).copied();
             if missing.is_none() && few.is_none() {
                 missing = s.leaf_wants[1].iter().find(old).copied();
@@ -878,26 +879,33 @@ impl Ui {
     fn full_result(&mut self) {
         let s = &self.state;
         let made = s.made.get(s.selected).is_some_and(Option::is_some);
-        if !s.need_full || made || !panel::shrunk(&s.after) || s.full[1].is_some() || self.full_request == self.guess.0 {
+        let place = s.after.as_ref().map_or(0.0, |a| a.1);
+        let here = s.full[1].as_ref().is_some_and(|f| f.1 == place);
+        if !s.need_full || made || !panel::shrunk(&s.after) || here || self.full_request == (self.guess.0, place) {
             return;
         }
-        let (Some(plan), Some(file)) = (self.plan(), s.files.get(s.selected).cloned()) else { return };
+        let (Some(mut plan), Some(file)) = (self.plan(), s.files.get(s.selected).cloned()) else { return };
         // A video has its own frame instead.
         if detect(&file).is_some_and(|f| f.family == Family::Video) {
             return;
         }
-        self.full_request = self.guess.0;
+        let page = detect(&file).is_some_and(|f| f.family == Family::Pdf);
+        if page {
+            plan.options.range = Some((place + 1.0, place + 1.0));
+        }
+        self.full_request = (self.guess.0, place);
         let window = self.main.0 as usize;
-        make_guess(window, WM_FULL, self.guess.0, vec![file], plan, loader::FULL, self.guess.1.clone(), false);
+        make_guess(window, WM_FULL, self.guess.0, vec![file], plan, loader::FULL, self.guess.1.clone(), page);
     }
 
-    /// Converts a second of the selected video at the place of the preview, so that before and after can be compared.
+    /// Converts a second of the selected video, or a page of the selected PDF, at the place of the preview, so that before and after can be compared.
     fn video_after(&mut self) {
         let s = &self.state;
         let Some(file) = s.files.get(s.selected).cloned() else { return };
         let video = |f: Option<Fmt>| f.is_some_and(|f| f.family == Family::Video);
         let ready = matches!(s.expected, Expected::About(_)) && s.last.is_none() && s.running.is_none() && self.drag.is_none();
-        if !ready || !video(detect(&file)) || !s.can_compare() || s.playing.is_some() {
+        let page = detect(&file).is_some_and(|f| f.family == Family::Pdf);
+        if !ready || !(page || video(detect(&file))) || !s.can_compare() || s.playing.is_some() {
             return;
         }
         let place = s.place();
@@ -905,6 +913,12 @@ impl Ui {
             return;
         }
         let Some(mut plan) = self.plan() else { return };
+        if page {
+            plan.options.range = Some((place + 1.0, place + 1.0));
+            self.frame_request = (self.guess.0, place);
+            let window = self.main.0 as usize;
+            return make_guess(window, WM_FRAME, self.guess.0, vec![file], plan, loader::LARGE, self.guess.1.clone(), true);
+        }
         let length = s.current_facts().map_or(0.0, |f| f.seconds);
         let clip = (length - place).min(1.0);
         if clip < 0.2 {
@@ -933,7 +947,7 @@ impl Ui {
 
     fn got_full_result(&mut self, request: usize, guess: Option<Guess>) {
         if request == self.guess.0 && self.state.large {
-            self.state.full[1] = Some((PathBuf::new(), 0.0, guess.and_then(|g| g.after)));
+            self.state.full[1] = Some((PathBuf::new(), self.full_request.1, guess.and_then(|g| g.after), loader::FULL));
             redraw(self.main);
         }
     }
@@ -1156,7 +1170,7 @@ impl Ui {
             s.pick_tool(InkTool::Select);
             s.full = [None, None];
             s.need_full = false;
-            self.full_request = usize::MAX;
+            self.full_request = (usize::MAX, -1.0);
         } else if !self.state.settings.on(Flag::Panel) {
             // Without the details, nobody asked for the size so far.
             self.guess_soon();
@@ -3195,6 +3209,7 @@ impl Ui {
         self.state.results.clear();
         self.state.failures.clear();
         self.state.notes.clear();
+        self.state.took = None;
         self.state.status = Status::Working { done: 0, total, progress: 0.0 };
         self.started = std::time::Instant::now();
         self.before = before;
@@ -3288,6 +3303,7 @@ impl Ui {
             self.state.status = Status::Failed(engine::CANCELLED.into());
         }
         if !self.state.results.is_empty() {
+            self.state.took = Some(self.started.elapsed());
             let s = &self.state;
             let kept: u64 = s.marks.iter().zip(&s.sizes).filter(|m| *m.0 == Mark::Kept).map(|m| m.1).sum();
             let after = kept + s.new_sizes.iter().sum::<u64>();
@@ -3325,7 +3341,7 @@ fn make_guess(
     frame: bool,
 ) {
     guess_with(window, message, request, move |tell| {
-        if frame { preview::video_frame(&files[0], &plan, look, &cancel) } else { preview::guess(&files, &plan, look, &cancel, tell) }
+        if frame { preview::part_look(&files[0], &plan, look, &cancel) } else { preview::guess(&files, &plan, look, &cancel, tell) }
     });
 }
 

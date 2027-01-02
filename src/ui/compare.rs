@@ -131,8 +131,8 @@ impl State {
         }
         let is = |loaded: &Option<super::state::Loaded>, i: usize| loaded.as_ref().is_some_and(|b| Some(&b.0) == self.files.get(i));
         [
-            panel::sharpest(self, 0, true).filter(|_| is(&self.before, 0)),
-            panel::sharpest(self, 1, true).filter(|_| is(&self.after, 1)),
+            panel::sharpest(self, 0, true, None).filter(|_| is(&self.before, 0)),
+            panel::sharpest(self, 1, true, None).filter(|_| is(&self.after, 1)),
         ]
     }
 

@@ -1849,9 +1849,12 @@ pub fn side_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, w: f32) {
     edge(c, s, hits, area.x, Knob::Options);
 }
 
+/// The width of the button that goes back.
+pub const BACK: f32 = 40.0;
+
 /// Where the name of the file starts: after the button that goes back, the one that shows the small pages, and the sign.
 pub fn title_at(pages: f32, button: bool) -> f32 {
-    let from = if button { 162.0 } else { 122.0 };
+    let from = BACK + if button { 58.0 } else { 18.0 };
     if pages > 0.0 { (pages + 12.0).max(from) } else { from }
 }
 
@@ -1864,17 +1867,15 @@ pub fn title_end(c: &Canvas, options: f32) -> f32 {
 /// The width of that button.
 pub const EXPORT: f32 = 104.0;
 
-/// The button that goes back to the files, with the sign of the open tool.
-pub fn back(c: &mut Canvas, s: &State, hits: &mut Hits) {
-    let r = rect(8.0, 8.0, 104.0, 28.0);
+/// The button that goes back to the files.
+pub fn back(c: &mut Canvas, hits: &mut Hits) {
+    let r = rect(8.0, 8.0, BACK, 28.0);
     let hover = hits.add(r, Hit::Large(false));
     let warm = c.ease_on("back", hover);
     c.fill(r, round(r), c.t.ink(0.07 + 0.08 * warm));
     let ink = c.t.ink(DIM + (TEXT - DIM) * warm);
-    let x = r.x + 15.0 - 2.0 * warm;
+    let x = r.x + (r.w - 5.0) / 2.0 - 1.0 - 2.0 * warm;
     c.lines(&[(x + 5.0, 17.0), (x, 22.0), (x + 5.0, 27.0)], 1.6, ink);
-    art::badge(c, rect(r.x + 28.0, r.y + 4.0, 20.0, 20.0), s.tool, c.t.accent, 0.0);
-    c.text("Files", rect(r.x + 56.0, r.y, 44.0, r.h), Medium, 13.0, Left, ink);
 }
 
 fn plate(c: &Canvas, hits: &mut Hits, r: Rect) {

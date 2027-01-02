@@ -2,7 +2,7 @@
 
 use super::art;
 use super::gfx::{Align::*, Canvas, Color, Font::*, Rect, rect};
-use super::state::{Expected, Hit, Knob, MenuKind, State, Status, file_size, less, quality_place, tool_flag};
+use super::state::{duration, Expected, Hit, Knob, MenuKind, State, Status, file_size, less, quality_place, tool_flag};
 use super::view::*;
 use super::{gallery, panel};
 use crate::engine::merge::Kind;
@@ -111,7 +111,10 @@ pub fn center(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
     let mut go_w = (c.measure(&go_text, Medium, 13.0) + 60.0).clamp(if done || small { 132.0 } else { 186.0 }, 300.0);
     let again = if done { 96.0 } else { 0.0 };
     let mut words = words(s, hits);
-    let said = words.0.as_ref().map_or(0.0, |t| c.measure(&t.0, Medium, 12.5) + if done { 28.0 } else { 0.0 });
+    let mut said = words.0.as_ref().map_or(0.0, |t| c.measure(&t.0, Medium, 12.5) + if done { 28.0 } else { 0.0 });
+    if let Some(time) = words.1.as_ref().filter(|_| done) {
+        said += c.measure(time, Regular, 12.0) + 12.0;
+    }
     // The folders leave the text some room, and the others go to the next row.
     let row_w = w - 2.0 * INSET;
     let alone = place_chips(c, &names, f32::MAX).0.last().map_or(0.0, |p| p.x + p.w);
@@ -406,11 +409,11 @@ pub fn export_height(s: &State) -> f32 {
 pub fn export(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect) {
     c.fill(rect(r.x + 1.0, r.y, r.w - 1.0, 1.0), 0.0, c.t.ink(0.10));
     let (text, color) = match &s.status {
-        Status::Done(text) => (text.as_str(), GREEN),
-        Status::Failed(text) => (text.as_str(), WARM),
-        _ => ("", GREEN),
+        Status::Done(text) => (timed(s, text).0, GREEN),
+        Status::Failed(text) => (text.clone(), WARM),
+        _ => (String::new(), GREEN),
     };
-    c.text(text, rect(r.x + 14.0, r.y + 8.0, r.w - 28.0, 20.0), Regular, 12.0, Center, c.t.status(color));
+    c.text(&text, rect(r.x + 14.0, r.y + 8.0, r.w - 28.0, 20.0), Regular, 12.0, Center, c.t.status(color));
     let (mut text, hit, part) = now(s);
     let mut go = rect(r.x + 14.0, r.y + r.h - 54.0, r.w - 28.0, 42.0);
     if hit == Hit::Reveal && !s.merge() {
@@ -465,6 +468,15 @@ fn say(c: &mut Canvas, words: Words, r: Rect, done: bool) {
     }
 }
 
+/// The result with the time that it took. The second text is the time alone, if it can stand after the first one.
+fn timed(s: &State, text: &str) -> (String, Option<String>) {
+    let Some(time) = s.took.map(|t| format!("in {}", duration(t))) else { return (text.into(), None) };
+    match text.split_once(". ") {
+        Some((first, rest)) => (format!("{first} {time}. {rest}"), None),
+        None => (format!("{text} {time}"), Some(time)),
+    }
+}
+
 type Words = (Option<(String, Option<Color>)>, Option<String>);
 
 /// The size that the new files will have, and what changes.
@@ -486,7 +498,10 @@ fn words(s: &State, hits: &Hits) -> Words {
     let say = |text: String| (Some((text, None)), None);
     match &s.status {
         Status::Failed(text) => return (Some((text.clone(), Some(WARM))), None),
-        Status::Done(text) => return (Some((text.clone(), Some(GREEN))), None),
+        Status::Done(text) => {
+            let (all, time) = timed(s, text);
+            return (Some((if time.is_some() { text.clone() } else { all }, Some(GREEN))), time);
+        }
         Status::Working { .. } => return say(match s.tool {
             Tool::Compress => "Compressing".into(),
             Tool::Merge => "Merging".into(),

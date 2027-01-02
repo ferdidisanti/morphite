@@ -20,6 +20,11 @@ pub fn pixels(img: ::image::DynamicImage) -> Pixels {
     Pixels { w, h, pixels: Arc::new(paint::for_window(&img)) }
 }
 
+/// True if a page of a PDF holds one picture and nothing else.
+pub fn is_picture(pdf: &Path, page: f64) -> bool {
+    pdf::is_picture(pdf, page as u32)
+}
+
 /// Compares two files at a page or a second.
 pub fn difference(a: (&Path, f64), b: (&Path, f64), limit: u32) -> Option<Diff> {
     let (a, b) = rayon::join(|| picture(a.0, limit, a.1), || picture(b.0, limit, b.1));
@@ -222,8 +227,8 @@ fn lock<T>(value: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     value.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// The first frame of a video part as it will look. The options hold the part, a second or so.
-pub fn video_frame(file: &Path, plan: &Plan, look: u32, cancel: &AtomicBool) -> Option<Guess> {
+/// The first frame of a video part, or a page of a PDF, as it will look. The options hold the part or the page.
+pub fn part_look(file: &Path, plan: &Plan, look: u32, cancel: &AtomicBool) -> Option<Guess> {
     let work = make_work_dir(&std::env::temp_dir()).ok()?;
     let mut plan = plan.clone();
     plan.settings.out_dir = Some(work.0.clone());
@@ -267,7 +272,7 @@ fn sample(file: &Path, plan: &Plan, look: u32, cancel: &AtomicBool, tell: &dyn F
         (Family::Image, Family::Image | Family::Pdf | Family::Video) | (Family::Table, _) => {
             let (bytes, made, _) = run(&plan, cancel)?;
             found.bytes = bytes;
-            if look > 0 && to.family == Family::Image {
+            if look > 0 && matches!(to.family, Family::Image | Family::Pdf) {
                 found.after = picture(made.first().map_or(file, PathBuf::as_path), look, 0.0);
             }
         }
