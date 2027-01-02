@@ -13,7 +13,7 @@
 
 Your files, your PC, nobody else's server. Morphite converts, compresses and compares images, videos, audio, PDFs and documents on Windows 11. It also makes PDFs, GIFs and ASCII art, and edits pictures, videos and sounds. It works without internet and uploads nothing.
 
-It is one 11 MB program, free and open source, with no account, no ads and no watermark.
+It is one 12 MB program, free and open source, with no account, no ads and no watermark.
 
 ![Morphite converts eight JPG pictures to WebP and shows the new size before it starts](assets/convert.png)
 

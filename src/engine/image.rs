@@ -303,13 +303,11 @@ fn system_fonts() -> resvg::usvg::fontdb::Database {
 fn draw_svg(path: &Path) -> Res<DynamicImage> {
     use resvg::{tiny_skia, usvg};
     let data = std::fs::read(path).map_err(err("Cannot open the file"))?;
-    let mut options = usvg::Options { resources_dir: path.parent().map(Path::to_path_buf), ..Default::default() };
-    // Reading all fonts of the PC takes much longer than the drawing.
-    let plain = data.starts_with(&[0x1F, 0x8B]).then(|| usvg::decompress_svgz(&data).ok()).flatten();
-    if plain.as_deref().unwrap_or(&data).windows(5).any(|w| w == b"<text" || w == b":text") {
-        options.fontdb = std::sync::Arc::new(system_fonts());
-    }
-    let tree = usvg::Tree::from_data(&data, &options).map_err(err("Cannot read the SVG"))?;
+    let options = usvg::Options { resources_dir: path.parent().map(Path::to_path_buf), ..Default::default() };
+    // Reads the fonts of the PC only if a text needs one, because that takes much longer than the drawing.
+    let fonts = usvg::FontdbResolver::new(system_fonts);
+    let resolvers = usvg::Resolvers { font: &fonts, ..Default::default() };
+    let tree = usvg::Tree::from_data(&data, &options, &resolvers).map_err(err("Cannot read the SVG"))?;
     // Small drawings are enlarged so that icons stay sharp.
     let longest = tree.size().width().max(tree.size().height());
     let scale = (2048.0 / longest).max(1.0);
@@ -853,6 +851,24 @@ mod tests {
             image::RgbImage::from_fn(256, 1, |x, _| image::Rgb([x as u8, 255 - x as u8, (x * 7 % 256) as u8])).into();
         let back = match_light(match_light(img.clone(), true), false);
         assert_eq!(back.to_rgb8(), img.to_rgb8());
+    }
+
+    #[test]
+    fn svg_shows_shapes_and_text() {
+        let file = std::env::temp_dir().join(format!("morphite-svg-{}.svg", std::process::id()));
+        std::fs::write(
+            &file,
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 50"><rect width="50" height="50" fill="#f00" fill-opacity=".5"/><text x="55" y="40" font-size="40" font-family="Arial" fill="#00f">A</text></svg>"##,
+        )
+        .unwrap();
+        let img = draw_svg(&file).unwrap().to_rgba8();
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(img.dimensions(), (2048, 1024));
+        assert_eq!(img.get_pixel(500, 500).0, [255, 0, 0, 128]);
+        assert_eq!(img.get_pixel(2040, 10).0[3], 0);
+        // A letter without a font would leave this half empty.
+        let blue = img.enumerate_pixels().filter(|(x, _, p)| *x > 1024 && p.0 == [0, 0, 255, 255]).count();
+        assert!(blue > 20_000, "{blue} blue pixels");
     }
 
     #[test]
