@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.9.0
+
+### New: a method for each kind of file in Compress
+
+The details sidebar has a Method section for the kinds of file you added. Settings, Compress has the same choices.
+
+- JPG: Re-encode follows the quality. Optimize keeps every pixel, like jpegtran: it drops thumbnails and data of other programs, and writes Huffman tables made for the file. Photos get about 10 to 20% smaller.
+- PNG: Fewer colors follows the quality. Optimize keeps every pixel and only packs the file better.
+- WebP: Lossy or Lossless.
+- Video: Auto, H.264, H.265 or AV1. AV1 makes the smallest files and takes the longest.
+
+A method that keeps every pixel ignores the quality. From a terminal: `--lossless` and `--codec h264`, `h265` or `av1`.
+
+### Max width or Max height
+
+The size slider now limits the width or the height, as you choose. The other side follows, so the picture keeps its shape. This works in Convert and in Compress, for pictures and videos. From a terminal: `--width 1920` or `--height 1080`.
+
+### Recent files under each tool
+
+The sidebar lists the recent files under Convert or Compress, the tool that made them. The arrow on a tool row folds its list away, and the cross on a tool row empties that list.
+
+### Fixes
+
+- In Compress, quality 100 and 95 made the same JPG. Now 100 means quality 100.
+- A PNG at a low quality could get larger than at a higher one, so the estimate showed the same saving at both ends of the slider. A lower quality now keeps fewer colors, from 256 at 95 down to 16 at 10, and always makes a smaller file.
+
+### Update from 0.8.0
+
+Your settings and your recent list stay. Close Morphite, then run the installer or replace the old `morphite.exe`.
+
+Not tested yet: real HEIC and camera RAW photos (only sample files with the same structure), PSD, RAR and password-protected files.
+
 ## 0.8.0
 
 ### New: Compress
