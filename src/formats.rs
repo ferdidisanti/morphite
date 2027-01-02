@@ -288,7 +288,9 @@ pub fn quality(src: Option<Fmt>, dst: Fmt) -> (Quality, &'static str) {
             _ => (Layout, "One image per page, 300 DPI"),
         },
         Image => match dst.id {
-            "jpg" => (Lossy, "Quality 100, full color"),
+            "jpg" => (Lossy, "Automatic quality"),
+            // A photo that already lost data can stay small.
+            "webp" | "avif" if matches!(src.map(|s| s.id), Some("jpg" | "heic" | "avif")) => (Lossy, "Automatic quality"),
             "gif" => (Lossy, "Up to 256 colors"),
             "ico" => (Lossy, "Up to 256 pixels wide"),
             "hdr" => (Lossy, "Shared exponent color"),
@@ -309,10 +311,10 @@ pub fn quality(src: Option<Fmt>, dst: Fmt) -> (Quality, &'static str) {
             (_, "flac" | "wav" | "aiff") => (Lossless, "Every sample is kept"),
             (Some("wav" | "flac" | "aiff"), "m4a") => (Lossless, "Apple Lossless codec"),
             (_, "m4a") => (Copied, "AAC is copied"),
-            (_, "mp3") => (Lossy, "320 kbps"),
-            (_, "aac") => (Lossy, "320 kbps, AAC is copied"),
-            (_, "ogg") => (Lossy, "Vorbis quality 10"),
-            (_, "opus") => (Lossy, "256 kbps"),
+            (_, "mp3") => (Lossy, "Up to 320 kbps"),
+            (_, "aac") => (Lossy, "Up to 320 kbps, AAC is copied"),
+            (_, "ogg") => (Lossy, "Up to Vorbis quality 10"),
+            (_, "opus") => (Lossy, "Up to 256 kbps"),
             _ => (Lossy, "Highest bit rate"),
         },
         Pdf => match sf {

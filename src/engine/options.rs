@@ -1,11 +1,11 @@
-//! The options of the right panel.
+//! The options of the right sidebar.
 
 use crate::formats::{Engines, Family, Fmt};
 
 /// What the user chose for this conversion. Zero means "as in the original".
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Options {
-    /// 10 to 100. At 100 nothing is lost that the format can keep.
+    /// 10 to 100. At 100 nothing is lost that the format can keep. 0 is automatic: high, but without making the file grow.
     pub quality: u32,
     /// For images the longest side, for video the shortest one, in pixels.
     pub side: u32,
@@ -20,7 +20,7 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Self {
-        Options { quality: 100, side: 0, fps: 0, kbps: 0, dpi: 300, limit: 0, range: None }
+        Options { quality: 0, side: 0, fps: 0, kbps: 0, dpi: 300, limit: 0, range: None }
     }
 }
 
@@ -54,7 +54,7 @@ impl Options {
     }
 }
 
-/// An option that the right panel shows.
+/// An option that the right sidebar shows.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Control {
     Quality,
@@ -68,17 +68,34 @@ pub enum Control {
 
 impl Control {
     /// The stops of the slider, from the smallest file to the largest. At 0 the original value stays.
-    pub fn stops(self, to: Fmt) -> &'static [u32] {
+    /// `long` is true if the size means the longest side.
+    pub fn stops(self, to: Fmt, long: bool) -> &'static [u32] {
         match self {
-            Control::Side if still(to) => &[500, 1000, 1500, 2000, 3000, 4000, 6000, 0],
-            Control::Side => &[240, 360, 480, 720, 1080, 1440, 2160, 0],
+            Control::Side if long => &[250, 500, 750, 1000, 1500, 2000, 3000, 4000, 6000, 8000, 0],
+            Control::Side => &[144, 240, 360, 480, 720, 1080, 1440, 2160, 0],
             Control::Fps => &[10, 12, 15, 20, 24, 25, 30, 50, 60, 0],
-            Control::Kbps => &[64, 96, 128, 160, 192, 224, 256, 0],
+            Control::Kbps => &[64, 96, 128, 160, 192, 224, 256, 320, 0],
             Control::Dpi => &[72, 96, 150, 200, 300, 400, 600],
             Control::Limit if still(to) => &[1, 2, 3, 4, 5, 8, 10, 20, 0],
             Control::Limit => &[2, 5, 10, 25, 50, 100, 250, 500, 0],
             Control::Quality | Control::Range => &[],
         }
+    }
+
+    /// The stops for a file that has the value `full`, or 0 if that is not known. A larger value would only waste space.
+    pub fn stops_below(self, to: Fmt, long: bool, full: u32) -> Vec<u32> {
+        let all = self.stops(to, long);
+        if full == 0 || !matches!(self, Control::Side | Control::Fps) {
+            return all.to_vec();
+        }
+        let mut list: Vec<u32> = all.iter().copied().filter(|v| *v < full).collect();
+        if self == Control::Side && list.len() < 4 {
+            // A small picture gets a quarter, a half and three quarters of its size.
+            let step = if full >= 100 { 10 } else { 2 };
+            list = [1, 2, 3].map(|n| full * n / 4 / step * step).into_iter().filter(|v| *v >= 16).collect();
+            list.push(0);
+        }
+        list
     }
 
     /// The smallest and the largest number that the user can type.
@@ -189,11 +206,21 @@ mod tests {
     }
 
     #[test]
+    fn stops_end_below_the_size_of_the_file() {
+        let (jpg, mp4) = (by_name("jpg").unwrap(), by_name("mp4").unwrap());
+        assert_eq!(Control::Side.stops_below(jpg, true, 1238), [250, 500, 750, 1000, 0]);
+        assert_eq!(Control::Side.stops_below(jpg, true, 300), [70, 150, 220, 0]);
+        assert_eq!(Control::Side.stops_below(jpg, true, 0).len(), 11);
+        assert_eq!(Control::Side.stops_below(mp4, false, 720), [144, 240, 360, 480, 0]);
+        assert_eq!(Control::Fps.stops_below(mp4, false, 25), [10, 12, 15, 20, 24, 0]);
+    }
+
+    #[test]
     fn typed_values_lie_between_the_stops() {
-        let stops = Control::Fps.stops(by_name("mp4").unwrap());
+        let stops = Control::Fps.stops(by_name("mp4").unwrap(), false);
         assert_eq!((place_of(stops, 10), place_of(stops, 0), place_of(stops, 5)), (0.0, 1.0, 0.0));
         assert!(place_of(stops, 24) < place_of(stops, 27) && place_of(stops, 27) < place_of(stops, 30));
         assert!(place_of(stops, 120) > place_of(stops, 60) && place_of(stops, 120) < 1.0);
-        assert_eq!(place_of(Control::Dpi.stops(by_name("png").unwrap()), 900), 1.0);
+        assert_eq!(place_of(Control::Dpi.stops(by_name("png").unwrap(), true), 900), 1.0);
     }
 }

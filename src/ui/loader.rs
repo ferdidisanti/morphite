@@ -11,7 +11,7 @@ pub enum Want {
     Facts(PathBuf),
     /// A picture for the file list, at most this many pixels on a side.
     Thumb(PathBuf, u32),
-    /// The picture in the right panel, at a page or a second. The last value is true for a converted file.
+    /// The picture in the right sidebar, at a page or a second. The last value is true for a converted file.
     Shot(PathBuf, f64, bool),
     /// The same picture with all its pixels.
     Full(PathBuf, f64, bool),

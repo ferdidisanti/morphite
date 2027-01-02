@@ -63,6 +63,8 @@ pub enum Num {
     Zoom,
     /// The program for Office files: 0 is LibreOffice, 1 is Microsoft Office.
     Office,
+    /// The width of both sidebars.
+    SideWidth,
 }
 
 pub struct Range {
@@ -90,7 +92,7 @@ const fn stepped(step: i32, range: Range) -> Range {
     Range { step, ..range }
 }
 
-const NUMS: [Range; 14] = [
+const NUMS: [Range; 15] = [
     range("background", 0, 2, 0, ""),
     range("image_fit", 0, 2, 0, ""),
     range("image_blur", 0, 60, 0, " px"),
@@ -105,6 +107,7 @@ const NUMS: [Range; 14] = [
     range("weight", 0, 2, 1, ""),
     stepped(5, range("zoom", 100, 200, 100, "%")),
     range("office", 0, 1, 0, ""),
+    range("sidebar_width", 248, 420, 264, " px"),
 ];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
