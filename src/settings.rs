@@ -368,6 +368,7 @@ pub enum Num {
     PhotoFilterPart,
     PhotoVignette,
     PhotoGrain,
+    PhotoGlow,
     PhotoFade,
     /// The format of the new picture: the one of the file, PNG, JPG, WebP or AVIF.
     PhotoFormat,
@@ -418,7 +419,7 @@ const fn stepped(step: i32, range: Range) -> Range {
     Range { step, ..range }
 }
 
-const NUMS: [Range; 146] = [
+const NUMS: [Range; 147] = [
     range("background", 0, 2, 0, ""),
     range("image_fit", 0, 2, 0, ""),
     range("image_blur", 0, 60, 0, " px"),
@@ -561,6 +562,7 @@ const NUMS: [Range; 146] = [
     range("photo_filter_strength", 0, 100, 100, "%"),
     range("photo_vignette", -100, 100, 0, ""),
     range("photo_grain", 0, 100, 0, "%"),
+    range("photo_glow", 0, 100, 0, "%"),
     range("photo_fade", 0, 100, 0, "%"),
     range("photo_format", 0, 4, 0, ""),
     range("photo_quality", 10, 100, 95, ""),

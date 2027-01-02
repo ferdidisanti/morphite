@@ -80,6 +80,8 @@ pub struct Look {
     pub filter_part: f32,
     pub vignette: f32,
     pub grain: f32,
+    /// Light that spreads from the bright parts.
+    pub glow: f32,
     pub fade: f32,
 }
 
@@ -162,7 +164,7 @@ impl Look {
     }
 
     fn colors(&self) -> bool {
-        !Look { sharpen: 0.0, smooth: 0.0, blur: 0.0, ..*self }.is_none()
+        !Look { sharpen: 0.0, smooth: 0.0, blur: 0.0, glow: 0.0, ..*self }.is_none()
     }
 
     /// The new light of every value of one channel.
@@ -433,6 +435,21 @@ impl Photo {
         self
     }
 
+    /// Spreads light from the bright parts. It only adds light, so nothing gets darker.
+    fn glowing(mut self, strength: f32) -> Photo {
+        let px = self.px.par_iter().with_min_len(4096).map(|p| {
+            let c = part(*p);
+            let k = smooth(0.4, 0.95, luma(c));
+            solid(c.map(|v| v * k), p[3])
+        });
+        let light = Photo { w: self.w, h: self.h, px: px.collect() }.blurred((0.018 * self.unit()).max(0.5));
+        self.px.par_iter_mut().with_min_len(4096).zip(&light.px).for_each(|(p, l)| {
+            let (c, l) = (part(*p), part(*l));
+            *p = solid(std::array::from_fn(|i| 1.0 - (1.0 - c[i]) * (1.0 - l[i] * strength)), p[3]);
+        });
+        self
+    }
+
     /// Gives the picture its new look.
     pub fn looked(mut self, look: &Look) -> Photo {
         if look.smooth > 0.0 {
@@ -443,6 +460,9 @@ impl Photo {
         }
         if look.sharpen > 0.0 {
             self = self.sharpened(look.sharpen);
+        }
+        if look.glow > 0.0 {
+            self = self.glowing(look.glow);
         }
         if !look.colors() {
             return self;
@@ -592,6 +612,17 @@ mod tests {
             let p = steps.clone().looked(&look);
             assert!(p.px.windows(2).all(|p| p[1][0] as i32 - p[0][0] as i32 > -200), "{look:?}");
         }
+    }
+
+    #[test]
+    fn a_glow_spreads_from_bright_parts_only() {
+        let mut p = Photo { w: 80, h: 60, px: vec![[9000, 9000, 9000, 65535]; 4800] };
+        let glow = Look { glow: 1.0, ..Default::default() };
+        assert_eq!(p.clone().looked(&glow), p);
+        (0..4800).filter(|i| (35..45).contains(&(i % 80)) && (25..35).contains(&(i / 80))).for_each(|i| p.px[i] = [65535; 4]);
+        let s = p.clone().looked(&glow);
+        assert!(s.px[30 * 80 + 46][0] > 12000 && s.px[0][0].abs_diff(9000) < 3);
+        assert!(s.px.iter().zip(&p.px).all(|(a, b)| a[0].saturating_add(1) >= b[0]));
     }
 
     #[test]

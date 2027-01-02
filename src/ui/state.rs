@@ -238,6 +238,14 @@ pub struct Items {
     pub controls: Vec<Control>,
 }
 
+/// A size of the frame in Image Editor: the part of the picture in percent, and both sides in pixels.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Extent {
+    Part,
+    Wide,
+    High,
+}
+
 /// What a slider changes.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Knob {
@@ -282,8 +290,9 @@ pub enum Knob {
     Edge(bool),
     /// The user's own letters in ASCII Maker.
     Letters,
-    /// The frame in Image Editor.
+    /// The frame in Image Editor, and its size.
     Crop,
+    Extent(Extent),
     /// Two numbers in one field, and a number that the mouse pulls up and down.
     Both(Num, Num),
     Lift(Num),
@@ -2037,6 +2046,30 @@ impl State {
         all.first()?;
         let fps = media::chosen_fps(all.iter().map(|a| a.1), self.settings.num(Num::MergeFps));
         Some((media::frame_size(&sizes, self.settings.num(Num::MergeFrame), self.settings.num(Num::MergeShape)), fps))
+    }
+
+    /// The width and the height in the bar below the large preview: the ones of the file, or of the new file in the tools
+    /// that make one from it.
+    pub fn pixels(&self) -> Option<String> {
+        let show = |w: usize, h: usize| (w > 0 && h > 0).then(|| format!("{w} x {h}"));
+        if self.studio() {
+            let now = self.stage()?;
+            let (w, h) = match () {
+                _ if self.studio.original => now.from,
+                // The frame changes it at once.
+                _ if self.photo() => crate::engine::photo::new_size(&self.settings, self.photos.crop.0, now.from),
+                _ => now.size,
+            };
+            return show(w, h);
+        }
+        if self.merge() {
+            let ((w, h), _) = self.merged_frame().filter(|_| self.film() && !self.tape())?;
+            return show(w as usize, h as usize);
+        }
+        let of = |f: &PathBuf| self.facts.get(f).and_then(|f| show(f.size.0 as usize, f.size.1 as usize));
+        let old = of(self.files.get(self.selected)?)?;
+        let new = self.made.get(self.selected).and_then(|m| of(m.as_ref()?)).filter(|n| *n != old);
+        Some(new.map_or(old.clone(), |new| format!("{old} to {new}")))
     }
 
     /// The page (from 0) or the second that the preview shows.

@@ -2050,6 +2050,17 @@ pub fn zoom_fit(c: &mut Canvas, s: &State, hits: &mut Hits, right: f32, y: f32) 
     zoom(c, s, hits, fit.x - 4.0, y);
 }
 
+/// The width and the height of the picture, if they fit into `room`. Returns the width with the space next to it.
+pub fn pixels(c: &mut Canvas, s: &State, right: f32, y: f32, room: f32) -> f32 {
+    let Some(text) = s.pixels() else { return 0.0 };
+    let w = c.measure(&text, Regular, 12.5) + 2.0;
+    if w + 14.0 > room {
+        return 0.0;
+    }
+    c.text(&text, rect(right - w, y, w, 34.0), Regular, 12.5, Right, c.t.ink(DIM));
+    w + 14.0
+}
+
 /// The buttons for the other files, with the number of this one. Returns the width.
 pub fn steps(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32) -> f32 {
     let text = format!("{} of {}", s.selected + 1, s.files.len());
@@ -2083,6 +2094,10 @@ pub fn short_bar(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect, moves: boo
     if !(plays && s.sounds()) && end - x > ZOOM_FIT + if moves { 180.0 } else { 0.0 } {
         zoom_fit(c, s, hits, end, y);
         end -= ZOOM_FIT + 14.0;
+    }
+    // Compare has the size next to each name.
+    if !s.compare() {
+        end -= pixels(c, s, end, y, end - x - if moves { panel::VOLUME + 240.0 } else { 0.0 });
     }
     if !moves {
         return;

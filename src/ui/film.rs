@@ -2005,6 +2005,7 @@ pub fn player(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect) {
             editor::zoom_fit(c, s, hits, right, y - 2.0);
             right -= editor::ZOOM_FIT + 10.0;
         }
+        right -= editor::pixels(c, s, right, y - 2.0, right - middle - 34.0 - panel::VOLUME);
     }
     if right - middle - 34.0 > panel::VOLUME {
         panel::volume(c, s, hits, right, y + 1.0);

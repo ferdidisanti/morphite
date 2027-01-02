@@ -284,7 +284,8 @@ fn aim(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect) {
         Ok(now) => now,
         Err(reason) => return c.text(&reason, rect(x, r.y, right - x, r.h), Regular, 12.5, Left, c.t.ink(FAINT + 0.06)),
     };
-    // The words of the number end where the row ends, and its ground goes a little further.
+    // The words of the number end where the words of the button below the files end.
+    let right = right - LIST_END;
     let used = panel::number(c, hits, s, right + 6.0, r.y + 8.0, &text, knob, false) - 6.0;
     // The same room for all numbers, so that the slider keeps its width.
     let room = rect(x, r.y, (right - used.max(if size { 52.0 } else { 34.0 }) - 12.0 - x).max(40.0), r.h);

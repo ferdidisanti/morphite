@@ -77,6 +77,7 @@ fn look(s: &Settings) -> Look {
         filter_part: s.part(Num::PhotoFilterPart),
         vignette: s.part(Num::PhotoVignette),
         grain: s.part(Num::PhotoGrain),
+        glow: s.part(Num::PhotoGlow),
         fade: s.part(Num::PhotoFade),
     }
 }

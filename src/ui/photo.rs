@@ -2,7 +2,7 @@
 
 use super::gfx::{Canvas, Rect, rect};
 use super::film::Film;
-use super::state::{Group, Hit, Knob, State};
+use super::state::{Extent, Group, Hit, Knob, State};
 use super::studio::{Row, Section};
 use super::view::*;
 use crate::engine::engines;
@@ -135,6 +135,12 @@ fn pulled(old: [f32; 4], side: (i32, i32), (x, y): (f32, f32), shape: Option<f32
 fn shaped([l, t, w, h]: [f32; 4], shape: f32) -> [f32; 4] {
     let (nw, nh) = if shape > 1.0 { (1.0, 1.0 / shape) } else { (shape, 1.0) };
     [(l + w / 2.0 - nw / 2.0).clamp(0.0, 1.0 - nw), (t + h / 2.0 - nh / 2.0).clamp(0.0, 1.0 - nh), nw, nh]
+}
+
+/// A frame with another size around the same middle. At an edge of the picture it goes to the other side.
+fn around([x, y, w, h]: [f32; 4], (nw, nh): (f32, f32)) -> [f32; 4] {
+    let place = |from: f32, old: f32, new: f32| (from + (old - new) / 2.0).clamp(0.0, (1.0 - new).max(0.0));
+    [place(x, w, nw), place(y, h, nh), nw, nh]
 }
 
 fn sketches(tool: Tool) -> bool {
@@ -426,10 +432,52 @@ impl State {
     /// Makes the frame larger or smaller around its middle. At an edge of the picture it grows to the other side.
     pub fn size_crop(&mut self, by: f32) {
         let [x, y, w, h] = self.photos.crop.0;
-        let by = by.max(LEAST / w.min(h)).min(1.0 / w.max(h));
-        let place = |from: f32, old: f32, new: f32| (from + (old - new) / 2.0).clamp(0.0, (1.0 - new).max(0.0));
-        let (nw, nh) = ((w * by).min(1.0), (h * by).min(1.0));
-        self.photos.crop = Crop([place(x, w, nw), place(y, h, nh), nw, nh]);
+        // A typed size can be smaller than the smallest one of the mouse.
+        let by = by.max((LEAST / w.min(h)).min(1.0)).min(1.0 / w.max(h));
+        self.photos.crop = Crop(around([x, y, w, h], ((w * by).min(1.0), (h * by).min(1.0))));
+    }
+
+    /// The size of the frame: in percent of the largest one, or in pixels of the file.
+    pub fn cut(&self, cut: Extent) -> Option<f64> {
+        let crop = self.photos.crop.0;
+        if cut == Extent::Part {
+            return Some(f64::from(crop[2].max(crop[3])) * 100.0);
+        }
+        let (w, h) = photo::place(&self.settings, crop).size(self.stage()?.from);
+        Some(if cut == Extent::Wide { w } else { h } as f64)
+    }
+
+    /// Gives the frame another size around its middle. A chosen shape stays.
+    pub fn set_cut(&mut self, cut: Extent, value: f64) {
+        let old = self.photos.crop.0;
+        if cut == Extent::Part {
+            return self.size_crop(value as f32 / 100.0 / old[2].max(old[3]));
+        }
+        let Some(from) = self.stage().map(|n| n.from) else { return };
+        let place = photo::place(&self.settings, old);
+        let (all, k) = (place.turned(from), place.growth(from));
+        // At least one pixel.
+        let part = |v: f64, all: usize| (v.max(1.0) as f32 * k / all.max(1) as f32).min(1.0);
+        let new = match (cut, self.photo_shape()) {
+            (Extent::Wide, None) => (part(value, all.0), old[3]),
+            (_, None) => (old[2], part(value, all.1)),
+            (Extent::Wide, Some(shape)) => {
+                let w = part(value, all.0).min(shape);
+                (w, w / shape)
+            }
+            (_, Some(shape)) => {
+                let h = part(value, all.1).min(1.0 / shape);
+                (h * shape, h)
+            }
+        };
+        self.photos.crop = Crop(around(old, new));
+    }
+
+    /// The mouse holds the slider for the size. The frame keeps the middle that it had at the start.
+    pub fn slide_cut(&mut self, part: f32) {
+        let old = self.photos.grip.get_or_insert(Grip { side: (0, 0), from: (0.0, 0.0), old: self.photos.crop.0 }).old;
+        self.photos.crop = Crop(old);
+        self.set_cut(Extent::Part, f64::from((1.0 + 99.0 * part).round()));
     }
 
     /// The mouse holds the frame and is at this place.
@@ -533,8 +581,8 @@ pub fn formats() -> &'static [&'static str] {
 pub fn rows(s: &State, tab: usize) -> (Vec<Row>, Vec<Section>) {
     use Row::*;
     match tab {
-        0 => (vec![Straighten, Turns, Shapes], vec![]),
-        1 => {
+        1 => (vec![Size, Straighten, Turns, Shapes], vec![]),
+        0 => {
             let color = vec![
                 Pad([("Warmth", Num::PhotoWarmth), ("Tint", Num::PhotoTint)]),
                 Slide("Vibrance", Num::PhotoVibrance),
@@ -547,13 +595,14 @@ pub fn rows(s: &State, tab: usize) -> (Vec<Row>, Vec<Section>) {
                 ("Less noise", Num::PhotoSmooth, 40),
                 ("Blur", Num::PhotoBlur, 20),
                 ("Dark edges", Num::PhotoVignette, 40),
+                ("Glow", Num::PhotoGlow, 50),
                 ("Grain", Num::PhotoGrain, 30),
                 ("Fade", Num::PhotoFade, 30),
             ];
             let inside = super::studio::extras_on(s, &effects);
             let cards = vec![
-                (Group::Light, "Light", String::new(), vec![Curve, Slide("Contrast", Num::PhotoContrast)]),
                 (Group::Color, "Color", String::new(), color),
+                (Group::Light, "Light", String::new(), vec![Curve, Slide("Contrast", Num::PhotoContrast)]),
                 (Group::Detail, "Effects", inside, vec![Extras(effects)]),
             ];
             (vec![], cards)
@@ -772,6 +821,45 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_typed_size_keeps_the_middle_of_the_frame() {
+        let mut s = with(&["a.png"]);
+        let picture = crate::engine::preview::Pixels { w: 1, h: 1, pixels: vec![0; 4].into() };
+        let size = (4001, 3000);
+        s.studio.shown = Some(crate::engine::studio::Shown { path: "a.png".into(), picture, place: 0.0, seconds: 0.0, count: 1, moves: false, long: 0.0, size, grid: None, from: size, clear: false });
+        let now = |s: &State| [Extent::Part, Extent::Wide, Extent::High].map(|e| s.cut(e).unwrap().round() as i32);
+        assert_eq!(now(&s), [100, 4001, 3000]);
+        s.set_cut(Extent::Part, 50.0);
+        assert!(close(s.photos.crop.0, [0.25, 0.25, 0.5, 0.5]));
+        for (wide, high) in [(1234, 777), (1, 1), (4001, 2999), (333, 3000)] {
+            s.set_cut(Extent::Wide, wide.into());
+            s.set_cut(Extent::High, high.into());
+            let [x, y, w, h] = s.photos.crop.0;
+            assert_eq!(now(&s)[1..], [wide, high]);
+            assert!((x + w / 2.0 - 0.5).abs() < 1e-4 && (y + h / 2.0 - 0.5).abs() < 1e-4);
+        }
+        // Too large becomes the whole picture, and a chosen shape stays.
+        s.set_cut(Extent::Wide, 1e6);
+        assert_eq!(s.pixels().unwrap(), "4001 x 3000");
+        s.settings.set_num(Num::PhotoShape, 2);
+        s.shape_photo();
+        s.set_cut(Extent::High, 1000.0);
+        assert_eq!(now(&s)[1..], [1000, 1000]);
+        s.set_cut(Extent::Wide, 9000.0);
+        assert_eq!(now(&s), [100, 3000, 3000]);
+        // The slider measures from the frame at its start, so a way back ends there.
+        s.photos.crop = Crop([0.0, 0.0, 0.3, 0.4]);
+        s.settings.set_num(Num::PhotoShape, 0);
+        s.slide_cut(1.0);
+        s.slide_cut(39.0 / 99.0);
+        assert!(close(s.photos.crop.0, [0.0, 0.0, 0.3, 0.4]));
+        // A straight picture has fewer pixels, and the numbers follow.
+        s.drop_crop();
+        s.settings.set_num(Num::PhotoLevel, 100);
+        s.set_cut(Extent::Wide, 800.0);
+        assert_eq!(now(&s)[1], 800);
     }
 
     #[test]

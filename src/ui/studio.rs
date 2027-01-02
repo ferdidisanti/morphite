@@ -6,7 +6,7 @@ use super::merge::{field, swatches};
 use super::cards::{self, title};
 use super::panel::{self, number, precise};
 use super::photo::PhotoDo;
-use super::state::{Group, Hit, Items, Knob, State};
+use super::state::{Extent, Group, Hit, Items, Knob, State};
 use super::view::*;
 use super::{art, home};
 use super::loader::Want;
@@ -82,7 +82,7 @@ impl Studio {
 }
 
 /// The place of the tab with the frame.
-const CROP: usize = 0;
+const CROP: usize = 1;
 
 /// The widths that the slider stops at.
 const WIDTHS: [i32; 23] = [16, 64, 120, 160, 240, 320, 360, 400, 480, 540, 600, 640, 720, 800, 960, 1080, 1280, 1440, 1600, 1920, 2560, 3200, 4096];
@@ -108,14 +108,14 @@ impl State {
         match self.tool {
             Tool::Gif => (&["Effects", "Filters", "Adjust", "File"], self.studio.tabs[0]),
             Tool::Ascii => (&["Presets", "Style", "Adjust", "File"], self.studio.tabs[1]),
-            _ => (&["Crop", "Adjust", "Filters", "File"], self.studio.tabs[2]),
+            _ => (&["Adjust", "Crop", "Filters", "File"], self.studio.tabs[2]),
         }
     }
 
-    /// Goes from the frame to the options for the light.
+    /// Goes from the frame to the options for the colors.
     pub fn leave_crop(&mut self) {
         if self.photo() && self.studio.tabs[2] == CROP {
-            self.open_tab(1);
+            self.open_tab(0);
         }
     }
 
@@ -514,6 +514,9 @@ fn player(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect) {
         super::editor::zoom_fit(c, s, hits, end, r.y);
         end -= super::editor::ZOOM_FIT + 14.0;
     }
+    // The button that plays is in the middle of a timeline.
+    let least = if timeline_height(c, s) > 0.0 { r.x + r.w / 2.0 + 34.0 } else { x + steps + if films.is_some() { 260.0 } else { 0.0 } };
+    end -= super::editor::pixels(c, s, end, r.y, end - least);
     if steps > 0.0 && end - x > steps {
         x += super::editor::steps(c, s, hits, x, r.y) + 10.0;
     }
@@ -651,6 +654,8 @@ pub enum Row {
     Extras(Vec<(&'static str, Num, i32)>),
     /// The slider that straightens the picture, with a line for every few degrees.
     Straighten,
+    /// The size of the frame, as a part of the picture and in pixels.
+    Size,
     /// The shapes of the frame.
     Shapes,
     /// Turns and mirrors the picture.
@@ -1102,6 +1107,26 @@ fn row(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, w: f32, item:
             }
             32.0 + 40.0 + 24.0
         }
+        Row::Size => {
+            title(c, "Crop size", x, y, w);
+            let part = s.cut(Extent::Part).unwrap_or(100.0);
+            let text = format!("{}%", (part * 10.0).round() / 10.0);
+            let knob = Knob::Extent(Extent::Part);
+            number(c, hits, s, x + w + 6.0, y - 1.0, &text, knob, false);
+            art::drawn(c, hits, s, rect(x, y + 26.0, w, art::SLIDER), (part as f32 - 1.0) / 99.0, 0, knob);
+            let (top, wide) = (y + 26.0 + art::SLIDER + 8.0, (w - 8.0) / 2.0);
+            for (i, (name, cut)) in [("Width", Extent::Wide), ("Height", Extent::High)].into_iter().enumerate() {
+                let r = rect(x + i as f32 * (wide + 8.0), top, wide, 32.0);
+                let knob = Knob::Extent(cut);
+                let hover = hits.add(r, Hit::Edit(knob, false));
+                let warm = c.ease_on((knob, "warm"), hover);
+                c.fill(r, small_radius(c), c.t.ink(0.06 + 0.05 * warm));
+                c.text(name, rect(r.x + 10.0, r.y, 50.0, r.h), Regular, 12.5, Left, c.t.ink(DIM));
+                let Some(now) = s.cut(cut) else { continue };
+                number(c, hits, s, r.x + r.w - 4.0, r.y + 4.0, &format!("{now} px"), knob, false);
+            }
+            (top - y) + 32.0 + 24.0
+        }
         Row::Shapes => {
             title(c, "Aspect ratio", x, y, w);
             let now = s.settings.num(Num::PhotoShape) as usize;
@@ -1276,7 +1301,7 @@ mod tests {
     #[test]
     fn a_card_resets_only_its_own_options() {
         let mut s = with(Tool::Photo);
-        s.studio.tabs[2] = 1;
+        s.studio.tabs[2] = 0;
         s.settings.set_num(Num::PhotoWarmth, 40);
         s.settings.set_num(Num::PhotoContrast, 20);
         s.settings.set_num(Num::PhotoBlur, 20);
