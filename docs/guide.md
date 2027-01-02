@@ -173,6 +173,21 @@ morphite --merge --to flac a.wav --sound bass=4,fade-in=2 --join smooth:3 b.wav 
 
 `--sound` knows `speed` (1.5 is faster), `volume` and `bass`, `middle`, `treble` in decibels, `fade-in` and `fade-out` in seconds, `pitch` in semitones, `noise` and `even` from 0 to 100, `side` from -100 (left) to 100 (right), `reverse=1` (also for the picture of a video) and `effect`. The options of an effect follow its name. They have the names of its sliders in small letters, with hyphens for spaces, such as `effect=phone,low-end=300`. `from` and `length` set its time in seconds, such as `effect=echo,from=2,length=3`. `--look` works the same way: the name of the effect, then its options.
 
+## Compare
+
+Compare shows two files of the same kind next to each other: two pictures, two videos, two PDFs or two sounds. It makes no file and changes nothing.
+
+Drop both files, or click "Choose a file" in the bar. A third file takes the place of the right one. Click a name in the bar to choose another file for that side. The round button swaps the sides. When you come from another tool, Compare takes the first two files of the same kind and leaves out the others until you go back.
+
+- Line: drag it to see more of the left or the right file. Each side shows its name and its resolution.
+- Zoom: the mouse wheel zooms up to 1600%, and dragging moves both pictures together. Both have the same size on the screen, so a picture with fewer pixels looks softer. If the files have different shapes, the right one fits into the left one without being stretched.
+- Videos: both play at the same time, and playback ends with the shorter one. Left and Right choose which sound you hear.
+- PDFs: the slider goes through the pages of both files. If one file has fewer pages, a label says so.
+- Sounds: each one shows how loud it is over time. Switch between Left and Right while they play to hear the difference at the same moment.
+- Details: the type, size, resolution, length and codecs of both files. A value that differs is brighter.
+
+The space bar plays videos and sounds here, and opens the large preview for pictures and PDFs. Left and Right go to another page or second. "Show Compare" in Settings, General hides the tool from the sidebar.
+
 ## The window
 
 Each sidebar has its own width. Drag its inner edge to change it, and double-click the edge to reset it. Both can be hidden. Rest the mouse on an icon to see its name.
@@ -193,13 +208,13 @@ These are the first shortcuts. You can change all of them except the last one in
 | Tab | Next category |
 | Enter | Convert, compress or merge |
 | Esc | Close the menu, or cancel |
-| Space | Large preview |
+| Space | Large preview. In Compare, play or stop videos and sounds |
 | K | Play or stop the preview |
-| Left, Right | Select another file |
+| Left, Right | Select another file. In Compare, go to another page or second |
 | Alt+Left, Alt+Right | Move the selected file in Merge |
 | Delete | Take the selected file off the list |
 | Ctrl+N | New conversion |
-| Alt+1, Alt+2, Alt+3 | Open Convert, Compress or Merge |
+| Alt+1, Alt+2, Alt+3, Alt+4 | Open Convert, Compress, Merge or Compare |
 | Ctrl+B | Show or hide the sidebar |
 | Ctrl+D | Show or hide the details sidebar |
 | Ctrl+, | Settings |

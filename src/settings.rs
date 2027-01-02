@@ -60,6 +60,8 @@ pub enum Flag {
     EditorSnap,
     /// Merge: a chapter for each sound.
     SoundChapters,
+    /// Shows Compare in the sidebar.
+    Compare,
 }
 
 /// What the main window does with the files.
@@ -70,9 +72,11 @@ pub enum Tool {
     Compress,
     /// Joins several files into one.
     Merge,
+    /// Shows two files with a line between them. It makes no file.
+    Compare,
 }
 
-const FLAGS: [(&str, bool); 30] = [
+const FLAGS: [(&str, bool); 31] = [
     ("quiet", false),
     ("strip_metadata", false),
     ("lossless_only", false),
@@ -103,6 +107,7 @@ const FLAGS: [(&str, bool); 30] = [
     ("preview_muted", true),
     ("editor_snap", true),
     ("merge_sound_chapters", true),
+    ("compare", true),
 ];
 
 /// Settings that hold a number. Choices store the index of the option. The order matches `NUMS`.
@@ -290,9 +295,11 @@ pub enum Paint {
     Page,
     /// The bars next to a video of another shape.
     Bars,
+    /// The accent color of Compare.
+    Compare,
 }
 
-const PAINTS: [(&str, u32); 8] = [
+const PAINTS: [(&str, u32); 9] = [
     ("background_color", 0x0B0A10),
     ("accent_color", 0x7C5CFF),
     ("text_color", AUTO),
@@ -301,6 +308,7 @@ const PAINTS: [(&str, u32); 8] = [
     ("preview_color", AUTO),
     ("merge_page_color", 0xFFFFFF),
     ("merge_bar_color", 0x000000),
+    ("compare_color", 0xEC4899),
 ];
 
 /// How many mixed colors stay.
@@ -537,7 +545,8 @@ impl Settings {
     /// Where a tool saves its files. `None` is next to the original file.
     pub fn dir(&self, tool: Tool) -> &Option<PathBuf> {
         match tool {
-            Tool::Convert => &self.out_dir,
+            // Compare saves nothing.
+            Tool::Convert | Tool::Compare => &self.out_dir,
             Tool::Compress => &self.compress_dir,
             Tool::Merge => &self.merge_dir,
         }
@@ -545,7 +554,7 @@ impl Settings {
 
     pub fn dir_mut(&mut self, tool: Tool) -> &mut Option<PathBuf> {
         match tool {
-            Tool::Convert => &mut self.out_dir,
+            Tool::Convert | Tool::Compare => &mut self.out_dir,
             Tool::Compress => &mut self.compress_dir,
             Tool::Merge => &mut self.merge_dir,
         }
@@ -654,7 +663,7 @@ fn parse_recent(text: &str) -> Vec<Recent> {
 
 fn format_recent(list: &[Recent]) -> String {
     let tool = |t: Tool| match t {
-        Tool::Convert => "convert",
+        Tool::Convert | Tool::Compare => "convert",
         Tool::Compress => "compress",
         Tool::Merge => "merge",
     };
