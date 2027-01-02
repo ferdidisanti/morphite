@@ -53,7 +53,7 @@ Draw, write and highlight on the pages. Turn them, color the paper, add page num
 
 A timeline where you split, trim, mirror and speed up clips, or play them backwards. Change their colors, add one of eight effects such as VHS and glow, and edit their sound with the same tools as in the audio editor. Drag one of 15 transitions between two clips, and put text and drawings on top.
 
-![The video editor with three clips, two transitions and the old film effect](assets/video-editor.png)
+![The video editor with three clips, two transitions and the VHS effect on a part of a clip](assets/video-editor.png)
 
 </details>
 
