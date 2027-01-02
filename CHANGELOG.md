@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.35.0
+
+### Transitions over whole clips
+
+- Clips keep their full length in the timeline. A transition is a striped strip over the cut, with one half before it and one half after it.
+- A transition no longer makes the video shorter. During it, each clip shows what its file has beyond the cut. Where the file has nothing more, its first or last picture stands still.
+- The line in the timeline snaps to the start and the end of each transition, and to the cuts as before.
+- Pull an end of the strip to change the length of the transition.
+- A transition can be as long as the shorter of its two clips, up to 5 seconds. The limit was half of that clip before.
+
+### Turn one page
+
+The editor of a PDF has a button between the zoom and the Select tool that turns the page on screen by 90 degrees to the right. The drawings on the page turn with it, and undo takes it back. With several pages on a sheet, each page on that sheet turns.
+
+### Colors
+
+- Every choice of a color is a row of boxes with a round color inside, like the buttons of the shapes.
+- "Page color" always sets all pages. The switch "Own color for this page" below it gives the page on screen another color. Turn it off to use the common color again.
+- The bars of a single clip have the same switch, "Own color for these bars".
+
+### Update from 0.34.0
+
+Your settings, your colors, your presets and your recent list stay. Close Morphite, then run the installer or replace the old `morphite.exe`.
+
+Not tested yet: real HEIC and camera RAW photos (only sample files with the same structure), PSD files from Photoshop, RAR and password-protected files.
+
 ## 0.34.0
 
 ### Transitions between single clips
