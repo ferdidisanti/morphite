@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.19.0
+
+### New: draw and write on the merged PDF
+
+The large preview of a merged PDF now has small copies of all pages at the left, and one bar with tools at the bottom.
+
+- The tools are Move (V), Pen (P), Highlighter (H), Text (T), Box (B) and Eraser (E), with seven colors and three sizes.
+- Ctrl+Z takes back a step, and Ctrl+Y repeats it.
+- A drawing stays on its page when you turn the file, change the margin or put more pages on a sheet.
+- The merge writes drawings and texts into the new PDF as shapes. A search does not find these texts. Your own files do not change.
+- A click on a small page goes to that page.
+
+### Changed
+
+- A4 is the default page size in Merge. If your setting was "As they are", it changes to A4 once.
+- The large preview of videos and pictures has one bar too. The buttons, the number and Ctrl with the mouse wheel set the zoom.
+
+### Removed
+
+- The Merge options for a bookmark, a contents page and a new sheet for each file. Bookmarks inside your PDFs stay.
+
+### Update from 0.18.0
+
+Your other settings and your recent list stay. Close Morphite, then run the installer or replace the old `morphite.exe`.
+
+Not tested yet: real HEIC and camera RAW photos (only sample files with the same structure), PSD files from Photoshop, RAR and password-protected files.
+
 ## 0.18.0
 
 ### New: scroll the large preview of a merged PDF
