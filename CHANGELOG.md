@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.21.0
+
+- `morphite-0.21.0-setup.exe` installs Morphite for your user account, without an administrator. It adds Morphite to the Start menu and to the list of installed apps.
+- `morphite-0.21.0-portable.zip` needs no installation. Unpack it and open `morphite.exe`.
+
+### New
+
+- The background of the large preview has a color, an opacity and a blur. With a lower opacity, the window shows behind the pages. The options are in the side panel of the Select tool when nothing is selected, and in Settings, Appearance.
+
+### Changed in the large preview of a merged PDF
+
+- All options are in the side panel at the right. The lists over the bar are gone.
+- Both side panels have the full height of the window. The options scroll in a small window.
+- If the options are hidden, a second click on the active tool shows them.
+- The button that closes the preview is over the document.
+- The Delete button is gone. The Delete key removes the selected drawing.
+
+### Fixed
+
+- The shaft of an arrow with square ends no longer sticks out of its tip. The slider changes the tip from sharp to round.
+- The options have even margins and spaces.
+
+### Update from 0.20.0
+
+Your settings and your recent list stay. The options panel is open at first. Close Morphite, then run the installer or replace the old `morphite.exe`.
+
+Not tested yet: real HEIC and camera RAW photos (only sample files with the same structure), PSD files from Photoshop, RAR and password-protected files.
+
 ## 0.20.0
 
 - `morphite-0.20.0-setup.exe` installs Morphite for your user account, without an administrator. It adds Morphite to the Start menu and to the list of installed apps.
