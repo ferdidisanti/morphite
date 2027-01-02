@@ -67,7 +67,7 @@ fn icon(group: Group) -> char {
         Group::Layout => '\u{E80A}',
         Group::Numbers => '\u{E8D2}',
         Group::Transitions | Group::Between | Group::Cross => glyph::CONVERT,
-        Group::File => '\u{E72E}',
+        Group::File | Group::Hidden => '\u{E72E}',
         Group::InkColor | Group::Color | Group::ClipColors | Group::Letters | Group::Colors => '\u{E790}',
         Group::InkLook | Group::Style => '\u{E771}',
         Group::ClipTone | Group::Bass | Group::Tune => '\u{E9E9}',
@@ -92,20 +92,24 @@ pub struct Head<'a> {
     group: Group,
     title: &'a str,
     inside: &'a str,
-    open: bool,
-    folds: bool,
+    picked: Option<(Group, bool)>,
     changed: bool,
 }
 
 /// `inside` is what a closed card says about its options.
 pub fn about<'a>(s: &State, group: Group, title: &'a str, inside: &'a str) -> Head<'a> {
-    Head { group, title, inside, open: s.open(group), folds: group.fold().is_some(), changed: s.group_changed(group) }
+    Head { group, title, inside, picked: s.card, changed: s.group_changed(group) }
 }
 
 /// A group of options on its own ground. `rows` draws them from a place on and returns the end. A click on the title opens
-/// or closes the card, and the button next to it sets the options back. Returns the end with the space below.
+/// or closes the card and closes the others, and the button next to it sets the options back. Returns the end with the space below.
 pub fn card(c: &mut Canvas, hits: &mut Hits, x: f32, y: f32, w: f32, head: Head, mut rows: impl FnMut(&mut Canvas, &mut Hits, f32, f32, f32) -> f32) -> f32 {
-    let Head { group, title, inside, open, folds, changed } = head;
+    let Head { group, title, inside, picked, changed } = head;
+    let folds = group.folds();
+    let open = !folds || picked.map_or(hits.cards.is_empty(), |(one, open)| open && one == group);
+    if folds {
+        hits.cards.push(group);
+    }
     let (left, wide, top) = (x + PAD, w - 2.0 * PAD, y + HEAD);
     // The ground comes first, so it uses the height from the last time. A new card finds out without drawing.
     let known = match c.height(group as i32) {
@@ -120,6 +124,9 @@ pub fn card(c: &mut Canvas, hits: &mut Hits, x: f32, y: f32, w: f32, head: Head,
         None => 0.0,
     };
     let shown = c.ease((group, "card"), if open { known } else { 0.0 }).round();
+    if let Some((from, _)) = hits.range.filter(|r| open && known - shown > 0.5 && y < r.0) {
+        hits.lift = from - y;
+    }
     let ground = rect(x, y, w, HEAD + shown);
     let radius = small_radius(c).max(c.t.radius.min(8.0));
     c.fill(ground, radius, c.t.ink(0.045));
@@ -161,6 +168,16 @@ pub fn card(c: &mut Canvas, hits: &mut Hits, x: f32, y: f32, w: f32, head: Head,
         }
     }
     y + HEAD + shown + GAP
+}
+
+/// Notes the first card. If the card that the user clicked is gone, the first one opens again.
+pub fn settle(s: &mut State, hits: &mut Hits) {
+    let cards = std::mem::take(&mut hits.cards);
+    s.first_card = cards.first().copied();
+    if s.first_card.is_some() && s.card.is_some_and(|(one, _)| !cards.contains(&one)) {
+        s.card = None;
+        hits.again = true;
+    }
 }
 
 /// The title above options that have no card.

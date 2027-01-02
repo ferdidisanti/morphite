@@ -48,7 +48,7 @@ The gear at the top of every large preview opens a small menu with the color beh
 
 To give a new file another name, click the name below the file, in the details sidebar or at the top of the large preview. F2 does the same for the selected file. This works in Convert and Compress. An empty name brings the usual one back.
 
-The options in the side panel are on cards, in every tool. Morphite shows only the cards that fit the files. Click a title to close or open its card. Morphite remembers this. A closed card says what is set inside. A card with changes has a round arrow in its title, which sets only this card back. Drag anywhere on a slider. The line of a slider for light or color shows what it does. Click the number to type a value.
+The options in the side panel are on cards, in every tool. Morphite shows only the cards that fit the files. The first card is open. Click the title of another one to open it, and the open one closes. A closed card says what is set inside. A card with changes has a round arrow in its title, which sets only this card back. Drag anywhere on a slider. The line of a slider for light or color shows what it does. Click the number to type a value.
 
 ## Compress
 
@@ -161,7 +161,7 @@ The bar above the files chooses the format: GIF, MP4 or WebP. MP4 and WebP files
 
 All options are in the editor. "Preview and options" below the files opens it, and so does a click on the small preview. The middle shows the new GIF while you change it, with its real colors. The bar below it has the button that plays and stops, the zoom, and the switch between Result and Original. For one video, it also shows the whole film in small pictures. Pull its ends to choose the part that the new file gets, or type the times. Click or drag between the ends to go to a moment. A click on the picture plays and stops too. The mouse wheel zooms in and out, dragging moves the larger picture, and "Fit" shows all of it again. A click next to the picture, the arrow or Esc goes back to the files.
 
-The panel at the right has four tabs with cards. The options that you need most are open, and the other cards are closed at first. A double-click on a slider brings its default back.
+The panel at the right has four tabs with cards. A double-click on a slider brings its default back.
 
 | Tab | Options |
 |---|---|
@@ -197,7 +197,7 @@ The bar at the top has the same tools as in PDF Maker and Video Editor: turn rig
 
 | Tab | Options |
 |---|---|
-| Crop | A frame with eight handles. Straighten turns by up to 45 degrees and leaves no empty corners. Rotate has a turn to the left and to the right, a mirror that swaps left and right, and one that swaps top and bottom. Aspect ratio has 22 shapes: free, the one of the original, square, twelve from 9:16 to 2:1, and the usual ones for posts and headers on Instagram, Facebook, X, YouTube and LinkedIn. |
+| Crop | A frame with eight handles. Straighten turns by up to 45 degrees and leaves no empty corners. Rotate has a turn to the left and to the right, a mirror that swaps left and right, and one that swaps top and bottom. Aspect ratio has 15 shapes: free, the one of the original, square, and twelve from 9:16 to 2:1. |
 | Adjust | Light: a line with five handles for the blacks, the shadows, the exposure, the highlights and the whites. Pull a handle up to make that part lighter, and down to make it darker. Contrast has a slider below it. Color: a field where you pull a point for the warmth and the tint, and sliders for vibrance, saturation and hue. Vibrance changes weak colors more than strong ones. Effects: tiles that a click turns on, each with a slider: clarity, sharpen, less noise, blur, dark edges, grain and fade. |
 | Filters | 16 filters on your own picture, with a strength. The sliders in Adjust work together with the filter. |
 | File | The format of the file, PNG, JPG, WebP or AVIF, the quality from 10 to 100, and the longest side in pixels. AVIF needs FFmpeg. |

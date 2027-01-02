@@ -343,7 +343,7 @@ pub fn stops(num: Num) -> Option<Vec<i32>> {
 
 /// True for the numbers of the three tools.
 pub fn owns(num: Num) -> bool {
-    num as usize >= Num::GifShape as usize && num != Num::StudioFolded
+    num as usize >= Num::GifShape as usize
 }
 
 /// The number of a slider in words.
@@ -956,7 +956,7 @@ fn row(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, w: f32, item:
             let items: Vec<_> = names.iter().enumerate().map(|(i, t)| (i, *t, now == i as i32, Hit::Set(*num, i as i32))).collect();
             26.0 + art::cards(c, hits, x, y + 26.0, w, *num, &items) + 16.0
         }
-        Row::Switch(flag, icon, name, about) => art::switch(c, hits, x, y, w, *icon, name, about, s.settings.on(*flag), Hit::Toggle(*flag)) + 10.0,
+        Row::Switch(flag, icon, name, about) => art::switch(c, hits, x, y, w, Some(*icon), name, about, s.settings.on(*flag), Hit::Toggle(*flag)) + 10.0,
         Row::Color(name, paint, colors) => {
             label(c, name);
             27.0 + swatches(c, s, hits, x, y + 27.0, w, colors, s.settings.paint(*paint), |color| Hit::Paint(*paint, color), Hit::PickPaint(*paint)) + 16.0
@@ -1172,6 +1172,26 @@ mod tests {
             let lost: Vec<_> = (a as usize..=b as usize).filter(|n| !found.contains(n) && !samples.contains(n)).collect();
             assert!(lost.is_empty(), "{tool:?} {lost:?}, the first is {}", a as usize);
         }
+    }
+
+    #[test]
+    fn one_card_is_open_at_a_time() {
+        let mut s = State::new(Settings::default());
+        s.set_tool(Tool::Photo);
+        s.place_cards();
+        s.first_card = Some(Group::Light);
+        let open = |s: &State| [Group::Light, Group::Color, Group::Detail].map(|g| s.open(g));
+        assert_eq!(open(&s), [true, false, false]);
+        s.fold_card(Group::Detail);
+        assert_eq!(open(&s), [false, false, true]);
+        s.fold_card(Group::Detail);
+        assert_eq!(open(&s), [false; 3]);
+        // A card that always stays open does not count.
+        assert!(s.open(Group::Save));
+        // Another tab starts with its first card.
+        s.open_tab(2);
+        s.place_cards();
+        assert_eq!(open(&s), [true, false, false]);
     }
 
     #[test]

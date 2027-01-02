@@ -374,7 +374,6 @@ pub fn sign(flag: Flag) -> char {
         Flag::MergeLevel => '\u{E995}',
         Flag::MergeMute => glyph::MUTE,
         Flag::MergeTrim => '\u{E8C6}',
-        Flag::Strip => '\u{E72E}',
         _ => glyph::CHECK,
     }
 }
@@ -462,7 +461,7 @@ pub fn row(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, mut y: f32, w: f3
             y += art::named(c, s, hits, x, y, w, name, &now.to_string(), at as f32 / last as f32, last as i32, Knob::Num(num));
         }
         Row::Switch(name, flag) => {
-            y += art::switch(c, hits, x, y, w, sign(flag), name, "", s.settings.on(flag), Hit::Toggle(flag)) + 8.0;
+            y += art::switch(c, hits, x, y, w, Some(sign(flag)), name, "", s.settings.on(flag), Hit::Toggle(flag)) + 8.0;
         }
     }
     y

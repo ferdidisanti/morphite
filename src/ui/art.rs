@@ -725,17 +725,26 @@ pub fn cards(c: &mut Canvas, hits: &mut Hits, x: f32, y: f32, w: f32, num: Num, 
 
 /// A switch over the whole width, with its sign. The mouse can click anywhere on it. Returns the height.
 #[allow(clippy::too_many_arguments)]
-pub fn switch(c: &mut Canvas, hits: &mut Hits, x: f32, y: f32, w: f32, icon: char, name: &str, about: &str, on: bool, hit: Hit) -> f32 {
+pub fn switch(c: &mut Canvas, hits: &mut Hits, x: f32, y: f32, w: f32, icon: Option<char>, name: &str, about: &str, on: bool, hit: Hit) -> f32 {
     let high = if about.is_empty() { 34.0 } else { 44.0 };
-    let hover = hits.add(rect(x - 6.0, y, w + 12.0, high), hit);
+    let ground = rect(x - 8.0, y, w + 16.0, high);
+    let hover = hits.add(ground, hit);
     let warm = c.ease_on((hit, "warm"), hover);
-    c.fill(rect(x - 6.0, y, w + 12.0, high), small_radius(c), c.t.ink(0.045 * warm));
-    c.icon(icon, rect(x - 2.0, y, 20.0, high), 14.0, c.t.ink(DIM + 0.1));
-    let room = w - 28.0 - 46.0;
+    // While it is on, its ground has the color of the tool.
+    let lit = c.ease_on((hit, "lit"), on);
+    c.fill(ground, small_radius(c), c.t.ink(0.045 * warm).blend(c.t.accent.alpha(0.15 + 0.05 * warm), lit));
+    let from = match icon {
+        Some(icon) => {
+            c.icon(icon, rect(x - 2.0, y, 20.0, high), 14.0, c.t.ink(DIM + 0.1).blend(c.t.accent.mix(c.t.ink, 0.15).alpha(1.0), lit));
+            28.0
+        }
+        None => 0.0,
+    };
+    let room = w - from - 46.0;
     let top = if about.is_empty() { y } else { y + 3.0 };
-    c.text(name, rect(x + 28.0, top, room, if about.is_empty() { high } else { 20.0 }), Regular, 12.5, Left, c.t.ink(TEXT - 0.05));
+    c.text(name, rect(x + from, top, room, if about.is_empty() { high } else { 20.0 }), Regular, 12.5, Left, c.t.ink(TEXT - 0.05));
     if !about.is_empty() {
-        c.text(about, rect(x + 28.0, y + 21.0, room, 18.0), Regular, 11.5, Left, c.t.ink(FAINT + 0.1));
+        c.text(about, rect(x + from, y + 21.0, room, 18.0), Regular, 11.5, Left, c.t.ink(FAINT + 0.1));
     }
     toggle(c, hits, x + w, y + (high - 20.0) / 2.0, on, hit);
     high
@@ -1141,11 +1150,10 @@ pub fn knob_at(c: &Canvas, x: f32, y: f32, warm: f32) {
     c.circle(x, y, 4.6 + 1.2 * warm, c.t.accent.alpha(1.0));
 }
 
-/// A frame with the shape of a part of the picture. The ones for other sites show what they are for.
+/// A frame with the shape of a part of the picture.
 pub fn shape_picture(c: &mut Canvas, i: usize, r: Rect, ink: Color) {
-    use super::photo::{SHAPES, SOCIAL};
+    use super::photo::SHAPES;
     let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
-    let soft = ink.alpha(ink.3 * 0.45);
     let Some(k) = SHAPES[i].1 else {
         let f = rect(x - 12.0, y - 9.5, 24.0, 19.0);
         if i == 0 {
@@ -1161,26 +1169,7 @@ pub fn shape_picture(c: &mut Canvas, i: usize, r: Rect, ink: Color) {
     };
     let (w, h) = if k > 1.0 { (28.0f32.min(20.0 * k), 28.0f32.min(20.0 * k) / k) } else { (24.0 * k, 24.0) };
     let h = h.max(8.0);
-    let f = rect(x - w / 2.0, y - h / 2.0, w, h);
-    c.stroke(f, 2.5, ink);
-    if i < SOCIAL {
-        return;
-    }
-    match SHAPES[i].0 {
-        // A story has a line for its time and a round picture.
-        "Instagram story" => {
-            c.fill(rect(f.x + 3.0, f.y + 3.5, f.w - 6.0, 1.3), 0.6, ink);
-            c.circle(x, y + 2.0, 3.0, soft);
-        }
-        "YouTube" => c.solid(x + 0.5, y, &[(-3.0, -4.0), (4.0, 0.0), (-3.0, 4.0)], ink),
-        // A header has the picture of its owner at the lower left.
-        name if name.ends_with("cover") => c.circle(f.x + 7.0, f.y + f.h, 4.0, ink),
-        // A post has its picture above a line of text.
-        _ => {
-            c.fill(rect(f.x + 3.5, f.y + 3.5, f.w - 7.0, f.h - 10.0), 1.0, soft);
-            c.fill(rect(f.x + 3.5, f.y + f.h - 4.8, f.w - 11.0, 1.3), 0.6, ink);
-        }
-    }
+    c.stroke(rect(x - w / 2.0, y - h / 2.0, w, h), 2.5, ink);
 }
 
 /// The two quarter turns, the mirror and the flip of Image Editor.

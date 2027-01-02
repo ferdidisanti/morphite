@@ -289,7 +289,7 @@ impl State {
                 // The frame lies on its other side now, so its shape is another one of the list or a free one.
                 let shape = num(self, Num::PhotoShape) as usize;
                 if let Some(k) = SHAPES[shape].1.filter(|k| *k != 1.0) {
-                    let other = SHAPES[..SOCIAL].iter().position(|s| s.1.is_some_and(|o| (o * k - 1.0).abs() < 0.001));
+                    let other = SHAPES.iter().position(|s| s.1.is_some_and(|o| (o * k - 1.0).abs() < 0.001));
                     self.settings.set_num(Num::PhotoShape, other.unwrap_or(0) as i32);
                 }
             }
@@ -446,8 +446,7 @@ pub fn frame(c: &mut Canvas, s: &State, hits: &mut Hits) {
 pub const CURVE: [(&str, Num); 5] = [("Blacks", Num::PhotoBlacks), ("Shadows", Num::PhotoShadows), ("Exposure", Num::PhotoExposure), ("Highlights", Num::PhotoHighlights), ("Whites", Num::PhotoWhites)];
 
 /// The shapes of the frame, each with its width for a height of 1. The first is free, and the second is the one of the file.
-/// The last ones are for posts and headers on other sites.
-pub const SHAPES: [(&str, Option<f32>); 22] = [
+pub const SHAPES: [(&str, Option<f32>); 15] = [
     ("Freeform", None),
     ("Original", None),
     ("Square", Some(1.0)),
@@ -463,16 +462,7 @@ pub const SHAPES: [(&str, Option<f32>); 22] = [
     ("7:5", Some(7.0 / 5.0)),
     ("1:2", Some(1.0 / 2.0)),
     ("2:1", Some(2.0)),
-    ("Instagram story", Some(9.0 / 16.0)),
-    ("Instagram post", Some(4.0 / 5.0)),
-    ("Facebook post", Some(1200.0 / 630.0)),
-    ("X cover", Some(3.0)),
-    ("YouTube", Some(16.0 / 9.0)),
-    ("LinkedIn cover", Some(4.0)),
-    ("LinkedIn post", Some(1200.0 / 627.0)),
 ];
-/// Where the shapes for other sites start.
-pub const SOCIAL: usize = 15;
 
 /// The formats of the new file. AVIF needs FFmpeg.
 pub fn formats() -> &'static [&'static str] {
@@ -624,8 +614,8 @@ mod tests {
             s.act_photo(PhotoDo::Turn(true));
             SHAPES[s.settings.num(Num::PhotoShape) as usize].0
         };
-        // Freeform, original and square stay, and a header has no upright twin.
-        assert_eq!([0, 1, 2, 3, 4, 5, 14, 15, 20].map(|i| turned(&mut s, i)), ["Freeform", "Original", "Square", "16:9", "9:16", "5:4", "1:2", "16:9", "Freeform"]);
+        // Freeform, original and square stay.
+        assert_eq!([0, 1, 2, 3, 4, 5, 13, 14].map(|i| turned(&mut s, i)), ["Freeform", "Original", "Square", "16:9", "9:16", "5:4", "2:1", "1:2"]);
         assert_eq!(Num::PhotoShape.range().max as usize, SHAPES.len() - 1);
     }
 

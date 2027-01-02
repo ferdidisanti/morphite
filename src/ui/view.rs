@@ -115,11 +115,15 @@ pub struct Hits {
     pub range: Option<(f32, f32)>,
     /// A card has another height than the last time, so the window needs one more picture.
     pub again: bool,
+    /// The cards that can fold, from the top.
+    pub cards: Vec<super::state::Group>,
+    /// How far the title of a card that opens is above the panel, because the card before it closes.
+    pub lift: f32,
 }
 
 impl Hits {
     pub fn new(hover: Hit) -> Self {
-        Hits { areas: vec![], hover, range: None, again: false }
+        Hits { areas: vec![], hover, range: None, again: false, cards: vec![], lift: 0.0 }
     }
 
     /// Registers an area and returns whether the mouse is over it.

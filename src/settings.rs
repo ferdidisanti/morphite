@@ -245,8 +245,6 @@ pub enum Num {
     OptionsWidth,
     /// How loud the preview plays.
     Volume,
-    /// The closed sections of the details, one bit for each `Group`.
-    Folded,
     /// The tool that was open last, as its place in the sidebar.
     LastTool,
     /// The shape of the GIF: the one of the file, square, portrait or landscape.
@@ -343,8 +341,6 @@ pub enum Num {
     AsciiStill,
     /// MP4, GIF or WebP for a film.
     AsciiFilm,
-    /// The closed sections of GIF Maker, ASCII Maker and Image Editor.
-    StudioFolded,
     /// Image Editor: quarter turns to the right, and then the mirror. These numbers, up to the fade, belong to the
     /// selected file. Each file has its own.
     PhotoTurn,
@@ -422,7 +418,7 @@ const fn stepped(step: i32, range: Range) -> Range {
     Range { step, ..range }
 }
 
-const NUMS: [Range; 148] = [
+const NUMS: [Range; 146] = [
     range("background", 0, 2, 0, ""),
     range("image_fit", 0, 2, 0, ""),
     range("image_blur", 0, 60, 0, " px"),
@@ -466,7 +462,6 @@ const NUMS: [Range; 148] = [
     range("preview_blur", 0, 60, 20, " px"),
     range("options_width", 264, 460, 320, " px"),
     range("preview_volume", 0, 100, 70, "%"),
-    range("cards_folded", 0, 262_143, 0b110_0000_1100_0000, ""),
     range("open_tool", 0, 8, 0, ""),
     range("gif_shape", 0, 3, 0, ""),
     range("gif_shift", 0, 100, 50, "%"),
@@ -543,11 +538,10 @@ const NUMS: [Range; 148] = [
     range("ascii_fps", 1, 60, 30, ""),
     range("ascii_still", 0, 3, 0, ""),
     range("ascii_film", 0, 2, 0, ""),
-    range("cards_closed", 0, 16_777_215, 0b1101_1010_1111_1111, ""),
     range("photo_turn", 0, 3, 0, ""),
     range("photo_mirror", 0, 1, 0, ""),
     range("photo_straighten", -450, 450, 0, "°"),
-    range("photo_shape", 0, 21, 0, ""),
+    range("photo_shape", 0, 14, 0, ""),
     range("photo_exposure", -100, 100, 0, ""),
     range("photo_contrast", -100, 100, 0, ""),
     range("photo_highlights", -100, 100, 0, ""),
