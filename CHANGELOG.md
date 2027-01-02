@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.29.0
+
+### New
+
+- Right-click a clip or a drawing in the editor of Merge to cut, copy, paste, duplicate, split or delete it. Paste goes where you clicked.
+- Ctrl+C, Ctrl+X, Ctrl+V and Ctrl+D work on clips, texts and drawings, in videos and in PDFs. A drawing can go to another page.
+- Delete left (Q) and Delete right (W) remove the part of a clip before or after the line. Ctrl+B splits too, like S.
+- With a chosen text or drawing, Split and the two new actions work on it and not on the clip.
+
+### Changed
+
+- The buttons above the timeline are icons. Rest the mouse on one to see its name.
+- A click on an empty part of the timeline lets the chosen clip or drawing go.
+
+### Fixed
+
+- A click next to the video closes the editor, as in the PDF editor.
+
+### Update from 0.28.0
+
+Your settings, your colors, your presets and your recent list stay. Close Morphite, then run the installer or replace the old `morphite.exe`.
+
+Not tested yet: real HEIC and camera RAW photos (only sample files with the same structure), PSD files from Photoshop, RAR and password-protected files.
+
 ## 0.28.0
 
 ### New
