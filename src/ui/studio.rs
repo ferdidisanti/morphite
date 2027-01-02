@@ -1,14 +1,16 @@
-//! The screens of GIF Maker and ASCII Maker: the live preview, the strip with the user's own picture in every effect
+//! The screens of GIF Maker, ASCII Maker and Image Editor: the live preview, the strip with the user's own picture in every effect
 //! or look, and the options.
 
 use super::gfx::{Align::*, Canvas, Color, Font::*, Rect, rect};
 use super::merge::{field, swatches};
 use super::panel::{self, head, number, precise};
+use super::photo::PhotoDo;
 use super::state::{Group, Hit, Knob, State};
 use super::view::*;
 use super::{art, home, presets};
 use crate::engine::options::{Control, place_of};
 use crate::engine::preview::{Pixels, clock};
+use crate::engine::photo;
 use crate::engine::studio::{self, Ask, Order, SPEEDS, Shown};
 use crate::formats::{Family, Fmt, detect};
 use crate::settings::{Flag, Num, Paint, Settings, Tool};
@@ -73,6 +75,8 @@ impl Studio {
 
 /// The widths that the slider stops at.
 const WIDTHS: [i32; 23] = [16, 64, 120, 160, 240, 320, 360, 400, 480, 540, 600, 640, 720, 800, 960, 1080, 1280, 1440, 1600, 1920, 2560, 3200, 4096];
+/// The longest sides of a new picture in Image Editor. The last one keeps the size.
+const SIDES: [i32; 14] = [256, 512, 640, 800, 1080, 1280, 1600, 1920, 2560, 3200, 3840, 5120, 6000, 0];
 
 /// The numbers of the two tools, for their presets and for the button that resets the options.
 pub const GIF_NUMS: (Num, Num) = (Num::GifShape, Num::StillLength);
@@ -83,9 +87,9 @@ pub const GIF_PAINTS: &[Paint] = &[Paint::GifText];
 pub const ASCII_PAINTS: &[Paint] = &[Paint::AsciiInk, Paint::AsciiBack];
 
 impl State {
-    /// True in GIF Maker and in ASCII Maker.
+    /// True in the tools with a live preview: GIF Maker, ASCII Maker and Image Editor.
     pub fn studio(&self) -> bool {
-        matches!(self.tool, Tool::Gif | Tool::Ascii)
+        matches!(self.tool, Tool::Gif | Tool::Ascii | Tool::Photo)
     }
 
     /// The preview of the selected file, once it is there.
@@ -107,12 +111,19 @@ impl State {
     }
 
     pub fn studio_order(&self) -> Order {
-        Order { tool: self.tool, settings: self.settings.clone(), range: self.options.range.filter(|_| self.files.len() == 1), effects: self.studio.effects.clone() }
+        Order {
+            range: self.options.range.filter(|_| self.files.len() == 1),
+            effects: self.studio.effects.clone(),
+            crop: self.photos.crop.0,
+            whole: self.photo() && self.photos.cropping,
+            ..Order::new(self.tool, self.settings.clone())
+        }
     }
 
     /// The format of the new file for the selected one.
     pub fn studio_to(&self) -> Option<Fmt> {
-        (!self.files.is_empty()).then(|| self.studio_order().to(self.moves()))
+        let file = self.files.get(self.selected).or(self.files.first())?;
+        Some(if self.photo() { photo::to(&self.settings, file) } else { self.studio_order().to(self.moves()) })
     }
 
     /// Where the preview is, from 0 to 1.
@@ -146,6 +157,11 @@ impl State {
                 base.set_num(num, self.settings.num(num));
             }
         }
+        if self.photo() {
+            for num in [Num::PhotoTurn, Num::PhotoMirror, Num::PhotoLevel] {
+                base.set_num(num, self.settings.num(num));
+            }
+        }
         Order { settings: base, effects: vec![], ..self.studio_order() }
     }
 
@@ -155,6 +171,9 @@ impl State {
         let with = |settings| Order { settings, ..base.clone() };
         if self.tool == Tool::Gif {
             return (0..EFFECTS.len()).map(|i| with(base.settings.with(&[(Num::GifEffect, i as i32)], &[]))).collect();
+        }
+        if self.photo() {
+            return (0..photo::FILTERS.len()).map(|i| with(base.settings.with(&[(Num::PhotoFilter, i as i32)], &[]))).collect();
         }
         let small = |i| {
             let mut s = studio::with_look(&base.settings, i);
@@ -175,6 +194,9 @@ impl State {
         if self.tool == Tool::Ascii {
             return (0..studio::LOOKS.len()).collect();
         }
+        if self.photo() {
+            return (0..photo::FILTERS.len()).collect();
+        }
         let kind = self.studio.kind.checked_sub(1).map(|k| Kind::ALL[k]);
         (0..EFFECTS.len()).filter(|i| if *i == 0 { !self.many() } else { kind.is_none_or(|k| EFFECTS[*i].kind == k) }).collect()
     }
@@ -183,6 +205,9 @@ impl State {
         if self.tool == Tool::Ascii {
             return studio::look(&self.settings) == studio::look(&studio::with_look(&self.settings, i));
         }
+        if self.photo() {
+            return self.settings.num(Num::PhotoFilter) == i as i32;
+        }
         if self.many() { self.studio.effects.contains(&i) } else { self.settings.num(Num::GifEffect) == i as i32 }
     }
 
@@ -190,6 +215,8 @@ impl State {
     pub fn take_sample(&mut self, i: usize) {
         if self.tool == Tool::Ascii {
             self.settings = studio::with_look(&self.settings, i);
+        } else if self.photo() {
+            self.settings.set_num(Num::PhotoFilter, i as i32);
         } else if !self.many() {
             self.settings.set_num(Num::GifEffect, i as i32);
         } else if let Some(at) = self.studio.effects.iter().position(|e| *e == i) {
@@ -218,6 +245,9 @@ impl State {
     }
 
     pub fn studio_changed(&self) -> bool {
+        if self.photo() {
+            return self.photo_changed();
+        }
         let first = Settings::default();
         let ((a, b), flags, paints) = self.studio_options();
         let texts = self.tool == Tool::Gif && (!self.settings.caption.is_empty() || self.settings.subtitles.is_some());
@@ -229,6 +259,9 @@ impl State {
     }
 
     pub fn reset_studio(&mut self) {
+        if self.photo() {
+            return self.reset_photo();
+        }
         let ((a, b), flags, paints) = self.studio_options();
         self.settings.reset_nums(a, b);
         flags.iter().for_each(|f| self.settings.set_flag(*f, f.first()));
@@ -243,6 +276,9 @@ impl State {
     /// The word for what the button makes.
     pub fn studio_verb(&self) -> String {
         let Some(to) = self.studio_to() else { return String::new() };
+        if self.photo() {
+            return self.photo_verb();
+        }
         let n = self.files.len();
         if self.tool == Tool::Gif && self.settings.num(Num::GifMany) == 2 {
             let n = n * self.studio.effects.len().max(1);
@@ -259,12 +295,16 @@ impl State {
 
 /// The stops of a slider without even steps.
 pub fn stops(num: Num) -> Option<Vec<i32>> {
-    (num == Num::GifWidth).then(|| WIDTHS.to_vec())
+    match num {
+        Num::GifWidth => Some(WIDTHS.to_vec()),
+        Num::PhotoSide => Some(SIDES.to_vec()),
+        _ => None,
+    }
 }
 
-/// True for the numbers of the two tools.
+/// True for the numbers of the three tools.
 pub fn owns(num: Num) -> bool {
-    (Num::GifShape as usize..=Num::AsciiFilm as usize).contains(&(num as usize))
+    num as usize >= Num::GifShape as usize && num != Num::StudioFolded
 }
 
 /// The number of a slider in words.
@@ -272,6 +312,10 @@ pub fn shown(num: Num, value: i32) -> String {
     match num {
         Num::GifSpeed => format!("{}x", SPEEDS[value as usize]),
         Num::AsciiGamma => format!("{:.2}", value as f32 / 100.0),
+        Num::PhotoLevel => format!("{:.1}°", value as f32 / 10.0),
+        Num::PhotoSide if value == 0 => "Original".into(),
+        // The sign shows the direction.
+        _ if num as usize >= Num::PhotoExposure as usize && num.range().min < 0 && value > 0 => format!("+{}", num.range().show(value)),
         Num::GifCalm if value == 0 => "Off".into(),
         Num::GifTimes => format!("{value} times"),
         _ => num.range().show(value),
@@ -283,6 +327,7 @@ pub fn read(num: Num, typed: f64) -> i32 {
     match num {
         Num::GifSpeed => (0..SPEEDS.len()).min_by(|a, b| (SPEEDS[*a] - typed).abs().total_cmp(&(SPEEDS[*b] - typed).abs())).unwrap_or(2) as i32,
         Num::AsciiGamma => (typed.clamp(0.0, 100.0) * 100.0).round() as i32,
+        Num::PhotoLevel => (typed.clamp(-100.0, 100.0) * 10.0).round() as i32,
         _ => num.range().read(typed),
     }
 }
@@ -292,6 +337,7 @@ pub fn typed(num: Num, value: i32) -> String {
     match num {
         Num::GifSpeed => SPEEDS[value as usize].to_string(),
         Num::AsciiGamma => format!("{}", value as f32 / 100.0),
+        Num::PhotoLevel => format!("{}", value as f32 / 10.0),
         _ => num.range().number(value),
     }
 }
@@ -373,9 +419,13 @@ fn title_row(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect) {
 /// The picture as large as possible. A click plays or stops it.
 fn view(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect) {
     // More pixels than the screen has would only cost time.
-    s.studio.limit = (((r.w.max(r.h) * c.scale()) as u32).div_ceil(128) * 128).clamp(256, 1536);
+    let base = (((r.w.max(r.h) * c.scale()) as u32).div_ceil(128) * 128).clamp(256, 1536);
+    s.studio.limit = if s.photo() { ((base as f32 * s.lens.zoom / 256.0).ceil() as u32 * 256).min(3072) } else { base };
     if let Some(problem) = &s.studio.problem {
         return c.text(problem, r, Regular, 13.0, Center, c.t.status(WARM));
+    }
+    if s.photo() {
+        return photo_view(c, s, hits, r);
     }
     let Some(now) = s.stage() else {
         return c.text("Making the preview...", r, Regular, 13.0, Center, c.t.ink(FAINT));
@@ -397,6 +447,27 @@ fn view(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect) {
             c.circle(x, y, 25.0, BLACK.alpha(0.5 * warm));
             c.icon(if s.studio.playing { PAUSE } else { glyph::PLAY }, rect(x - 25.0, y - 25.0, 50.0, 50.0), 18.0, WHITE.alpha(0.95 * warm));
         }
+    }
+}
+
+/// The picture of Image Editor. The wheel makes it larger, and the mouse moves it.
+fn photo_view(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect) {
+    let Some(now) = s.studio.shown.as_ref().filter(|n| Some(&n.path) == s.files.get(s.selected)) else {
+        return c.text("Making the preview...", r, Regular, 13.0, Center, c.t.ink(FAINT));
+    };
+    let (w, h) = (now.picture.w.max(1) as f32, now.picture.h.max(1) as f32);
+    let crops = s.photos.cropping && !s.studio.original;
+    // The handles of the frame need some room.
+    s.lens.arrange(if crops { r.inset(12.0, 12.0) } else { r }, w / h);
+    let (place, seen) = (s.lens.place, s.lens.shown);
+    if now.clear {
+        checks(c, seen);
+    }
+    c.picture_pixels(&now.picture, place, seen, seen, if crops { 0.0 } else { 6.0 }, w.max(h) <= 200.0);
+    if crops {
+        super::photo::frame(c, s, hits);
+    } else {
+        hits.add(seen, Hit::Look);
     }
 }
 
@@ -428,6 +499,37 @@ fn buttons(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect, large: bool) {
             x += list_button(c, hits, x, r.y + 2.0, glyph::DELETE, names[0], Hit::ClearFiles) + 6.0;
             x += list_button(c, hits, x, r.y + 2.0, glyph::ADD, names[1], Hit::AddFiles) + 14.0;
         }
+    }
+    if s.photo() {
+        let crops = s.photos.cropping;
+        // A small window has the frame and the steps only.
+        let small = end - x <= 250.0;
+        let name = if small { "" } else if crops { "Done" } else { "Crop" };
+        if end - x > 104.0 {
+            // The buttons for the picture are in the middle.
+            let zoom = format!("{}%", (s.lens.zoom * 100.0).round());
+            let wide = list_width(c, name) + 6.0 + 68.0 + if small { 0.0 } else { 14.0 + 100.0 };
+            let mut at = ((x + end - wide) / 2.0).max(x);
+            at += list_button(c, hits, at, r.y + 2.0, if crops { glyph::CHECK } else { '\u{E7A8}' }, name, Hit::Photo(PhotoDo::Crop(!crops))) + 6.0;
+            for (icon, again) in [('\u{E7A7}', false), ('\u{E7A6}', true)] {
+                let b = rect(at, r.y + 2.0, 32.0, 30.0);
+                if s.photo_steps(again) && s.running.is_none() {
+                    icon_button(c, hits, b, icon, 13.0, Hit::Photo(PhotoDo::Undo(again)));
+                } else {
+                    c.icon(icon, b, 13.0, c.t.ink(0.2));
+                }
+                at += 34.0;
+            }
+            if !crops && !small {
+                at += 14.0;
+                icon_button(c, hits, rect(at, r.y + 2.0, 28.0, 30.0), '\u{E738}', 11.0, Hit::LookZoom(-1));
+                let b = rect(at + 28.0, r.y + 2.0, 44.0, 30.0);
+                let hover = hits.add(b, Hit::LookZoom(0));
+                c.text(&zoom, b, Regular, 12.5, Center, c.t.ink(if hover { TEXT } else { DIM }));
+                icon_button(c, hits, rect(at + 72.0, r.y + 2.0, 28.0, 30.0), glyph::ADD, 11.0, Hit::LookZoom(1));
+            }
+        }
+        return;
     }
     let Some(now) = s.stage().filter(|n| n.count > 1 && end - x > 150.0) else { return };
     let b = rect(x, r.y + 3.0, 36.0, 28.0);
@@ -469,8 +571,9 @@ fn strip(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect) {
         }
         segmented(c, hits, r.x, r.y + 9.0, &items);
     } else {
-        c.text("Looks", rect(r.x + 2.0, r.y + 8.0, 80.0, 30.0), Medium, 13.5, Left, c.t.ink(TEXT));
-        c.text("A click sets all options of a look", rect(r.x + 60.0, r.y + 8.0, r.w - 60.0, 30.0), Regular, 12.0, Left, c.t.ink(FAINT + 0.06));
+        let (title, about) = if s.photo() { ("Filters", "Your sliders work together with the filter") } else { ("Looks", "A click sets all options of a look") };
+        c.text(title, rect(r.x + 2.0, r.y + 8.0, 80.0, 30.0), Medium, 13.5, Left, c.t.ink(TEXT));
+        c.text(about, rect(r.x + 60.0, r.y + 8.0, r.w - 60.0, 30.0), Regular, 12.0, Left, c.t.ink(FAINT + 0.06));
     }
     let area = rect(r.x - 4.0, r.y + 44.0, r.w + 8.0, TILE.1 + 24.0);
     let list = s.on_strip();
@@ -484,7 +587,11 @@ fn strip(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect) {
         if t.x + t.w < area.x || t.x > area.x + area.w {
             continue;
         }
-        let name = if s.tool == Tool::Ascii { studio::LOOKS[i].0 } else { EFFECTS[i].name };
+        let name = match s.tool {
+            Tool::Ascii => studio::LOOKS[i].0,
+            Tool::Photo => photo::FILTERS[i].name,
+            _ => EFFECTS[i].name,
+        };
         let on = s.sample_on(i);
         // A tile at the edge only reacts where it is visible.
         let left = t.x.max(area.x);
@@ -518,7 +625,7 @@ fn strip(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect) {
 }
 
 /// An option.
-enum Row {
+pub enum Row {
     Slide(&'static str, Num),
     /// One of a few names.
     Pick(&'static str, Num, &'static [&'static str]),
@@ -532,6 +639,8 @@ enum Row {
     Subtitles,
     Palettes,
     Note(&'static str),
+    /// Buttons next to each other, with a name above them.
+    Acts(&'static str, Vec<(&'static str, bool, Hit)>),
 }
 
 const TEXT_COLORS: &[u32] = &[0xFFFFFF, 0x000000, 0xFFE14D, 0xFF5A5F, 0x4DD0FF];
@@ -540,11 +649,14 @@ const GROUND_COLORS: &[u32] = &[0x0D0D12, 0x14213D, 0x3B0A2A, 0x0B3D2E, 0xFFFFFF
 /// The styles in the order of `Style::ALL`.
 const STYLES: [&str; 14] = ["Classic", "Detailed", "Shades", "Letter tiles", "Sparse", "Binary", "Braille", "Dots", "Dither", "Bricks", "Particles", "Film", "Drift", "Custom"];
 
-type Section = (Group, &'static str, String, Vec<Row>);
+pub type Section = (Group, &'static str, String, Vec<Row>);
 
 /// The options that have an effect now, in their sections. A closed section shows the text next to its title.
 fn sections(s: &State) -> Vec<Section> {
     use Row::*;
+    if s.photo() {
+        return super::photo::sections(s);
+    }
     let set = &s.settings;
     let num = |n: Num| set.num(n);
     let moves = s.moves();
@@ -801,7 +913,12 @@ pub fn options(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect, covere
     let (x, w) = (area.x + 16.0, area.w - 32.0);
     let top = area.y - s.panel_scroll;
     let mut y = top;
-    if s.files.len() > 1 {
+    if s.files.len() > 1 && s.photo() {
+        c.text("The changes are for the open picture", rect(x, y + 6.0, w, 22.0), Regular, 12.0, Left, c.t.ink(FAINT + 0.08));
+        y += 34.0;
+        let all = format!("Use light and colors on all {} files", s.files.len());
+        y += choices(c, hits, x, y, w, &[(&all, false, Hit::Photo(PhotoDo::All))]) + 8.0;
+    } else if s.files.len() > 1 {
         let text = format!("These options are for all {} files", s.files.len());
         c.text(&text, rect(x, y + 6.0, w, 22.0), Regular, 12.0, Left, c.t.ink(FAINT + 0.08));
         y += 36.0;
@@ -905,6 +1022,11 @@ fn row(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, w: f32, item:
             }
             27.0 + 2.0 * 35.0 + 8.0
         }
+        Row::Acts(name, items) => {
+            let from = if name.is_empty() { 0.0 } else { 26.0 };
+            label(c, name);
+            from + choices(c, hits, x, y + from, w, items) + 14.0
+        }
         Row::Note(text) => {
             let h = c.paragraph_height(text, w, 12.0);
             c.paragraph(text, rect(x, y, w, h + 4.0), 12.0, c.t.ink(FAINT + 0.08));
@@ -960,7 +1082,7 @@ mod tests {
 
     #[test]
     fn numbers_read_as_they_show() {
-        for num in [Num::GifSpeed, Num::AsciiGamma, Num::StillLength, Num::GifEach, Num::AsciiBright, Num::GifWidth] {
+        for num in [Num::GifSpeed, Num::AsciiGamma, Num::PhotoLevel, Num::PhotoHue, Num::StillLength, Num::GifEach, Num::AsciiBright, Num::GifWidth] {
             for value in [num.range().min, num.range().max] {
                 assert_eq!(read(num, typed(num, value).parse().unwrap()), value, "{}", num.range().key);
             }

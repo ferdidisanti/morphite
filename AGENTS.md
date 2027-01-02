@@ -2,7 +2,7 @@
 
 ## Project
 
-- It is a Windows app that converts files offline. It uploads nothing.
+- It is a Windows app that converts and edits pictures, videos, audio and other files offline. It goes online only when the user clicks Install for FFmpeg or LibreOffice, and it uploads nothing.
 - It is written in Rust with the GNU toolchain. The build needs `windres` or `rc.exe`. Build it with `cargo build --release`.
 - `src/` has the code, and `app/` is the package file of the program. `pixels/` is a library for the work on pictures. `docs/guide.md` is the guide for users.
 - For work on the code, run `scripts/get-ffmpeg.ps1` once to put FFmpeg in `dist`.

@@ -19,7 +19,8 @@ const USAGE: &str = "Usage: morphite --to FORMAT | --compress [--under KB] [--lo
        morphite --pdf [--name NAME] [--set OPTION=VALUE] FILE [--part 1-3,8] [--turn 90]
        [--color RRGGBB] FILE...
        morphite --gif [--set OPTION=VALUE] [--effects 1,2,3] [--caption TEXT] [--subtitles FILE] [--range FIRST-LAST] FILE...
-       morphite --ascii [--look 1-20] [--set OPTION=VALUE] [--range FIRST-LAST] FILE...";
+       morphite --ascii [--look 1-20] [--set OPTION=VALUE] [--range FIRST-LAST] FILE...
+       morphite --edit [--set OPTION=VALUE] [--crop LEFT,TOP,WIDTH,HEIGHT] FILE...";
 
 fn set_axis(options: &mut Options, axis: Axis) -> bool {
     options.axis = axis;
@@ -58,8 +59,8 @@ fn command_line(args: Vec<String>) -> ExitCode {
     let mut options = Options::default();
     let (mut name, mut parts) = (String::new(), vec![]);
     let mut colors = vec![];
-    // GIF Maker or ASCII Maker, and the effects of a GIF with several.
-    let (mut maker, mut effects) = (None, vec![]);
+    // GIF Maker, ASCII Maker or Image Editor, the effects of a GIF with several, and the part of a picture.
+    let (mut maker, mut effects, mut crop) = (None, vec![], engine::photo::WHOLE);
     let mut args = args.into_iter();
     while let Some(a) = args.next() {
         let mut number = |slot: &mut u32| args.next().and_then(|n| n.parse().ok()).map(|n| *slot = n).is_some();
@@ -85,6 +86,18 @@ fn command_line(args: Vec<String>) -> ExitCode {
             "--pdf" => merge = true,
             "--gif" => maker = Some(Tool::Gif),
             "--ascii" => maker = Some(Tool::Ascii),
+            "--edit" => maker = Some(Tool::Photo),
+            "--crop" => {
+                // Percent of the picture after its quarter turns.
+                let sides: Vec<f32> = args.next().unwrap_or_default().split(',').filter_map(|v| v.parse::<f32>().ok()).map(|v| v / 100.0).collect();
+                match <[f32; 4]>::try_from(sides) {
+                    Ok(c) if c[0] >= 0.0 && c[1] >= 0.0 && c[2] > 0.0 && c[3] > 0.0 && c[0] + c[2] <= 1.0001 && c[1] + c[3] <= 1.0001 => crop = c,
+                    _ => {
+                        eprintln!("{USAGE}");
+                        return ExitCode::from(2);
+                    }
+                }
+            }
             "--effects" => effects = args.next().unwrap_or_default().split(',').filter_map(|e| e.parse().ok()).filter(|e| *e < 70).collect(),
             "--caption" => settings.caption = args.next().unwrap_or_default(),
             "--subtitles" => settings.subtitles = args.next().map(PathBuf::from),
@@ -154,7 +167,7 @@ fn command_line(args: Vec<String>) -> ExitCode {
     if let Some(tool) = maker.filter(|_| !files.is_empty() && !merge && !compress && to.is_none()) {
         *settings.dir_mut(tool) = settings.out_dir.take();
         let range = options.range.filter(|_| files.len() == 1);
-        let order = engine::studio::Order { tool, settings, range, effects };
+        let order = engine::studio::Order { range, effects, crop, ..engine::studio::Order::new(tool, settings) };
         return report(&files, |tell| engine::studio::make_all(&files, &order, &Default::default(), 0.0, &AtomicBool::new(false), tell));
     }
     // One of the two, not both.

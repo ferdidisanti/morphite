@@ -9,6 +9,7 @@ mod gfx;
 mod loader;
 mod merge;
 mod panel;
+mod photo;
 mod presets;
 mod side;
 mod state;
@@ -28,6 +29,7 @@ use crate::keys::{Action, Combo};
 use crate::settings::{AUTO, Flag, Num, Paint, Settings, Tool, save_recent};
 use gfx::{Backdrop, Color, Gfx, Look, Rect, Theme};
 use loader::{Got, Loader, Shot, Want};
+use photo::PhotoDo;
 use presets::PresetDo;
 use state::{PDF_NUMS, PDF_PAINTS, TileDrag};
 use state::{
@@ -133,6 +135,8 @@ struct Ui {
     old_options: Options,
     /// The last click on the edge of a sidebar, to find a double-click.
     edge_click: Option<std::time::Instant>,
+    /// The last click on a slider of a tool with a live preview. A double-click brings its default back.
+    slide_click: Option<(Num, std::time::Instant)>,
     /// Where the mouse took the enlarged picture, and the middle of the view at that time.
     pan: ((f32, f32), (f32, f32), f32),
     /// The estimate that made the last result at full size.
@@ -338,6 +342,7 @@ pub fn run(mode: Mode) -> Result<()> {
             drag: None,
             old_options: Options::default(),
             edge_click: None,
+            slide_click: None,
             pan: Default::default(),
             full_request: (usize::MAX, -1.0),
             frame_request: (usize::MAX, -1.0),
@@ -1254,6 +1259,9 @@ impl Ui {
     /// Call this after a change of the options.
     fn options_changed(&mut self) {
         let s = &mut self.state;
+        if s.photo() {
+            s.note_photo();
+        }
         // The options belong to the next conversion, so the last result goes away.
         if s.last.take().is_some() {
             s.marks.fill(Mark::Waiting);
@@ -1317,8 +1325,9 @@ impl Ui {
     fn wheel(&self, x: f32, y: f32, delta: f32, ctrl: bool, shift: bool) -> Option<(Roll, f32)> {
         let s = &self.state;
         if s.studio() && s.menu.is_none() && s.page.is_none() {
-            // The preview itself does not move.
+            // Only the preview of Image Editor can get larger.
             return match () {
+                _ if photo::zooms(s) && s.lens.view.contains(x, y) => self.drag.is_none().then_some((Roll::Zoom(x, y), delta * 1.2f32.ln())),
                 _ if s.large => None,
                 _ if s.studio.strip.contains(x, y) => Some((Roll::Strip, -delta * 130.0)),
                 _ if x < s.side_w => Some((Roll::Sidebar, -delta * 60.0)),
@@ -2040,7 +2049,7 @@ impl Ui {
             Knob::Place => panel::precise(s.place()),
             Knob::Zoom => s.shown_zoom().round().to_string(),
             Knob::Dial(d) => ((s.dial(d) * 10.0).round() / 10.0).to_string(),
-            Knob::Split | Knob::Pan | Knob::Ink | Knob::Pages | Knob::Options | Knob::Edge(_) | Knob::Paper => return,
+            Knob::Split | Knob::Pan | Knob::Ink | Knob::Pages | Knob::Options | Knob::Edge(_) | Knob::Paper | Knob::Crop => return,
         };
         // A text that shows in the preview grows at its end.
         let fresh = !matches!(knob, Knob::Caption | Knob::Letters);
@@ -2160,12 +2169,15 @@ impl Ui {
             Knob::Place => s.chosen_place = Some(value.clamp(first, (last - 0.1).max(0.0))),
             Knob::Zoom => s.zoom_look(s.lens.zoom * value as f32 / s.shown_zoom().max(0.1), None),
             Knob::Dial(d) => s.set_dial(d, value as f32),
-            Knob::Split | Knob::Pan | Knob::Ink | Knob::Pages | Knob::Options | Knob::Edge(_) | Knob::Name | Knob::Part | Knob::Preset(_) | Knob::Paper | Knob::Caption | Knob::Letters => {}
+            Knob::Split | Knob::Pan | Knob::Ink | Knob::Pages | Knob::Options | Knob::Edge(_) | Knob::Name | Knob::Part | Knob::Preset(_) | Knob::Paper | Knob::Caption | Knob::Letters | Knob::Crop => {}
         }
     }
 
     /// The quality of Compress is a setting, and it changes the result too.
     fn number_changed(&mut self, num: Num) {
+        if num == Num::PhotoShape && self.state.photo() {
+            self.state.shape_photo();
+        }
         let methods = matches!(num, Num::Quality | Num::CompressBy | Num::JpgMethod | Num::PngMethod | Num::WebpMethod | Num::VideoCodec);
         if PDF_NUMS.contains(&num) && self.state.pdf() && self.state.running.is_none() {
             self.state.outdate();
@@ -2217,6 +2229,7 @@ impl Ui {
         redraw(self.main);
         match knob {
             Knob::Ink => return s.drag_ink(x, y, shift_down()),
+            Knob::Crop => return s.drag_crop((x, y)),
             Knob::Split => return s.lens.split = ((x - s.lens.shown.x) / s.lens.shown.w.max(1.0)).clamp(0.0, 1.0),
             Knob::Pan => {
                 let (from, center, top) = self.pan;
@@ -2295,7 +2308,7 @@ impl Ui {
             Knob::Place => s.chosen_place = Some(if pages { place - 1.0 } else { place.min((last - 0.1).max(0.0)) }),
             Knob::Zoom => s.zoom_look(MAX_LENS.powf(part), None),
             Knob::Dial(d) => s.slide_dial(d, part),
-            Knob::Split | Knob::Pan | Knob::Ink | Knob::Pages | Knob::Options | Knob::Edge(_) | Knob::Name | Knob::Part | Knob::Preset(_) | Knob::Paper | Knob::Caption | Knob::Letters => {}
+            Knob::Split | Knob::Pan | Knob::Ink | Knob::Pages | Knob::Options | Knob::Edge(_) | Knob::Name | Knob::Part | Knob::Preset(_) | Knob::Paper | Knob::Caption | Knob::Letters | Knob::Crop => {}
         }
     }
 
@@ -2324,6 +2337,10 @@ impl Ui {
                 self.number_changed(Num::PdfPaper);
             }
             Knob::Ink => self.state.drop_ink(),
+            Knob::Crop => {
+                self.state.drop_crop();
+                self.options_changed();
+            }
             Knob::Pan if std::mem::take(&mut self.state.eye.taps) => self.state.choose_spot(self.pan.0),
             // A click next to the pages or the video goes back to the files.
             Knob::Pan if std::mem::take(&mut self.state.editor.blank) => self.show_large(false),
@@ -2334,9 +2351,38 @@ impl Ui {
         }
     }
 
+    /// Returns true if this was the second click on a slider. Its number has the default again then.
+    fn default_slide(&mut self, knob: Knob) -> bool {
+        let Knob::Num(num) = knob else { return false };
+        if !studio::owns(num) || self.state.page.is_some() {
+            return false;
+        }
+        let now = std::time::Instant::now();
+        let wait = unsafe { GetDoubleClickTime() } as u128;
+        if self.slide_click.replace((num, now)).is_none_or(|(last, at)| last != num || (now - at).as_millis() >= wait) {
+            return false;
+        }
+        self.slide_click = None;
+        self.state.settings.set_num(num, Settings::default().num(num));
+        self.save_settings();
+        self.number_changed(num);
+        redraw(self.main);
+        true
+    }
+
     /// The cursor over the pages of the large preview.
     fn ink_cursor(&self) -> Option<PCWSTR> {
         let s = &self.state;
+        if s.photos.cropping && (self.hover[0] == Hit::Slide(Knob::Crop) || matches!(self.drag, Some((Knob::Crop, _)))) {
+            return Some(match s.crop_grip(s.editor.mouse) {
+                Some((0, 0)) => IDC_SIZEALL,
+                Some((_, 0)) => IDC_SIZEWE,
+                Some((0, _)) => IDC_SIZENS,
+                Some((a, b)) if a == b => IDC_SIZENWSE,
+                Some(_) => IDC_SIZENESW,
+                None => IDC_ARROW,
+            });
+        }
         let pulls = matches!(self.drag, Some((Knob::Ink, _)));
         if self.hover[0] == Hit::Look && s.paired() && self.drag.is_none() {
             return Some(IDC_CROSS);
@@ -2548,6 +2594,20 @@ impl Ui {
             }
             Hit::Play if self.state.studio() => self.state.studio.playing = !self.state.studio.playing,
             Hit::Original(on) => self.state.studio.original = on,
+            Hit::Photo(PhotoDo::Crop(on)) => {
+                self.state.act_photo(PhotoDo::Crop(on));
+            }
+            Hit::Photo(what) if self.state.running.is_none() => {
+                if self.state.act_photo(what) {
+                    self.state.studio.original = false;
+                    // A step back is no new step.
+                    self.options_changed();
+                    if what == PhotoDo::All {
+                        self.state.status = Status::Done(format!("All {} files have this light and these colors", self.state.files.len()));
+                    }
+                }
+            }
+            Hit::Photo(_) => {}
             Hit::Kind(kind) => (self.state.studio.kind, self.state.studio.strip_at) = (kind, 0.0),
             Hit::Sample(_) | Hit::Effects(_) => {
                 match hit {
@@ -2893,6 +2953,18 @@ impl Ui {
             redraw(self.main);
             return None;
         }
+        if self.state.photo() && self.state.menu.is_none() && self.state.page.is_none() {
+            let ctrl = pressed.ctrl && !pressed.alt;
+            match key {
+                VK_Z if ctrl => return self.click(0, Hit::Photo(PhotoDo::Undo(pressed.shift))),
+                VK_Y if ctrl => return self.click(0, Hit::Photo(PhotoDo::Undo(true))),
+                VK_RETURN | VK_ESCAPE if self.state.photos.cropping => return self.click(0, Hit::Photo(PhotoDo::Crop(false))),
+                VK_OEM_PLUS | VK_ADD if !ctrl => self.zoom_look(1),
+                VK_OEM_MINUS | VK_SUBTRACT if !ctrl => self.zoom_look(-1),
+                VK_0 | VK_NUMPAD0 if !ctrl => self.zoom_look(0),
+                _ => {}
+            }
+        }
         let (found, row) = self.state.settings.keys.find(pressed).map_or((None, 0), |(a, row)| (Some(a), row));
         let bare = !pressed.ctrl && !pressed.alt;
         if self.state.menu.is_some() {
@@ -3065,6 +3137,7 @@ impl Ui {
             Action::ToolGif => self.open_tool(Tool::Gif),
             Action::ToolAscii => self.open_tool(Tool::Ascii),
             Action::ToolPdf => self.open_tool(Tool::Pdf),
+            Action::ToolPhoto => self.open_tool(Tool::Photo),
             Action::MoveEarlier if free && idle && self.state.pdf() => {
                 self.state.move_file(self.state.selected, false);
                 self.redraw();
@@ -3229,7 +3302,8 @@ impl Ui {
         self.drafted = None;
         self.draft_from = self.draft_id + 1;
         let files: Vec<PathBuf> = state.batch.iter().map(|i| state.files[*i].clone()).collect();
-        let studio = state.studio().then(|| (state.studio_order(), state.names.clone(), state.studio_place()));
+        let edits = if state.photo() { state.photo_edits() } else { vec![] };
+        let studio = state.studio().then(|| (engine::studio::Order { edits, ..state.studio_order() }, state.names.clone(), state.studio_place()));
         let total = if merge { 1 } else { files.len() };
         let cancel = Arc::new(AtomicBool::new(false));
         self.state.running = Some(cancel.clone());
@@ -3408,6 +3482,7 @@ fn finish(hwnd: HWND, later: Option<Option<Later>>) {
                         Tool::Convert => true,
                         Tool::Compress => can_shrink(f, &e),
                         Tool::Gif | Tool::Ascii => engine::studio::fits(f, e.ffmpeg),
+                        Tool::Photo => f.family == Family::Image,
                         Tool::Pdf => engine::merge::fits(f, &e),
                         Tool::Compare => compare::pair(f).is_some_and(|p| kind.is_none_or(|k| k == p)),
                     });
@@ -3844,6 +3919,10 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                 let held = with(|ui| {
                     let knob = match hit? {
                         Hit::Slide(knob) => knob,
+                        Hit::Look if ui.state.photo() => {
+                            (ui.state.editor.blank, ui.state.eye.taps) = (false, false);
+                            Knob::Pan
+                        }
                         Hit::Look => match ui.press_ink(lparam) {
                             Press::Pan => Knob::Pan,
                             Press::Held => return Some(()),
@@ -3851,6 +3930,9 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                         },
                         hit => return ui.hold(hit, lparam).then_some(()),
                     };
+                    if ui.default_slide(knob) {
+                        return Some(());
+                    }
                     ui.state.eye.taps = knob == Knob::Pan && ui.state.paired();
                     ui.hold_slider(knob, lparam);
                     Some(())

@@ -1,5 +1,6 @@
 //! Draws the window and the menus. Each function also records which areas can be clicked.
 
+use super::photo::PhotoDo;
 use super::editor::Do;
 use super::gfx::{Align::*, Canvas, Color, Font::*, Rect, rect};
 use super::state::{Choice, Confirm, FOLDER_ACTIONS, Hit, Knob, METHODS, Menu, MenuKind, Phase, Setup, State, Status, Task, ago, folder_name};
@@ -445,6 +446,10 @@ pub fn tip_text(s: &State, hit: Hit) -> Option<String> {
         Hit::ClearFiles => ("Empty the list. The files stay on your PC", None),
         Hit::Options if s.pdf() => ("Draw and write on the pages, and change all options", None),
         Hit::Options => ("See before and after, and change all options", None),
+        Hit::Photo(PhotoDo::Undo(false)) => ("Undo  (Ctrl+Z)", None),
+        Hit::Photo(PhotoDo::Undo(true)) => ("Redo  (Ctrl+Y)", None),
+        Hit::Photo(PhotoDo::Crop(true)) => ("Choose the part of the picture that stays", None),
+        Hit::LookZoom(0) if s.photo() => ("Show the whole picture", None),
         Hit::DropLines => ("Take the subtitles away", None),
         Hit::Step(-1) => ("Previous file", Some(Action::Previous)),
         Hit::Step(_) => ("Next file", Some(Action::Next)),
@@ -738,11 +743,10 @@ fn tool_lists(c: &mut Canvas, s: &mut State, hits: &mut Hits, top: f32, width: f
     let count = |s: &State, tool: Tool| s.recent.iter().filter(|r| r.tool == tool).count();
     // A list stays folded until it has a file.
     let open = |s: &State, tool: Tool, flag: Option<Flag>| flag.is_some_and(|f| !s.settings.on(f)) && count(s, tool) > 0;
-    // A line stands between the tools that take files as they are and the makers.
-    let makes = |t: Tool| matches!(t, Tool::Gif | Tool::Ascii | Tool::Pdf);
-    let line = tools.iter().position(|t| makes(t.0)).filter(|i| *i > 0);
+    // A line stands between two groups.
+    let line = |i: usize| i > 0 && art::tool_group(tools[i].0) != art::tool_group(tools[i - 1].0);
     let rows: f32 = tools.iter().map(|t| TOOL_ROW + 4.0 + if open(s, t.0, t.1) { count(s, t.0) as f32 * 30.0 + 8.0 } else { 0.0 }).sum();
-    let content = rows + if line.is_some() { SPLIT } else { 0.0 };
+    let content = rows + (0..tools.len()).filter(|i| line(*i)).count() as f32 * SPLIT;
     let list = rect(0.0, top, width, (c.h - 52.0 - top).max(0.0));
     s.side_room = (content - list.h).max(0.0);
     s.side_scroll = s.side_scroll.clamp(0.0, s.side_room);
@@ -750,7 +754,7 @@ fn tool_lists(c: &mut Canvas, s: &mut State, hits: &mut Hits, top: f32, width: f
     hits.range = Some((list.y, list.y + list.h));
     let mut y = top - s.side_scroll;
     for (i, &(tool, flag)) in tools.iter().enumerate() {
-        if line == Some(i) {
+        if line(i) {
             c.fill(rect(16.0, (y + SPLIT / 2.0 - 2.5).round(), width - 32.0, 1.0), 0.0, c.t.ink(0.09));
             y += SPLIT;
         }
@@ -1203,17 +1207,18 @@ pub fn tool_verb(tool: Tool) -> &'static str {
 }
 
 /// The page that shows FFmpeg and LibreOffice.
-pub const PROGRAMS: usize = 7;
-const SHORTCUTS: usize = 8;
-const ABOUT: usize = 9;
-pub const PAGES: [(char, &str); 10] = [
+pub const PROGRAMS: usize = 8;
+const SHORTCUTS: usize = 9;
+const ABOUT: usize = 10;
+pub const PAGES: [(char, &str); 11] = [
     ('\u{E9E9}', "General"),
     ('\u{E790}', "Appearance"),
     (glyph::CONVERT, "Convert"),
     (glyph::COMPRESS, "Compress"),
+    (glyph::MERGE, "PDF Maker"),
     ('\u{E714}', "GIF Maker"),
     ('\u{E8D2}', "ASCII Maker"),
-    (glyph::MERGE, "PDF Maker"),
+    ('\u{E7A8}', "Image Editor"),
     (glyph::DOWNLOAD, "Programs"),
     (glyph::KEYBOARD, "Shortcuts"),
     (glyph::INFO, "About"),
@@ -1237,9 +1242,10 @@ fn page_rows(s: &State, page: usize) -> Vec<(&'static str, Vec<Row>)> {
                 row("Show Convert", "The tool that changes the format", Toggle(Flag::Convert)),
                 row("Show Compress", "The tool that makes files smaller", Toggle(Flag::Compress)),
                 row("Show Compare", "The tool that shows two files next to each other", Toggle(Flag::Compare)),
+                row("Show PDF Maker", "The tool that makes one PDF from many files", Toggle(Flag::Pdf)),
                 row("Show GIF Maker", "The tool that makes GIFs from videos and pictures", Toggle(Flag::Gif)),
                 row("Show ASCII Maker", "The tool that draws pictures with letters", Toggle(Flag::Ascii)),
-                row("Show PDF Maker", "The tool that makes one PDF from many files", Toggle(Flag::Pdf)),
+                row("Show Image Editor", "The tool that crops pictures and changes their colors", Toggle(Flag::Photo)),
                 row("Sidebar width", "Or drag its edge. A double-click resets it", Slider(Num::SideWidth)),
                 row("Details width", "Or drag its edge. A double-click resets it", Slider(Num::PanelWidth)),
             ]),
@@ -1310,9 +1316,10 @@ fn page_rows(s: &State, page: usize) -> Vec<(&'static str, Vec<Row>)> {
                 row("Convert accent", "The color of Convert", Colors(Paint::Accent, ACCENTS)),
                 row("Compress accent", "The color of Compress", Colors(Paint::Compress, ACCENTS)),
                 row("Compare accent", "The color of Compare", Colors(Paint::Compare, ACCENTS)),
+                row("PDF Maker accent", "The color of PDF Maker", Colors(Paint::Pdf, ACCENTS)),
                 row("GIF Maker accent", "The color of GIF Maker", Colors(Paint::Gif, ACCENTS)),
                 row("ASCII Maker accent", "The color of ASCII Maker", Colors(Paint::Ascii, ACCENTS)),
-                row("PDF Maker accent", "The color of PDF Maker", Colors(Paint::Pdf, ACCENTS)),
+                row("Image Editor accent", "The color of Image Editor", Colors(Paint::Photo, ACCENTS)),
                 row("Text", "A is automatic", Colors(Paint::Text, INKS)),
             ]),
             ("Background", main),
@@ -1363,22 +1370,29 @@ fn page_rows(s: &State, page: usize) -> Vec<(&'static str, Vec<Row>)> {
             ]),
         ],
         4 => vec![
+            hero(Tool::Pdf),
+            ("New files", vec![row("Save PDFs to", "Without a name of your own, photo.jpg becomes photo-merged.pdf", Folder(Tool::Pdf))]),
+        ],
+        5 => vec![
             hero(Tool::Gif),
             ("New files", vec![
                 row("Format", "MP4 and WebP files are smaller than GIFs", Choice(Num::GifFormat, &["GIF", "MP4", "WebP"])),
                 row("Save GIFs to", "", Folder(Tool::Gif)),
             ]),
         ],
-        5 => vec![
+        6 => vec![
             hero(Tool::Ascii),
             ("New files", vec![
                 row("Films", "The format for videos and for animated pictures", Choice(Num::AsciiFilm, &["MP4", "GIF", "WebP"])),
                 row("Save ASCII pictures to", "photo.jpg becomes photo-ascii.png", Folder(Tool::Ascii)),
             ]),
         ],
-        6 => vec![
-            hero(Tool::Pdf),
-            ("New files", vec![row("Save PDFs to", "Without a name of your own, photo.jpg becomes photo-merged.pdf", Folder(Tool::Pdf))]),
+        7 => vec![
+            hero(Tool::Photo),
+            ("New files", vec![
+                row("Quality", "For JPG, WebP and AVIF. The other formats lose nothing", Slider(Num::PhotoQuality)),
+                row("Save edited pictures to", "photo.jpg becomes photo-edited.jpg", Folder(Tool::Photo)),
+            ]),
         ],
         PROGRAMS => {
             let e = engines();
@@ -1410,7 +1424,7 @@ fn page_rows(s: &State, page: usize) -> Vec<(&'static str, Vec<Row>)> {
             };
             let keys = |from: Action, to: Action| ACTIONS[from as usize..=to as usize].iter().map(|a| key(a.action)).collect();
             vec![
-                ("Tools", keys(Action::ToolConvert, Action::ToolPdf)),
+                ("Tools", keys(Action::ToolConvert, Action::ToolPhoto)),
                 ("Files", keys(Action::ChooseFiles, Action::New)),
                 ("Format menu", keys(Action::PickRow, Action::NextTab)),
                 ("Window", keys(Action::Settings, Action::ZoomReset)),
@@ -1496,6 +1510,9 @@ const ALSO: &[(&str, &str)] = &[
     ("PDF Maker accent", "colour theme highlight"),
     ("GIF Maker accent", "colour theme highlight"),
     ("ASCII Maker accent", "colour theme highlight"),
+    ("Image Editor accent", "colour theme highlight"),
+    ("Show Image Editor", "hide tool sidebar photo picture crop filter"),
+    ("Save edited pictures to", "folder output location destination photo"),
     ("Show GIF Maker", "hide tool sidebar animation effects"),
     ("Show ASCII Maker", "hide tool sidebar art text dots"),
     ("Save GIFs to", "folder output location destination"),
@@ -1733,12 +1750,14 @@ fn setting(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect, item: &Row) 
         Control::Toggle(Flag::Compress) => Some(Tool::Compress),
         Control::Toggle(Flag::Gif) => Some(Tool::Gif),
         Control::Toggle(Flag::Ascii) => Some(Tool::Ascii),
+        Control::Toggle(Flag::Photo) => Some(Tool::Photo),
         Control::Toggle(Flag::Pdf) => Some(Tool::Pdf),
         Control::Toggle(Flag::Compare) => Some(Tool::Compare),
         Control::Colors(Paint::Accent, _) => Some(Tool::Convert),
         Control::Colors(Paint::Compress, _) => Some(Tool::Compress),
         Control::Colors(Paint::Gif, _) => Some(Tool::Gif),
         Control::Colors(Paint::Ascii, _) => Some(Tool::Ascii),
+        Control::Colors(Paint::Photo, _) => Some(Tool::Photo),
         Control::Colors(Paint::Pdf, _) => Some(Tool::Pdf),
         Control::Colors(Paint::Compare, _) => Some(Tool::Compare),
         _ => None,
@@ -1866,7 +1885,7 @@ fn setting(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect, item: &Row) 
 
 /// The tool that a page of the settings is about.
 fn page_tool(page: usize) -> Option<Tool> {
-    [Tool::Convert, Tool::Compress, Tool::Gif, Tool::Ascii, Tool::Pdf].get(page.checked_sub(2)?).copied()
+    [Tool::Convert, Tool::Compress, Tool::Pdf, Tool::Gif, Tool::Ascii, Tool::Photo].get(page.checked_sub(2)?).copied()
 }
 
 /// A picture of the window. A click on a part shows or hides it. Returns the left edge.
@@ -1973,6 +1992,7 @@ fn tool_top(c: &mut Canvas, s: &State, r: Rect, tool: Tool) {
         Tool::Compare => "Shows two files next to each other",
         Tool::Gif => "Makes GIFs from videos and pictures, with effects and text",
         Tool::Ascii => "Draws videos and pictures with letters, dots or tiles",
+        Tool::Photo => "Crops and turns pictures, and changes their light and colors",
         Tool::Pdf => "Joins PDFs, pictures and documents into one PDF",
     };
     c.text(about, rect(r.x + 68.0, r.y + 47.0, r.w - 68.0, 20.0), Regular, 12.5, Left, c.t.ink(DIM + 0.1));
@@ -2032,7 +2052,7 @@ mod tests {
     fn settings_search() {
         assert!(found("").is_empty() && found("  ").is_empty() && found("qqq").is_empty());
         assert_eq!(found("remove meta"), ["Remove metadata"]);
-        assert_eq!(found("accent"), ["Convert accent", "Compress accent", "Compare accent", "GIF Maker accent", "ASCII Maker accent", "PDF Maker accent"]);
+        assert_eq!(found("accent"), ["Convert accent", "Compress accent", "Compare accent", "PDF Maker accent", "GIF Maker accent", "ASCII Maker accent", "Image Editor accent"]);
         // The words can be in the title, the group, the page or the choices.
         assert!(found("color").contains(&"Background"));
         assert!(found("appearance borders").contains(&"Borders"));

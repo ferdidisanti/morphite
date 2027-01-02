@@ -1,9 +1,9 @@
-//! GIF Maker and ASCII Maker. FFmpeg decodes the video, Morphite draws every picture, and the preview uses the same code.
+//! GIF Maker, ASCII Maker and the preview of Image Editor. FFmpeg decodes the video, Morphite draws every picture, and the preview uses the same code.
 
 use super::files::{self, Pic};
 use super::letters::{self, Caption};
 use super::options::Options;
-use super::{CANCELLED, Event, Job, Outcome, Res, end_pools, engines, err, image, make_work_dir, media, merge, paint, place, pool, process};
+use super::{CANCELLED, Event, Job, Outcome, Res, end_pools, engines, err, image, make_work_dir, media, merge, paint, photo, place, pool, process};
 use super::preview::Pixels;
 use crate::formats::{Family, Fmt, by_name, detect, split_name};
 use crate::settings::{Flag, Num, Paint, Settings, Tool};
@@ -30,16 +30,25 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 /// What the user wants from a file.
 #[derive(Clone, PartialEq)]
 pub struct Order {
-    /// GIF Maker or ASCII Maker.
+    /// GIF Maker, ASCII Maker or Image Editor.
     pub tool: Tool,
     pub settings: Settings,
     /// The first and the last second.
     pub range: Option<(f64, f64)>,
     /// The effects of a GIF with several of them.
     pub effects: Vec<usize>,
+    /// Image Editor: the part that stays, and if the preview shows all of the picture while the user chooses it.
+    pub crop: [f32; 4],
+    pub whole: bool,
+    /// Image Editor: the changes of each file, when the new pictures are made.
+    pub edits: Vec<(PathBuf, photo::Edit)>,
 }
 
 impl Order {
+    pub fn new(tool: Tool, settings: Settings) -> Order {
+        Order { tool, settings, range: None, effects: vec![], crop: photo::WHOLE, whole: false, edits: vec![] }
+    }
+
     fn num(&self, num: Num) -> i32 {
         self.settings.num(num)
     }
@@ -53,6 +62,8 @@ impl Order {
         let id = match self.tool {
             Tool::Gif if self.num(Num::GifMany) == 2 => "jpg",
             Tool::Gif => ["gif", "mp4", "webp"][self.num(Num::GifFormat) as usize],
+            // Its format depends on the file, so `photo::to` knows it.
+            Tool::Photo => "png",
             _ if moves || self.settings.on(Flag::AsciiAnimate) => ["mp4", "gif", "webp"][self.num(Num::AsciiFilm) as usize],
             _ => ["png", "jpg", "webp", "txt"][self.still_kind() as usize],
         };
@@ -125,10 +136,23 @@ impl Clip {
             let (size, count) = ((first.1.w as u32, first.1.h as u32), list.len());
             return Ok(Clip { path: path.into(), source: Source::Pictures(list), seconds: at, size, fps: count as f64 / at, sound: false });
         }
+        Clip::first(path)
+    }
+
+    /// The first picture of a file, for Image Editor.
+    fn first(path: &Path) -> Res<Clip> {
         let img = image::look(path, 4096, 0.0).ok_or("Cannot read this picture")?.into_rgba8();
         let size = image::header(path).map_or((img.width(), img.height()), |h| (h.0, h.1));
         let still = Frame::from_bytes(img.width() as usize, img.height() as usize, &img);
         Ok(Clip { path: path.into(), source: Source::Still(Arc::new(still)), seconds: 0.0, size, fps: 0.0, sound: false })
+    }
+
+    fn of(path: &Path, tool: Tool) -> Res<Clip> {
+        if tool == Tool::Photo { Clip::first(path) } else { Clip::open(path) }
+    }
+
+    fn still(&self) -> Option<&Arc<Frame>> {
+        if let Source::Still(f) = &self.source { Some(f) } else { None }
     }
 
     pub fn moves(&self) -> bool {
@@ -154,6 +178,9 @@ struct Cut {
 
 /// The new size, without any limit for the preview.
 pub fn new_size(order: &Order, (w, h): (u32, u32), moves: bool) -> (usize, usize) {
+    if order.tool == Tool::Photo {
+        return photo::new_size(&order.settings, order.crop, (w as usize, h as usize));
+    }
     let [_, _, cw, ch] = crop(order, (w, h));
     let (mut w, mut h) = (cw as f64, ch as f64);
     if order.gif() {
@@ -203,7 +230,7 @@ impl Cut {
             }
         }
         let mut count = (((end - start) / speed * fps).round() as usize).max(1);
-        if !gif && !clip.moves() && !order.settings.on(Flag::AsciiAnimate) {
+        if order.tool == Tool::Photo || !gif && !clip.moves() && !order.settings.on(Flag::AsciiAnimate) {
             count = 1;
         }
         let crop = crop(order, clip.size);
@@ -842,6 +869,9 @@ fn make(path: &Path, order: &Order, name: Option<&String>, at: f64, cancel: &Ato
     if !path.is_file() {
         return Err("File not found".into());
     }
+    if order.tool == Tool::Photo {
+        return photo::make(path, order, name, cancel, progress);
+    }
     let clip = Arc::new(Clip::open(path)?);
     let to = order.to(clip.moves());
     let (own, from) = split_name(path);
@@ -913,6 +943,9 @@ pub fn make_all(files: &[PathBuf], order: &Order, names: &HashMap<PathBuf, Strin
 
 /// The expected size of the new file: some pictures from all parts are made as in the real file.
 pub fn guess(path: &Path, order: &Order, cancel: &AtomicBool) -> Option<u64> {
+    if order.tool == Tool::Photo {
+        return None;
+    }
     let clip = Arc::new(Clip::open(path).ok()?);
     let to = order.to(clip.moves());
     if to.id != "gif" {
@@ -986,6 +1019,10 @@ pub struct Shown {
     /// The size of the new file, and the columns and rows of its letters.
     pub size: (usize, usize),
     pub grid: Option<(usize, usize)>,
+    /// The size of the file.
+    pub from: (usize, usize),
+    /// Some pixels of the file are clear.
+    pub clear: bool,
 }
 
 #[derive(Default)]
@@ -1058,6 +1095,9 @@ struct Scene {
     palette: Option<Palette>,
     /// The colors so far, and the picture from which they grow again.
     colors: (Count, usize),
+    /// Image Editor: the file with about as many pixels as the preview needs.
+    small: Option<Arc<morphite_pixels::photo::Photo>>,
+    clear: bool,
     ask: Ask,
 }
 
@@ -1095,7 +1135,7 @@ fn run_stage(desk: &(Mutex<Desk>, Condvar), tell: &(dyn Fn() + Sync)) {
         let changed = ask.is_some();
         if let Some(ask) = ask {
             let part = scene.as_ref().map_or(0.0, |s| at / s.film.count() as f64);
-            let kept = scene.take().filter(|s| s.ask.path == ask.path);
+            let kept = scene.take().filter(|s| s.ask.path == ask.path && (s.ask.order.tool == Tool::Photo) == (ask.order.tool == Tool::Photo));
             match renew(kept, &ask) {
                 Ok(s) => {
                     let count = s.film.count() as f64;
@@ -1132,7 +1172,9 @@ fn run_stage(desk: &(Mutex<Desk>, Condvar), tell: &(dyn Fn() + Sync)) {
                 moves: s.clip.moves(),
                 long: if s.clip.moves() { s.clip.seconds } else { 0.0 },
                 size: new_size(&s.ask.order, s.clip.size, s.clip.moves()),
-                grid: (!s.ask.order.gif()).then(|| ascii::grid(&look(&s.ask.order.settings), new_size(&s.ask.order, s.clip.size, s.clip.moves()))),
+                grid: (s.ask.order.tool == Tool::Ascii).then(|| ascii::grid(&look(&s.ask.order.settings), new_size(&s.ask.order, s.clip.size, s.clip.moves()))),
+                from: (s.clip.size.0 as usize, s.clip.size.1 as usize),
+                clear: s.clear,
             });
             let failed = made.is_err();
             let told = {
@@ -1169,21 +1211,35 @@ fn renew(old: Option<Scene>, ask: &Ask) -> Res<Scene> {
     }
     let clip = match &old {
         Some(s) => s.clip.clone(),
-        None => Arc::new(Clip::open(&ask.path)?),
+        None => Arc::new(Clip::of(&ask.path, order.tool)?),
     };
     let film = Film::new(&clip, &order, ask.limit);
-    let (mut palette, mut colors, mut reel) = (None, Default::default(), None);
+    let (mut palette, mut colors, mut reel, mut small) = (None, Default::default(), None, None);
+    let clear = match &old {
+        Some(s) => s.clear,
+        None => order.tool == Tool::Photo && clip.still().is_some_and(|f| f.px.par_iter().with_min_len(4096).any(|p| p[3] < 255)),
+    };
     if let Some(old) = old {
+        small = old.small;
         if old.ask.order == ask.order && old.ask.original == ask.original && old.film.cut == film.cut {
             (palette, colors) = (old.palette, old.colors);
         }
         reel = Some(old.reel).filter(|r| r.cut == Cut { to: r.cut.to, ..film.cut.clone() });
     }
     let reel = reel.unwrap_or_else(|| Reel::new(clip.clone(), film.cut.clone(), PREVIEW_ROOM));
-    Ok(Scene { clip, film, reel, palette, colors, ask: ask.clone() })
+    Ok(Scene { clip, film, reel, palette, colors, small, clear, ask: ask.clone() })
 }
 
 fn picture(s: &mut Scene, i: usize) -> Res<Pixels> {
+    if s.ask.order.tool == Tool::Photo {
+        let own = s.clip.still().ok_or("Cannot read this file")?;
+        let f = if s.ask.original {
+            photo::preview(own, &mut s.small, &Settings::default(), photo::WHOLE, false, s.ask.limit)
+        } else {
+            photo::preview(own, &mut s.small, &s.ask.order.settings, s.ask.order.crop, s.ask.order.whole, s.ask.limit)
+        };
+        return Ok(window(&f));
+    }
     if s.ask.original && !s.film.order.gif() {
         let own = s.reel.get(s.film.source(s.film.spot(i).n)).ok_or("Cannot read this file")?;
         return Ok(window(&own.resized(s.film.cut.to.0, s.film.cut.to.1)));
@@ -1232,8 +1288,19 @@ fn window(f: &Frame) -> Pixels {
 /// A small picture of the file for each order, at a place from 0 to 1. The strip below the preview shows them.
 pub fn samples(path: &Path, orders: &[Order], at: f64, limit: u32, cancel: &AtomicBool, tell: &(dyn Fn(usize, Pixels) + Sync)) -> Option<()> {
     process::enter_worker_thread();
-    let clip = Arc::new(Clip::open(path).ok()?);
     let first = orders.first()?;
+    let clip = Arc::new(Clip::of(path, first.tool).ok()?);
+    if first.tool == Tool::Photo {
+        // All of them begin with the same small picture.
+        let mut small = None;
+        for (n, order) in orders.iter().enumerate() {
+            if cancel.load(Ordering::Relaxed) {
+                return None;
+            }
+            tell(n, window(&photo::preview(clip.still()?, &mut small, &order.settings, order.crop, false, limit)));
+        }
+        return Some(());
+    }
     // One decoder reads the few pictures that all of them need.
     let base = Film::new(&clip, first, limit);
     let i = ((at * base.cut.count as f64) as usize).min(base.cut.count - 1);
@@ -1311,7 +1378,7 @@ mod tests {
     use super::*;
 
     fn order(tool: Tool) -> Order {
-        Order { tool, settings: Settings::default(), range: None, effects: vec![] }
+        Order::new(tool, Settings::default())
     }
 
     /// A picture of 64 by 48 pixels in a folder of its own.

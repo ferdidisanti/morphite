@@ -73,6 +73,9 @@ pub enum Flag {
     /// ASCII Maker: letters follow the edges of things.
     AsciiTrace,
     AsciiAnimate,
+    /// Shows Image Editor in the sidebar, and hides its recent files.
+    Photo,
+    FoldPhoto,
 }
 
 /// What the main window does with the files.
@@ -83,15 +86,17 @@ pub enum Tool {
     Compress,
     /// Shows two files with a line between them. It makes no file.
     Compare,
+    /// Joins files into one PDF, with drawings and text on its pages.
+    Pdf,
     /// Makes GIFs from videos and pictures, with effects and text.
     Gif,
     /// Draws videos and pictures with letters, dots or tiles.
     Ascii,
-    /// Joins files into one PDF, with drawings and text on its pages.
-    Pdf,
+    /// Crops pictures and changes their light and their colors.
+    Photo,
 }
 
-const FLAGS: [(&str, bool); 39] = [
+const FLAGS: [(&str, bool); 41] = [
     ("quiet", false),
     ("strip_metadata", false),
     ("lossless_only", false),
@@ -131,6 +136,8 @@ const FLAGS: [(&str, bool); 39] = [
     ("ascii_invert", false),
     ("ascii_trace", true),
     ("ascii_animate", false),
+    ("photo", true),
+    ("fold_photo", false),
 ];
 
 /// Settings that hold a number. Choices store the index of the option. The order matches `NUMS`.
@@ -299,8 +306,41 @@ pub enum Num {
     AsciiStill,
     /// MP4, GIF or WebP for a film.
     AsciiFilm,
-    /// The closed sections of GIF Maker and ASCII Maker.
+    /// The closed sections of GIF Maker, ASCII Maker and Image Editor.
     StudioFolded,
+    /// Image Editor: quarter turns to the right, and then the mirror. These numbers, up to the fade, belong to the
+    /// selected file. Each file has its own.
+    PhotoTurn,
+    PhotoMirror,
+    /// Straightens the picture. The number counts tenths of a degree.
+    PhotoLevel,
+    /// The shape of the part: any, the one of the picture, 1:1, 4:5, 3:2, 16:9 or 9:16.
+    PhotoShape,
+    PhotoExposure,
+    PhotoContrast,
+    PhotoHighlights,
+    PhotoShadows,
+    PhotoWhites,
+    PhotoBlacks,
+    PhotoWarmth,
+    PhotoTint,
+    PhotoVibrance,
+    PhotoSaturation,
+    PhotoHue,
+    PhotoClarity,
+    PhotoSharpen,
+    PhotoSmooth,
+    PhotoBlur,
+    PhotoFilter,
+    PhotoFilterPart,
+    PhotoVignette,
+    PhotoGrain,
+    PhotoFade,
+    /// The format of the new picture: the one of the file, PNG, JPG, WebP or AVIF.
+    PhotoFormat,
+    PhotoQuality,
+    /// The longest side of the new picture in pixels. 0 keeps the size.
+    PhotoSide,
 }
 
 pub struct Range {
@@ -345,7 +385,7 @@ const fn stepped(step: i32, range: Range) -> Range {
     Range { step, ..range }
 }
 
-const NUMS: [Range; 118] = [
+const NUMS: [Range; 145] = [
     range("background", 0, 2, 0, ""),
     range("image_fit", 0, 2, 0, ""),
     range("image_blur", 0, 60, 0, " px"),
@@ -381,7 +421,7 @@ const NUMS: [Range; 118] = [
     range("options_width", 248, 420, 264, " px"),
     range("preview_volume", 0, 100, 70, "%"),
     range("details_folded", 0, 262_143, 0b11_0000_0000_1100_0000, ""),
-    range("open_tool", 0, 5, 0, ""),
+    range("open_tool", 0, 6, 0, ""),
     range("gif_shape", 0, 3, 0, ""),
     range("gif_shift", 0, 100, 50, "%"),
     range("gif_width", 16, 4096, 480, " px"),
@@ -463,7 +503,34 @@ const NUMS: [Range; 118] = [
     range("ascii_fps", 1, 60, 30, ""),
     range("ascii_still", 0, 3, 0, ""),
     range("ascii_film", 0, 2, 0, ""),
-    range("studio_folded", 0, 8191, 0b1011_0011_0000, ""),
+    range("studio_folded", 0, 262_143, 0b11_0000_1011_0011_0000, ""),
+    range("photo_turn", 0, 3, 0, ""),
+    range("photo_mirror", 0, 1, 0, ""),
+    range("photo_straighten", -450, 450, 0, "°"),
+    range("photo_shape", 0, 6, 0, ""),
+    range("photo_exposure", -100, 100, 0, ""),
+    range("photo_contrast", -100, 100, 0, ""),
+    range("photo_highlights", -100, 100, 0, ""),
+    range("photo_shadows", -100, 100, 0, ""),
+    range("photo_whites", -100, 100, 0, ""),
+    range("photo_blacks", -100, 100, 0, ""),
+    range("photo_warmth", -100, 100, 0, ""),
+    range("photo_tint", -100, 100, 0, ""),
+    range("photo_vibrance", -100, 100, 0, ""),
+    range("photo_saturation", -100, 100, 0, ""),
+    range("photo_hue", -180, 180, 0, "°"),
+    range("photo_clarity", -100, 100, 0, ""),
+    range("photo_sharpen", 0, 100, 0, "%"),
+    range("photo_smooth", 0, 100, 0, "%"),
+    range("photo_blur", 0, 100, 0, "%"),
+    range("photo_filter", 0, 16, 0, ""),
+    range("photo_filter_strength", 0, 100, 100, "%"),
+    range("photo_vignette", -100, 100, 0, ""),
+    range("photo_grain", 0, 100, 0, "%"),
+    range("photo_fade", 0, 100, 0, "%"),
+    range("photo_format", 0, 4, 0, ""),
+    range("photo_quality", 10, 100, 95, ""),
+    range("photo_side", 0, 16384, 0, " px"),
 ];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -489,9 +556,11 @@ pub enum Paint {
     /// The letters and the ground of ASCII Maker.
     AsciiInk,
     AsciiBack,
+    /// The accent color of Image Editor.
+    Photo,
 }
 
-const PAINTS: [(&str, u32); 13] = [
+const PAINTS: [(&str, u32); 14] = [
     ("background_color", 0x0B0A10),
     ("accent_color", 0x7C5CFF),
     ("text_color", AUTO),
@@ -505,6 +574,7 @@ const PAINTS: [(&str, u32); 13] = [
     ("gif_text_color", 0xFFFFFF),
     ("ascii_ink", 0xF4F4F7),
     ("ascii_ground", 0x0D0D12),
+    ("photo_color", 0xEF4444),
 ];
 
 /// How many mixed colors stay.
@@ -524,7 +594,7 @@ pub struct Preset {
 }
 
 /// What a preset can belong to.
-const SCOPES: [&str; 5] = ["convert", "compress", "merge_pages", "gif", "ascii"];
+const SCOPES: [&str; 6] = ["convert", "compress", "merge_pages", "gif", "ascii", "photo"];
 
 impl Preset {
     /// Reads `scope|name|key=value;key=value`. A preset of a tool that does not exist is nothing.
@@ -553,9 +623,10 @@ pub struct Settings {
     pub compress_dir: Option<PathBuf>,
     /// The same for PDF Maker.
     pub merge_dir: Option<PathBuf>,
-    /// The same for GIF Maker and ASCII Maker.
+    /// The same for GIF Maker, ASCII Maker and Image Editor.
     pub gif_dir: Option<PathBuf>,
     pub ascii_dir: Option<PathBuf>,
+    pub photo_dir: Option<PathBuf>,
     /// The letters of ASCII Maker that the user typed, from few ink to much.
     pub letters: String,
     /// The text on the GIF, and the file with its subtitles. Both stay only until the window closes.
@@ -585,6 +656,7 @@ impl Default for Settings {
             merge_dir: None,
             gif_dir: None,
             ascii_dir: None,
+            photo_dir: None,
             letters: " .:-=+*#%@".into(),
             caption: String::new(),
             subtitles: None,
@@ -634,6 +706,15 @@ impl Settings {
     /// The numbers from `first` to `last` with their names in the settings file.
     pub fn num_values(&self, first: Num, last: Num) -> impl Iterator<Item = (&'static str, i32)> + '_ {
         (first as usize..=last as usize).map(|i| (NUMS[i].key, self.nums[i]))
+    }
+
+    /// The same numbers alone, and the way back.
+    pub fn some_nums(&self, first: Num, last: Num) -> Vec<i32> {
+        self.nums[first as usize..=last as usize].to_vec()
+    }
+
+    pub fn put_nums(&mut self, first: Num, values: &[i32]) {
+        self.nums[first as usize..][..values.len()].copy_from_slice(values);
     }
 
     pub fn on(&self, flag: Flag) -> bool {
@@ -722,6 +803,7 @@ impl Settings {
                 "merge_dir" => s.merge_dir = path(value),
                 "gif_dir" => s.gif_dir = path(value),
                 "ascii_dir" => s.ascii_dir = path(value),
+                "photo_dir" => s.photo_dir = path(value),
                 "ascii_letters" => s.letters = value.into(),
                 "folder" => s.folders.extend(path(value)),
                 "image" => s.image = path(value),
@@ -777,6 +859,7 @@ impl Settings {
             Tool::Pdf => &self.merge_dir,
             Tool::Gif => &self.gif_dir,
             Tool::Ascii => &self.ascii_dir,
+            Tool::Photo => &self.photo_dir,
         }
     }
 
@@ -787,6 +870,7 @@ impl Settings {
             Tool::Pdf => &mut self.merge_dir,
             Tool::Gif => &mut self.gif_dir,
             Tool::Ascii => &mut self.ascii_dir,
+            Tool::Photo => &mut self.photo_dir,
         }
     }
 
@@ -796,7 +880,7 @@ impl Settings {
             return;
         }
         let folder = self.folders.remove(i);
-        for dir in [&mut self.out_dir, &mut self.compress_dir, &mut self.merge_dir, &mut self.gif_dir, &mut self.ascii_dir] {
+        for dir in [&mut self.out_dir, &mut self.compress_dir, &mut self.merge_dir, &mut self.gif_dir, &mut self.ascii_dir, &mut self.photo_dir] {
             dir.take_if(|d| *d == folder);
         }
     }
@@ -811,12 +895,13 @@ impl Settings {
     pub fn format(&self) -> String {
         let colors = |own: &[u32]| own.iter().map(|c| format!("{c:06X}")).collect::<Vec<_>>().join(",");
         let mut text = format!(
-            "out_dir={}\ncompress_dir={}\nmerge_dir={}\ngif_dir={}\nascii_dir={}\nascii_letters={}\nimage={}\nfont={}\nfavorites={}\nmixed_colors={}\nmixed_backgrounds={}\n",
+            "out_dir={}\ncompress_dir={}\nmerge_dir={}\ngif_dir={}\nascii_dir={}\nphoto_dir={}\nascii_letters={}\nimage={}\nfont={}\nfavorites={}\nmixed_colors={}\nmixed_backgrounds={}\n",
             path_text(&self.out_dir),
             path_text(&self.compress_dir),
             path_text(&self.merge_dir),
             path_text(&self.gif_dir),
             path_text(&self.ascii_dir),
+            path_text(&self.photo_dir),
             self.letters,
             path_text(&self.image),
             self.font,
@@ -894,6 +979,7 @@ fn parse_recent(text: &str) -> Vec<Recent> {
             [_, "merge", ..] if parts.len() == 4 => (Tool::Pdf, &parts[2..]),
             [_, "gif", ..] if parts.len() == 4 => (Tool::Gif, &parts[2..]),
             [_, "ascii", ..] if parts.len() == 4 => (Tool::Ascii, &parts[2..]),
+            [_, "photo", ..] if parts.len() == 4 => (Tool::Photo, &parts[2..]),
             [_, "convert", ..] if parts.len() == 4 => (Tool::Convert, &parts[2..]),
             // A path cannot hold "|", so an old line splits into three parts.
             _ => (Tool::Convert, &parts[1..]),
@@ -911,6 +997,7 @@ fn format_recent(list: &[Recent]) -> String {
         Tool::Pdf => "merge",
         Tool::Gif => "gif",
         Tool::Ascii => "ascii",
+        Tool::Photo => "photo",
     };
     list.iter().map(|r| format!("{}|{}|{}|{}\n", r.time, tool(r.tool), r.from, Path::display(&r.path))).collect()
 }

@@ -2,6 +2,7 @@
 
 use super::gfx::{Align::*, Canvas, Font::*, Rect, rect};
 use super::merge::field;
+use super::photo::PHOTO_NUMS;
 use super::state::{Hit, Knob, Menu, State};
 use super::studio::{ASCII_FLAGS, ASCII_NUMS, ASCII_PAINTS, GIF_FLAGS, GIF_NUMS, GIF_PAINTS};
 use super::view::*;
@@ -69,6 +70,7 @@ fn parts(scope: &str) -> Parts {
         },
         "gif" => Parts { controls: &[], nums: &[], flags: GIF_FLAGS, paints: GIF_PAINTS, span: Some(GIF_NUMS) },
         "ascii" => Parts { controls: &[], nums: &[], flags: ASCII_FLAGS, paints: ASCII_PAINTS, span: Some(ASCII_NUMS) },
+        "photo" => Parts { controls: &[], nums: &[], flags: &[], paints: &[], span: Some(PHOTO_NUMS) },
         _ => Parts {
             controls: &[],
             nums: &[Num::PdfPaper, Num::PdfTurn, Num::PdfMargin, Num::PdfSheet, Num::PdfNumbers],
@@ -107,6 +109,7 @@ impl State {
             Tool::Compress => "compress",
             Tool::Gif => "gif",
             Tool::Ascii => "ascii",
+            Tool::Photo => "photo",
             Tool::Pdf => "merge_pages",
             Tool::Compare => return None,
         })
@@ -244,6 +247,12 @@ fn words(p: &Preset) -> Vec<String> {
             "gif_fps" | "ascii_fps" => format!("{value} fps"),
             "gif_format" => ["GIF", "MP4", "WebP"][num(key).clamp(0, 2) as usize].into(),
             "gif_key" => "clear background".into(),
+            "photo_filter" => format!("{} filter", crate::engine::photo::FILTERS[num(key).clamp(0, 16) as usize].name),
+            "photo_exposure" => (if num(key) > 0 { "lighter" } else { "darker" }).into(),
+            "photo_contrast" => (if num(key) > 0 { "more contrast" } else { "less contrast" }).into(),
+            "photo_warmth" => (if num(key) > 0 { "warmer" } else { "cooler" }).into(),
+            "photo_saturation" | "photo_vibrance" => (if num(key) > 0 { "more color" } else { "less color" }).into(),
+            "photo_sharpen" => "sharper".into(),
             "ascii_style" => Style::ALL[num(key).clamp(0, 13) as usize].name().into(),
             "ascii_columns" => format!("{value} columns"),
             "ascii_palette" => format!("{} colors", PALETTES[num(key).clamp(0, 7) as usize].0),

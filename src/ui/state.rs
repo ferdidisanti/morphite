@@ -8,6 +8,7 @@ use super::view::{ROW, list_area};
 use crate::engine::options::{self, Axis, Control, Options, Sizes};
 use crate::engine::parts::Part;
 use super::editor::{Dial, Do, Editor};
+use super::photo::{PhotoDo, Photos};
 use super::studio::{ASCII_FLAGS, ASCII_NUMS, ASCII_PAINTS, GIF_FLAGS, GIF_NUMS, GIF_PAINTS, Studio};
 use crate::engine::preview::{Facts, Pixels};
 use crate::engine::merge;
@@ -150,6 +151,8 @@ pub enum Hit {
     /// Chooses a file with subtitles, or takes it away.
     PickLines,
     DropLines,
+    /// A button of Image Editor.
+    Photo(PhotoDo),
 }
 
 /// What a second click in the settings does.
@@ -196,6 +199,13 @@ pub enum Group {
     Ink,
     Trace,
     Extra,
+    /// The sections of Image Editor. The filter shares the bit of the effects, because its section is short.
+    Crop,
+    Light,
+    Shades,
+    Detail,
+    Finish,
+    Filter,
 }
 
 impl Group {
@@ -240,6 +250,8 @@ pub enum Knob {
     /// The caption of GIF Maker, and the user's own letters in ASCII Maker.
     Caption,
     Letters,
+    /// The frame in Image Editor.
+    Crop,
 }
 
 /// Where a quality is on its slider.
@@ -260,6 +272,7 @@ pub fn tool_flag(tool: Tool) -> Flag {
         Tool::Compare => Flag::Compare,
         Tool::Gif => Flag::Gif,
         Tool::Ascii => Flag::Ascii,
+        Tool::Photo => Flag::Photo,
         Tool::Pdf => Flag::Pdf,
     }
 }
@@ -285,6 +298,7 @@ pub fn fold_flag(tool: Tool) -> Option<Flag> {
         Tool::Compare => None,
         Tool::Gif => Some(Flag::FoldGif),
         Tool::Ascii => Some(Flag::FoldAscii),
+        Tool::Photo => Some(Flag::FoldPhoto),
         Tool::Pdf => Some(Flag::FoldPdf),
     }
 }
@@ -647,6 +661,8 @@ pub struct State {
     pub editor: Editor,
     /// The preview and the strip of GIF Maker and ASCII Maker.
     pub studio: Studio,
+    /// The changes of each file in Image Editor.
+    pub photos: Photos,
     pub options: Options,
     /// The file that the right sidebar shows, as a position in `files`.
     pub selected: usize,
@@ -888,6 +904,8 @@ pub fn file_size(bytes: u64) -> String {
 
 impl State {
     pub fn new(mut settings: Settings) -> Self {
+        // The changes belong to a picture that is not open anymore.
+        crate::engine::photo::Edit::default().put(&mut settings);
         // Before 0.23 the list did not have the color that the user mixed for the background.
         let back = settings.paint(Paint::Preview);
         if !super::view::PREVIEWS.contains(&back) {
@@ -943,6 +961,7 @@ impl State {
             sharp: HashMap::new(),
             editor: Editor::default(),
             studio: Studio::default(),
+            photos: Photos::default(),
             font_for_text: false,
             text_fonts: vec![],
             sharp_wants: vec![],
@@ -1176,6 +1195,7 @@ impl State {
         match self.tool {
             Tool::Compress if self.settings.on(Flag::Suffix) => own + "-small",
             Tool::Ascii => own + "-ascii",
+            Tool::Photo => own + "-edited",
             _ => own,
         }
     }
@@ -1382,6 +1402,7 @@ impl State {
                 Tool::Convert => "cannot be converted",
                 Tool::Compress => "cannot get smaller in the same format",
                 Tool::Gif | Tool::Ascii => "are no pictures or videos",
+                Tool::Photo => "are no pictures",
                 Tool::Pdf => "cannot become pages of a PDF",
                 Tool::Compare => {
                     let n = other.len();
@@ -1391,7 +1412,7 @@ impl State {
                 }
             };
             self.status = Status::Failed(match other.len() {
-                1 => format!("1 file left out, because it {}", why.replace("are no pictures or videos", "is no picture or video")),
+                1 => format!("1 file left out, because it {}", why.replace("are no pictures or videos", "is no picture or video").replace("are no pictures", "is no picture")),
                 n => format!("{n} files left out, because they {why}"),
             });
         }
@@ -1406,6 +1427,7 @@ impl State {
             Tool::Compress => can_shrink(src, e),
             Tool::Pdf => merge::fits(src, e),
             Tool::Gif | Tool::Ascii => studio::fits(src, e.ffmpeg),
+            Tool::Photo => src.family == Family::Image,
             Tool::Compare => compare::pair(src).is_some(),
         })
     }
@@ -1447,7 +1469,7 @@ impl State {
         let enough = if self.pdf() { self.files.len() >= 2 || self.files.len() == 1 && self.edited() } else { !self.files.is_empty() };
         // Several effects need at least one.
         let ready = match self.tool {
-            Tool::Compress | Tool::Ascii => true,
+            Tool::Compress | Tool::Ascii | Tool::Photo => true,
             Tool::Gif => self.settings.num(Num::GifMany) == 0 || !self.studio.effects.is_empty(),
             Tool::Compare => false,
             Tool::Convert | Tool::Pdf => self.target.is_some(),
@@ -1570,6 +1592,7 @@ impl State {
         self.after = None;
         self.full = [None, None];
         self.studio.forget();
+        self.follow_photo();
         self.lens.zoom = 1.0;
         if self.files.is_empty() {
             self.large = false;
@@ -1958,7 +1981,7 @@ impl State {
         let first = Settings::default();
         let (flags, nums, paints): (&[Flag], &[Num], &[Paint]) = match page {
             0 => (
-                &[Flag::Sidebar, Flag::Panel, Flag::Convert, Flag::Compress, Flag::Compare, Flag::Gif, Flag::Ascii, Flag::Pdf, Flag::OpenWhenDone, Flag::Sound, Flag::Strip, Flag::Quiet, Flag::Remember],
+                &[Flag::Sidebar, Flag::Panel, Flag::Convert, Flag::Compress, Flag::Compare, Flag::Pdf, Flag::Gif, Flag::Ascii, Flag::Photo, Flag::OpenWhenDone, Flag::Sound, Flag::Strip, Flag::Quiet, Flag::Remember],
                 &[Num::SideWidth, Num::PanelWidth],
                 &[],
             ),
@@ -1981,7 +2004,7 @@ impl State {
                     Num::PreviewOpacity,
                     Num::PreviewBlur,
                 ],
-                &[Paint::Background, Paint::Accent, Paint::Compress, Paint::Compare, Paint::Gif, Paint::Ascii, Paint::Pdf, Paint::Text, Paint::Preview],
+                &[Paint::Background, Paint::Accent, Paint::Compress, Paint::Compare, Paint::Pdf, Paint::Gif, Paint::Ascii, Paint::Photo, Paint::Text, Paint::Preview],
             ),
             2 => (&[Flag::AskTarget, Flag::AutoStart, Flag::Lossless], &[], &[]),
             3 => (&[Flag::CompressStart, Flag::Suffix], &[Num::Quality, Num::CompressBy, Num::JpgMethod, Num::PngMethod, Num::WebpMethod, Num::VideoCodec], &[]),
@@ -2408,7 +2431,7 @@ mod tests {
             s.set_tool(tool);
             assert_eq!(State::new(s.settings.clone()).tool, tool);
         }
-        s.settings.set_flag(Flag::Pdf, false);
+        s.settings.set_flag(Flag::Photo, false);
         assert_eq!(State::new(s.settings).tool, Tool::Convert);
     }
 

@@ -13,6 +13,7 @@ pub mod options;
 pub mod pages;
 pub mod parts;
 mod pdf;
+pub mod photo;
 pub mod player;
 pub mod preview;
 mod process;

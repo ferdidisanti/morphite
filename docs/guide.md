@@ -99,43 +99,6 @@ Drop both files, or click the large box to choose both at once. "Left file" and 
 
 "Maximize" below the files opens the large preview, and "Clear list" takes both files off the list. The space bar plays videos and sounds here, and opens the large preview for pictures and PDFs. Left and Right go to another page or second.
 
-## GIF Maker
-
-GIF Maker makes a GIF from a video, an animation or a picture. With several files, it makes one GIF from each. Pictures work without a helper program, and videos need FFmpeg.
-
-The middle shows the new GIF while you change it, with its real colors. The switch above it changes between Result and Original. The line below it goes to any moment. Under that is a row with all 70 effects on your own file: a click on one uses it. The tabs show one group of effects: Color, Retro, Light, Motion, Art and Glitch. "Maximize" opens the large preview, and the button at the bottom right makes the file. The bar shows the expected size of a GIF before you start.
-
-| Section | Options |
-|---|---|
-| Part | The start and the end of the video. A picture has a length instead, for effects that move. |
-| Size | Shape (original, square, portrait 9:16 or landscape 16:9), the part of the picture that a new shape keeps, and a width from 16 to 4096 pixels |
-| Motion | 1 to 60 frames per second, leaving out every second frame or two of three, a speed from 0.25x to 64x, forward, backward or both ways, and playing forever, once or 2 to 100 times |
-| Effects | One effect, several in one file with 1 to 30 seconds each, or one JPG for each effect. The strength of the effect, and a filter: gray, sepia, warm, cool, vivid, cinema, vignette or invert |
-| Text | A caption with emoji, its size, font, color, place, outline and motion, and subtitles from an SRT, VTT or ASS file |
-| Clear background | Removes green, blue, magenta or white. Similar colors and Soft edge say how much goes away. |
-| Colors | 2 to 256 colors, one set of colors for all pictures, one for each picture or a fixed set, and the pattern that mixes them: Sierra, Floyd-Steinberg, Bayer or none. A tolerance for small changes makes the file smaller. |
-| New file | GIF, MP4 or WebP. MP4 and WebP files are smaller. An MP4 cannot have a clear background. |
-
-GIF players count time in hundredths of a second. Morphite spreads the rounding over the frames, so the GIF keeps its length.
-
-## ASCII Maker
-
-ASCII Maker draws pictures and videos with letters, dots or tiles. The row below the preview has 20 ready looks on your own file. A click on one sets all options, and you can change each of them after that.
-
-| Section | Options |
-|---|---|
-| Style | Classic, Detailed, Shades, Letter tiles, Sparse, Binary, Braille, Dots, Dither, Bricks, Particles, Film, Drift, and Custom with your own letters. Each style shows the options that it uses, such as 20 to 400 columns, the font, the gaps and the round corners. |
-| Color | One color, the colors of the file or one of eight palettes, stronger or weaker colors, and a dark, black, paper, own or clear background |
-| Light | Brightness, contrast, gamma, hidden shadows, irregular light, automatic levels and inverted light |
-| On the picture | Keeps the picture below the letters, with its visibility, the opacity of the letters, a fade in the shadows and five ways to mix both |
-| Edges | Draws the outlines of things with lines |
-| Effects | Animate, glow, scan lines, a curved screen, color fringe, dark corners, grain, flicker and twinkle |
-| New file | PNG, JPG, WebP or text for a picture. MP4, GIF or WebP for a video. The shorter side has the size of the file, 720, 1080 or 2160 pixels. |
-
-With Animate, a picture becomes a video whose length you choose. A video keeps its sound in an MP4. PNG and WebP keep a clear background.
-
-The new file gets "-ascii" in its name, such as photo-ascii.png.
-
 ## PDF Maker
 
 PDF Maker joins PDFs, pictures, Word, PowerPoint, Excel, Markdown and text files into one PDF. PDF pages stay as they are. Other files become pages first, as in Convert. One PDF works too, once you have changed it in the editor. Files of another kind stay out, and the bar at the bottom says so.
@@ -181,9 +144,69 @@ morphite --pdf --name Trip --set merge_paper=2 --set merge_margin=10 a.pdf --par
 morphite --gif --set gif_width=640 --set gif_effect=14 --caption "Hello" --range 2-6 clip.mp4
 morphite --gif --set gif_several=1 --effects 1,14,46 --subtitles clip.srt clip.mp4
 morphite --ascii --look 5 photo.jpg clip.mp4
+morphite --edit --set photo_filter=4 --set photo_exposure=20 --crop 10,10,80,80 photo.jpg
 ```
 
-`--effects` takes the places of the effects in the row, from 1 to 69. `--look` takes the place of a ready look, from 1 to 20.
+`--effects` takes the places of the effects in the row, from 1 to 69. `--look` takes the place of a ready look, from 1 to 20. `--crop` takes the left side, the top, the width and the height of the part that stays, in percent.
+
+## GIF Maker
+
+GIF Maker makes a GIF from a video, an animation or a picture. With several files, it makes one GIF from each. Pictures work without a helper program, and videos need FFmpeg.
+
+The middle shows the new GIF while you change it, with its real colors. The switch above it changes between Result and Original. The line below it goes to any moment. Under that is a row with all 70 effects on your own file: a click on one uses it. The tabs show one group of effects: Color, Retro, Light, Motion, Art and Glitch. "Maximize" opens the large preview, and the button at the bottom right makes the file. The bar shows the expected size of a GIF before you start.
+
+| Section | Options |
+|---|---|
+| Part | The start and the end of the video. A picture has a length instead, for effects that move. |
+| Size | Shape (original, square, portrait 9:16 or landscape 16:9), the part of the picture that a new shape keeps, and a width from 16 to 4096 pixels |
+| Motion | 1 to 60 frames per second, leaving out every second frame or two of three, a speed from 0.25x to 64x, forward, backward or both ways, and playing forever, once or 2 to 100 times |
+| Effects | One effect, several in one file with 1 to 30 seconds each, or one JPG for each effect. The strength of the effect, and a filter: gray, sepia, warm, cool, vivid, cinema, vignette or invert |
+| Text | A caption with emoji, its size, font, color, place, outline and motion, and subtitles from an SRT, VTT or ASS file |
+| Clear background | Removes green, blue, magenta or white. Similar colors and Soft edge say how much goes away. |
+| Colors | 2 to 256 colors, one set of colors for all pictures, one for each picture or a fixed set, and the pattern that mixes them: Sierra, Floyd-Steinberg, Bayer or none. A tolerance for small changes makes the file smaller. |
+| New file | GIF, MP4 or WebP. MP4 and WebP files are smaller. An MP4 cannot have a clear background. |
+
+GIF players count time in hundredths of a second. Morphite spreads the rounding over the frames, so the GIF keeps its length.
+
+## ASCII Maker
+
+ASCII Maker draws pictures and videos with letters, dots or tiles. The row below the preview has 20 ready looks on your own file. A click on one sets all options, and you can change each of them after that.
+
+| Section | Options |
+|---|---|
+| Style | Classic, Detailed, Shades, Letter tiles, Sparse, Binary, Braille, Dots, Dither, Bricks, Particles, Film, Drift, and Custom with your own letters. Each style shows the options that it uses, such as 20 to 400 columns, the font, the gaps and the round corners. |
+| Color | One color, the colors of the file or one of eight palettes, stronger or weaker colors, and a dark, black, paper, own or clear background |
+| Light | Brightness, contrast, gamma, hidden shadows, irregular light, automatic levels and inverted light |
+| On the picture | Keeps the picture below the letters, with its visibility, the opacity of the letters, a fade in the shadows and five ways to mix both |
+| Edges | Draws the outlines of things with lines |
+| Effects | Animate, glow, scan lines, a curved screen, color fringe, dark corners, grain, flicker and twinkle |
+| New file | PNG, JPG, WebP or text for a picture. MP4, GIF or WebP for a video. The shorter side has the size of the file, 720, 1080 or 2160 pixels. |
+
+With Animate, a picture becomes a video whose length you choose. A video keeps its sound in an MP4. PNG and WebP keep a clear background.
+
+The new file gets "-ascii" in its name, such as photo-ascii.png.
+
+## Image Editor
+
+Image Editor changes pictures and saves them as new files. The original stays as it is. The new file gets "-edited" in its name, such as photo-edited.jpg. It takes every picture format that Morphite reads. An animation gives its first picture.
+
+The middle shows the result while you change it. The switch above it changes between Result and Original. The row below it has 16 filters on your own picture, and the sliders work together with the filter. The wheel or the plus button makes the picture larger, and the mouse moves it. A double-click on a slider brings its default back.
+
+| Section | Options |
+|---|---|
+| Crop and turn | A frame with eight handles, free or in the shape of the original, 1:1, 4:5, 3:2, 16:9 or 9:16. Straighten turns by up to 45 degrees and leaves no empty corners. Left and Right turn by 90 degrees, Mirror swaps left and right, and Flip swaps top and bottom. |
+| Filter | The strength of the filter. The section is there only with a filter. |
+| Light | Exposure, contrast, highlights, shadows, whites and blacks |
+| Color | Warmth, tint, vibrance, saturation and hue. Vibrance changes weak colors more than strong ones. |
+| Detail | Clarity, sharpen, remove noise and blur |
+| Effects | Dark corners, grain and fade |
+| New file | The format of the file, PNG, JPG, WebP or AVIF, the quality from 10 to 100, and the longest side in pixels. AVIF needs FFmpeg. |
+
+Click Crop to show the frame. Drag a side, a corner or the frame itself, then press Enter. You can change the frame again at any time, because the rest of the picture is only hidden until you save.
+
+With several files, each picture has its own changes. "Use light and colors on all files" gives the filter and the sliders of the open picture to the others. The frame and the turns stay with their picture. Ctrl+Z goes back up to 200 steps for each file. Morphite forgets the changes when you close it.
+
+Morphite calculates with 16 bits per channel, and a 16-bit PNG stays one. A PNG that you only crop, turn or mirror keeps its exact pixels. JPG saves again with quality 95. HEIC and camera RAW files become JPG, because Morphite cannot write these two formats.
 
 ## The window
 
@@ -211,7 +234,8 @@ These are the first shortcuts. You can change all of them except the last one in
 | Alt+Left, Alt+Right | Move the selected file in PDF Maker |
 | Delete | Take the selected file off the list |
 | Ctrl+N | New conversion |
-| Alt+1 to Alt+6 | Open Convert, Compress, Compare, GIF Maker, ASCII Maker or PDF Maker |
+| Alt+1 to Alt+7 | Open Convert, Compress, Compare, PDF Maker, GIF Maker, ASCII Maker or Image Editor |
+| Ctrl+Z, Ctrl+Y | Undo and redo in Image Editor |
 | Ctrl+B | Show or hide the sidebar |
 | Ctrl+D | Show or hide the details sidebar |
 | Ctrl+, | Settings |
