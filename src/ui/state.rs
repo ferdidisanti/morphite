@@ -46,6 +46,8 @@ pub enum Hit {
     Options,
     /// Opens or closes a section of the options.
     Group(Group),
+    /// Gives the options in a section their first values.
+    ResetGroup(Group),
     /// Shows the file as it is (false) or as it becomes (true).
     ShowResult(bool),
     /// Takes the files of one tool off the recent list.
@@ -196,15 +198,54 @@ pub enum Group {
     Style,
     Trace,
     Below,
-    Tone,
+    /// The sections with the options that most people need.
+    Motion = 40,
+    Frame,
+    Light,
+    Color,
+    Detail,
+    Letters,
+    Shade,
+    Rate,
+    /// Of a clip or of the whole video or sound.
+    Place,
+    Loud,
+    Fade,
+    Tune,
+    Pitch,
+    Cut,
+    Clean,
+    Between,
+    /// These always stay open.
+    Goal = 64,
+    Save,
+    Facts,
+    Time,
+    Erase,
+    Cross,
+    Speed,
+    Bass,
+    Whole,
 }
 
 impl Group {
-    /// The setting and the bit that say if the section is closed.
-    pub fn fold(self) -> (Num, i32) {
-        let bit = self as i32;
-        if bit < 32 { (Num::Folded, bit) } else { (Num::StudioFolded, bit - 32) }
+    /// The setting and the bit that say if the section is closed. The others always stay open.
+    pub fn fold(self) -> Option<(Num, i32)> {
+        match self as i32 {
+            bit @ 0..32 => Some((Num::Folded, bit)),
+            bit @ 32..64 => Some((Num::StudioFolded, bit - 32)),
+            _ => None,
+        }
     }
+}
+
+/// The options in a section that a click can set back.
+#[derive(Default)]
+pub struct Items {
+    pub nums: Vec<Num>,
+    pub flags: Vec<Flag>,
+    pub paints: Vec<Paint>,
+    pub controls: Vec<Control>,
 }
 
 /// What a slider changes.
@@ -1835,8 +1876,62 @@ impl State {
     }
 
     pub fn open(&self, group: Group) -> bool {
-        let (num, bit) = group.fold();
-        self.settings.num(num) >> bit & 1 == 0
+        group.fold().is_none_or(|(num, bit)| self.settings.num(num) >> bit & 1 == 0)
+    }
+
+    /// The options in a section.
+    fn group_items(&self, group: Group) -> Items {
+        if self.studio() {
+            return super::studio::items(self, group);
+        }
+        if self.merge() {
+            return super::editor::items(self, group);
+        }
+        let (controls, nums) = self.own_changes();
+        let own = match group {
+            Group::Picture => &[Control::Side, Control::Fps, Control::Dpi][..],
+            Group::Sound => &[Control::Kbps],
+            Group::Part => &[Control::Range],
+            _ => &[],
+        };
+        Items { nums: if group == Group::Method { nums } else { vec![] }, controls: controls.into_iter().filter(|c| own.contains(c)).collect(), ..Default::default() }
+    }
+
+    /// True if an option in the section has another value than at first.
+    pub fn group_changed(&self, group: Group) -> bool {
+        let (items, set) = (self.group_items(group), &self.settings);
+        let first = Settings::default();
+        // The controls are only the ones that have changed.
+        !items.controls.is_empty()
+            || items.nums.iter().any(|n| set.num(*n) != first.num(*n))
+            || items.flags.iter().any(|f| set.on(*f) != f.first())
+            || items.paints.iter().any(|p| set.paint(*p) != p.first())
+    }
+
+    /// Gives the options in the section their first values.
+    pub fn reset_group(&mut self, group: Group) {
+        let first = Settings::default();
+        // An option can hide others, and they come back into view with it.
+        while self.group_changed(group) {
+            let items = self.group_items(group);
+            items.nums.iter().for_each(|n| self.settings.set_num(*n, first.num(*n)));
+            items.flags.iter().for_each(|f| self.settings.set_flag(*f, f.first()));
+            items.paints.iter().for_each(|p| self.settings.set_paint(*p, p.first()));
+            self.reset_controls(items.controls);
+        }
+        if self.merge() {
+            self.outdate();
+        }
+    }
+
+    fn reset_controls(&mut self, controls: Vec<Control>) {
+        let first = Options::default();
+        for control in controls {
+            match control {
+                Control::Range => self.options.range = None,
+                _ => self.options.set(control, first.get(control)),
+            }
+        }
     }
 
     /// The options of Convert and Compress on screen that have another value than at first.
@@ -1876,13 +1971,8 @@ impl State {
             return self.reset_studio();
         }
         let (controls, nums) = self.own_changes();
-        let (first, start) = (Options::default(), Settings::default());
-        for control in controls {
-            match control {
-                Control::Range => self.options.range = None,
-                _ => self.options.set(control, first.get(control)),
-            }
-        }
+        let start = Settings::default();
+        self.reset_controls(controls);
         for num in nums {
             self.settings.set_num(num, start.num(num));
         }

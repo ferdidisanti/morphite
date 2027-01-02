@@ -277,7 +277,7 @@ fn aim(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect) {
     };
     let used = panel::number(c, hits, s, right, r.y + 8.0, &text, knob, false);
     let room = rect(x, r.y, (right - used.max(44.0) - 10.0 - x).max(40.0), r.h);
-    art::drawn(c, hits, s, room, art::Look::Rise, part, steps, knob);
+    art::drawn(c, hits, s, room, part, steps, knob);
 }
 
 /// The space between the edges of the file area and the rows of buttons in it and below it.

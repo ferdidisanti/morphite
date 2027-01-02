@@ -1,8 +1,8 @@
 //! Image Editor: the changes of each file with their history, the frame that chooses a part of the picture, and the options.
 
 use super::gfx::{Canvas, Rect, rect};
-use super::state::{Hit, Knob, State};
-use super::studio::Row;
+use super::state::{Group, Hit, Knob, State};
+use super::studio::{Row, Section};
 use super::view::*;
 use crate::engine::engines;
 use crate::engine::ink::Ink;
@@ -480,21 +480,19 @@ pub fn formats() -> &'static [&'static str] {
     if engines().ffmpeg { FORMATS } else { &FORMATS[..4] }
 }
 
-/// The options of a tab.
-pub fn rows(s: &State, tab: usize) -> Vec<Row> {
+/// The options of a tab: what has no card, and the cards.
+pub fn rows(s: &State, tab: usize) -> (Vec<Row>, Vec<Section>) {
     use Row::*;
     match tab {
-        0 => vec![Straighten, Turns, Shapes],
-        1 => vec![Curve, Slide("Contrast", Num::PhotoContrast)],
-        2 => vec![
-            Pad([("Warmth", Num::PhotoWarmth), ("Tint", Num::PhotoTint)]),
-            Slide("Vibrance", Num::PhotoVibrance),
-            Slide("Saturation", Num::PhotoSaturation),
-            Slide("Hue", Num::PhotoHue),
-        ],
-        3 => vec![Slide("Strength", Num::PhotoFilterPart), Samples],
-        4 => vec![
-            Extras(vec![
+        0 => (vec![Straighten, Turns, Shapes], vec![]),
+        1 => {
+            let color = vec![
+                Pad([("Warmth", Num::PhotoWarmth), ("Tint", Num::PhotoTint)]),
+                Slide("Vibrance", Num::PhotoVibrance),
+                Slide("Saturation", Num::PhotoSaturation),
+                Slide("Hue", Num::PhotoHue),
+            ];
+            let effects = vec![
                 ("Clarity", Num::PhotoClarity, 35),
                 ("Sharpen", Num::PhotoSharpen, 40),
                 ("Less noise", Num::PhotoSmooth, 40),
@@ -502,18 +500,26 @@ pub fn rows(s: &State, tab: usize) -> Vec<Row> {
                 ("Dark edges", Num::PhotoVignette, 40),
                 ("Grain", Num::PhotoGrain, 30),
                 ("Fade", Num::PhotoFade, 30),
-            ]),
-        ],
+            ];
+            let inside = super::studio::extras_on(s, &effects);
+            let cards = vec![
+                (Group::Light, "Light", String::new(), vec![Curve, Slide("Contrast", Num::PhotoContrast)]),
+                (Group::Color, "Color", String::new(), color),
+                (Group::Detail, "Effects", inside, vec![Extras(effects)]),
+            ];
+            (vec![], cards)
+        }
+        2 => (vec![Slide("Strength", Num::PhotoFilterPart), Samples], vec![]),
         _ => {
-            let mut rows = vec![Pick("Format", Num::PhotoFormat, formats())];
+            let mut save = vec![Pick("Format", Num::PhotoFormat, formats())];
             if s.studio_to().is_some_and(|t| matches!(t.id, "jpg" | "webp" | "avif")) {
-                rows.push(Slide("Quality", Num::PhotoQuality));
+                save.push(Slide("Quality", Num::PhotoQuality));
             }
-            rows.push(Slide("Longest side", Num::PhotoSide));
+            save.push(Slide("Longest side", Num::PhotoSide));
             if s.files.len() > 1 {
-                rows.push(Act(format!("Use this light and color on all {} files", s.files.len()), Hit::Photo(PhotoDo::All)));
+                save.push(Act(format!("Use this light and color on all {} files", s.files.len()), Hit::Photo(PhotoDo::All)));
             }
-            rows
+            (vec![], vec![(Group::Save, "New file", String::new(), save)])
         }
     }
 }

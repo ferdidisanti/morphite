@@ -4,6 +4,7 @@
 use super::art;
 use super::film::{Cut, Film};
 use super::gfx::{Align::*, Canvas, Color, Font::*, Rect, rect};
+use super::cards;
 use super::panel;
 use super::state::{Hit, Knob, MERGE_PAINTS, State};
 use super::view::*;
@@ -2340,36 +2341,65 @@ pub enum Row {
 const SAMPLE: f32 = 76.0;
 
 impl Row {
-    /// The same heights as in the details. The rows with nothing here give their own height when they are drawn.
-    fn height(&self, s: &State) -> f32 {
-        let high = |knob| art::tall(s, knob, art::LOW);
+    /// The height with the space below. The rows with nothing here give their own height when they are drawn.
+    fn height(&self) -> f32 {
+        const LABEL: f32 = 26.0;
+        const SPACE: f32 = 16.0;
         match self {
-            Row::Merge(_) | Row::Part(_) | Row::PageColor | Row::OwnColor(_) | Row::Joins | Row::Effects(_) | Row::Pad | Row::Tones | Row::Spot | Row::Pauses | Row::Ways | Row::Note(_) => 0.0,
-            Row::Kinds(_) => 36.0 + 10.0,
-            Row::Sample(_) => SAMPLE + 16.0,
-            Row::Colors(count) => tiles_height(*count) + 12.0,
-            Row::Slider(_, dial) => 29.0 + high(Knob::Dial(*dial)) + if super::film::stops(*dial).is_empty() { 13.0 } else { 28.0 },
-            Row::Number(_, num) => 29.0 + high(Knob::Num(*num)) + 13.0,
-            Row::Pair(..) | Row::Takes | Row::Clear | Row::Font => 25.0 + 30.0 + 12.0,
-            Row::Letters | Row::Acts | Row::JoinActs => 30.0 + 14.0,
-            Row::Ends => 34.0 * 3.0 + 10.0,
-            Row::Numbers => super::merge::SPOTS + 14.0,
-            Row::Switch(..) => 54.0 + 10.0,
+            Row::Merge(_) | Row::Part(_) | Row::PageColor | Row::OwnColor(_) | Row::Joins | Row::Effects(_) | Row::Pad | Row::Tones | Row::Spot | Row::Pauses | Row::Ways | Row::Note(_) | Row::Slider(..) | Row::Number(..) => 0.0,
+            Row::Kinds(_) => 36.0 + SPACE,
+            Row::Sample(_) => SAMPLE + SPACE,
+            Row::Colors(count) => tiles_height(*count) + SPACE,
+            Row::Pair(..) | Row::Takes | Row::Clear | Row::Font => LABEL + cards::BUTTON + SPACE,
+            Row::Letters | Row::Acts | Row::JoinActs => cards::BUTTON + SPACE,
+            Row::Ends => 32.0 * 3.0 + 12.0,
+            Row::Numbers => super::merge::SPOTS + SPACE,
+            Row::Switch(..) => 44.0 + 10.0,
             Row::Fact(..) => 30.0,
         }
     }
 }
 
-/// A section of the options with its title and what it says while it is closed.
-struct Section {
+/// A card of the options with its title and what it says while it is closed.
+pub struct Section {
     group: Group,
     title: &'static str,
     inside: String,
     rows: Vec<Row>,
 }
 
+impl Section {
+    pub fn new(group: Group, title: &'static str, inside: String, rows: Vec<Row>) -> Self {
+        Section { group, title, inside, rows }
+    }
+}
+
+/// All options that the panel shows: some without a card at the top and at the end, and the cards between them.
+#[derive(Default)]
+pub struct Page {
+    pub first: Vec<Row>,
+    pub cards: Vec<Section>,
+    pub last: Vec<Row>,
+}
+
+/// The options in a card that a click can set back. The ones of a clip have their own button.
+pub fn items(s: &State, group: Group) -> super::state::Items {
+    let mut to = super::state::Items::default();
+    for row in option_page(s).cards.into_iter().filter(|p| p.group == group).flat_map(|p| p.rows) {
+        match row {
+            Row::Merge(one) => super::merge::give_items(one, &mut to),
+            Row::PageColor => to.paints.push(Paint::Page),
+            Row::Number(_, num) => to.nums.push(num),
+            Row::Numbers => to.nums.push(Num::PdfNumbers),
+            Row::Switch(_, _, flag) => to.flags.push(flag),
+            _ => {}
+        }
+    }
+    to
+}
+
 /// The sections that the details have, with their rows for the editor.
-fn detail_sections(s: &State, kind: crate::engine::merge::Kind, groups: &[Group]) -> Vec<Section> {
+pub fn detail_sections(s: &State, kind: crate::engine::merge::Kind, groups: &[Group]) -> Vec<Section> {
     let own = |row| if matches!(row, super::merge::Row::Color(_, Paint::Page, _)) { Row::PageColor } else { Row::Merge(row) };
     let one = |(group, title, list): (Group, &'static str, Vec<super::merge::Row>)| {
         let inside = super::merge::inside(s, group, &list);
@@ -2402,43 +2432,36 @@ pub fn dial_text(s: &State, dial: Dial) -> String {
     if dial == Dial::Size { format!("{} pt", (value * 10.0).round() / 10.0) } else { format!("{}%", value.round()) }
 }
 
-/// The options of the chosen drawing or of the tool: what is always there, and the sections.
-fn option_rows(s: &State) -> (Vec<Row>, Vec<Section>) {
+/// The options of the chosen drawing or of the tool.
+fn option_page(s: &State) -> Page {
     let e = &s.editor;
     let Some(kind) = e.kind() else {
         if e.tool != InkTool::Eraser {
             if s.timed() && e.film.clip.is_some() {
-                let one = |(group, title, inside, rows)| Section { group, title, inside, rows };
-                return (super::film::clip_tab(s), super::film::clip_sections(s).into_iter().map(one).collect());
+                return super::film::clip_page(s);
             }
             if s.joint_now().is_some() {
-                return (super::film::joint_tab(s), vec![]);
+                return super::film::joint_page(s);
             }
-            if s.timed() && !super::film::info_open(s) {
-                return (super::film::whole_tab(s), vec![]);
-            }
-            let first = if s.timed() { super::film::facts(s) } else { vec![Row::Note("Click a drawing or a text to change it. Drag it to another place, or pull its corners. The Delete key removes it.")] };
             if s.timed() {
-                let kind = if s.tape() { crate::engine::merge::Kind::Audio } else { crate::engine::merge::Kind::Video };
-                // The chapters need no section of their own.
-                let chapters = detail_sections(s, kind, &[Group::File]).into_iter().flat_map(|p| p.rows);
-                return (first.into_iter().chain(chapters).collect(), vec![]);
+                return super::film::whole_page(s);
             }
             let place = super::merge::PLACES[s.settings.num(Num::PdfNumbers).clamp(0, 8) as usize];
-            let numbers = Section { group: Group::Numbers, title: "Page numbers", inside: place.into(), rows: vec![Row::Numbers] };
-            let mut sections = vec![];
+            let mut cards = vec![];
             if super::merge::several(s) {
                 let pages = s.part(s.selected).0;
                 let name = s.files.get(s.selected).and_then(|f| f.file_name()).unwrap_or_default().to_string_lossy().into_owned();
-                sections.push(Section { group: Group::Part, title: "Selected file", inside: if pages.is_empty() { "All pages".into() } else { pages.into() }, rows: vec![Row::Part(name)] });
+                cards.push(Section::new(Group::Part, "Selected file", if pages.is_empty() { "All pages".into() } else { pages.into() }, vec![Row::Part(name)]));
             }
-            sections.extend(detail_sections(s, crate::engine::merge::Kind::Pages, &[Group::Pages, Group::Layout]));
-            sections.push(numbers);
-            return (first, sections);
+            cards.extend(detail_sections(s, crate::engine::merge::Kind::Pages, &[Group::Pages, Group::Layout]));
+            cards.push(Section::new(Group::Numbers, "Page numbers", place.into(), vec![Row::Numbers]));
+            return Page { cards, ..Default::default() };
         }
         let pair = Row::Pair("Erases", [("Whole drawing", !e.part, Do::Part(false)), ("Only a part", e.part, Do::Part(true))]);
-        return (vec![pair, Row::Slider("Size", Dial::Size), Row::Takes, Row::Clear], vec![]);
+        let rows = vec![pair, Row::Slider("Size", Dial::Size), Row::Takes, Row::Clear];
+        return Page { cards: vec![Section::new(Group::Erase, "Eraser", String::new(), rows)], ..Default::default() };
     };
+    let one = |group, title, rows| Page { cards: vec![Section::new(group, title, String::new(), rows)], ..Default::default() };
     if s.film() && e.film.ink_tab == 1 {
         let always = e.target().map_or(e.film.always, |i| e.inks[i].1.always);
         let mut rows = vec![Row::Pair("Shows", [("For a time", !always, Do::Always(false)), ("Whole video", always, Do::Always(true))])];
@@ -2446,7 +2469,7 @@ fn option_rows(s: &State) -> (Vec<Row>, Vec<Section>) {
             rows.push(Row::Slider("Length", Dial::Long));
         }
         rows.push(Row::Slider("Fade in and out", Dial::Fade));
-        return (rows, vec![]);
+        return one(Group::Time, "Time on screen", rows);
     }
     let style = &e.styles[kind as usize];
     let cut = e.target().is_some_and(|i| e.inks[i].1.cut.is_some());
@@ -2482,11 +2505,11 @@ fn option_rows(s: &State) -> (Vec<Row>, Vec<Section>) {
     }
     let colors = vec![Row::Colors(COLORS.len() + s.settings.mixed.len() + 1)];
     let inside = if cut { dial_text(s, Dial::Alpha) } else { format!("{}, {}", dial_text(s, Dial::Size), dial_text(s, Dial::Alpha)) };
-    let sections = vec![
-        Section { group: Group::InkColor, title: "Color", inside: color_name(style.color), rows: colors },
-        Section { group: Group::InkLook, title: "Style", inside, rows: look },
+    let cards = vec![
+        Section::new(Group::InkColor, "Color", color_name(style.color), colors),
+        Section::new(Group::InkLook, "Style", inside, look),
     ];
-    (first, sections)
+    Page { first, cards, last: vec![] }
 }
 
 /// Shows on a piece of paper how the next drawing will look. A color under the mouse shows here too.
@@ -2563,7 +2586,7 @@ pub fn backdrops(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, w: 
 
 /// Draws the rows from `y` on. Returns the end.
 fn draw_rows(c: &mut Canvas, s: &mut State, hits: &mut Hits, rows: &[Row], x: f32, mut y: f32, w: f32) -> f32 {
-    let label = |c: &mut Canvas, text: &str, y: f32| c.text(text, rect(x, y, w, 22.0), Regular, 12.5, Left, c.t.ink(DIM + 0.15));
+    let label = |c: &mut Canvas, text: &str, y: f32| cards::label(c, text, x, y, w);
     for row in rows {
         match row {
             Row::Kinds(kinds) => {
@@ -2574,9 +2597,8 @@ fn draw_rows(c: &mut Canvas, s: &mut State, hits: &mut Hits, rows: &[Row], x: f3
                     let b = rect(x + i as f32 * step, y, step, 36.0);
                     let hover = hits.add(b, Hit::Do(Do::Tool(one)));
                     let on = s.editor.tool == one;
-                    if on || hover {
-                        c.fill(b, small_radius(c), if on { c.t.accent.alpha(0.42) } else { c.t.ink(0.07) });
-                    }
+                    let radius = small_radius(c);
+                    pill(c, b, radius, on as u8 as f32, hover);
                     tool_icon(c, one, b, c.t.ink(if on || hover { TEXT } else { DIM + 0.1 }));
                 }
             }
@@ -2595,11 +2617,10 @@ fn draw_rows(c: &mut Canvas, s: &mut State, hits: &mut Hits, rows: &[Row], x: f3
             Row::Number(name, num) => {
                 let (range, value) = (num.range(), s.settings.num(*num));
                 let part = (value - range.min) as f32 / (range.max - range.min) as f32;
-                art::named(c, s, hits, x, y, w, name, &super::merge::shown(*num, value), part, 0, art::LOW, Knob::Num(*num));
+                y += art::named(c, s, hits, x, y, w, name, &super::merge::shown(*num, value), part, 0, Knob::Num(*num));
             }
             Row::Slider(name, dial) => {
-                let end = art::end(art::look_of(s, Knob::Dial(*dial)));
-                let track = rect(x + end, y + 29.0 + art::tall(s, Knob::Dial(*dial), art::LOW), w - end * 2.0, 4.0);
+                let track = rect(x + art::END, y + 22.0 + art::SLIDER, w - art::END * 2.0, 4.0);
                 let part = s.dial_part(*dial);
                 for (value, name) in super::film::stops(*dial) {
                     let at = super::film::part_of(*dial, *value);
@@ -2608,15 +2629,18 @@ fn draw_rows(c: &mut Canvas, s: &mut State, hits: &mut Hits, rows: &[Row], x: f3
                     c.fill(rect(mark - 0.75, track.y + 2.0, 1.5, 4.0), 0.75, c.t.ink(if here { TEXT } else { 0.3 }));
                     c.text(name, rect(mark - 20.0, track.y + 6.0, 40.0, 14.0), Regular, 10.0, Center, c.t.ink(if here { TEXT } else { FAINT }));
                 }
-                art::named(c, s, hits, x, y, w, name, &dial_text(s, *dial), part, 0, art::LOW, Knob::Dial(*dial));
+                y += art::named(c, s, hits, x, y, w, name, &dial_text(s, *dial), part, 0, Knob::Dial(*dial));
+                if !super::film::stops(*dial).is_empty() {
+                    y += 12.0;
+                }
             }
             Row::Pair(name, items) => {
                 label(c, name, y);
-                choices(c, hits, x, y + 25.0, w, &items.map(|(text, on, what)| (text, on, Hit::Do(what))));
+                choices(c, hits, x, y + 26.0, w, &items.map(|(text, on, what)| (text, on, Hit::Do(what))));
             }
             Row::Merge(one) => y = super::merge::row(c, s, hits, x, y, w, *one),
             Row::Part(name) => {
-                c.text(name, rect(x, y, w, 22.0), Regular, 12.5, Left, c.t.ink(DIM + 0.15));
+                c.text(name, rect(x, y, w, 22.0), Regular, 12.5, Left, c.t.ink(DIM));
                 y = super::merge::part(c, s, hits, x, y + 28.0, w);
             }
             Row::PageColor => {
@@ -2628,16 +2652,16 @@ fn draw_rows(c: &mut Canvas, s: &mut State, hits: &mut Hits, rows: &[Row], x: f3
             }
             Row::OwnColor(name) => {
                 let own = s.own_color();
-                c.text(name, rect(x, y, w - 46.0, 24.0), Regular, 12.5, Left, c.t.ink(DIM + 0.15));
+                cards::label(c, name, x, y, w - 46.0);
                 toggle(c, hits, x + w, y + 2.0, own.is_some(), Hit::Do(Do::HasOwn(own.is_none())));
                 y += 34.0;
                 if let Some(now) = own {
-                    y += super::merge::swatches(c, s, hits, x, y, w, super::merge::PAPER_COLORS, now, |color| Hit::Do(Do::Own(Some(color))), Hit::Do(Do::MixOwn)) + 12.0;
+                    y += super::merge::swatches(c, s, hits, x, y, w, super::merge::PAPER_COLORS, now, |color| Hit::Do(Do::Own(Some(color))), Hit::Do(Do::MixOwn)) + 16.0;
                 }
             }
-            Row::Joins => y += super::film::joins(c, s, hits, x, y, w) + 10.0,
-            Row::Effects(look) => y += super::tape::effects(c, s, hits, *look, x, y, w) + 12.0,
-            Row::Pad => y += super::tape::pad(c, s, hits, x, y, w) + 12.0,
+            Row::Joins => y += super::film::joins(c, s, hits, x, y, w) + 6.0,
+            Row::Effects(look) => y += super::tape::effects(c, s, hits, *look, x, y, w) + 14.0,
+            Row::Pad => y += super::tape::pad(c, s, hits, x, y, w) + 14.0,
             Row::Tones => y += art::tones(c, s, hits, x, y, w),
             Row::Spot => y += art::spot(c, s, hits, x, y, w),
             Row::Pauses => y += super::tape::pauses(c, s, hits, x, y, w) + 14.0,
@@ -2645,7 +2669,7 @@ fn draw_rows(c: &mut Canvas, s: &mut State, hits: &mut Hits, rows: &[Row], x: f3
                 label(c, "Direction", y);
                 let Some((_, join)) = s.joint_now() else { continue };
                 let items: Vec<_> = join.ways().iter().enumerate().map(|(i, way)| (way.0, i == join.way, Hit::Do(Do::Way(i)))).collect();
-                y += 25.0 + choices(c, hits, x, y + 25.0, w, &items) + 14.0;
+                y += 26.0 + choices(c, hits, x, y + 26.0, w, &items) + 16.0;
             }
             Row::Numbers => super::merge::spots(c, hits, x, y, w, s.settings.num(Num::PdfNumbers)),
             Row::Takes => {
@@ -2653,7 +2677,7 @@ fn draw_rows(c: &mut Canvas, s: &mut State, hits: &mut Hits, rows: &[Row], x: f3
                 // Each one is a switch of its own, so they do not touch.
                 let step = (w + 6.0) / GROUPS.len() as f32;
                 for (i, (_, kind)) in GROUPS.iter().enumerate() {
-                    let b = rect(x + i as f32 * step, y + 25.0, step - 6.0, 30.0);
+                    let b = rect(x + i as f32 * step, y + 26.0, step - 6.0, cards::BUTTON);
                     let hover = hits.add(b, Hit::Do(Do::Take(i)));
                     let on = s.editor.takes[i];
                     c.fill(b, small_radius(c), if on { c.t.accent.alpha(0.42) } else { c.t.ink(if hover { 0.13 } else { 0.06 }) });
@@ -2665,16 +2689,13 @@ fn draw_rows(c: &mut Canvas, s: &mut State, hits: &mut Hits, rows: &[Row], x: f3
                 let wide = (w - 8.0) / 2.0;
                 let names = if s.photo() { ["This picture", ""] } else if s.film() { ["Shown now", "Whole video"] } else { ["This page", "All pages"] };
                 for (i, (text, all)) in [(names[0], false), (names[1], true)].into_iter().filter(|n| !n.0.is_empty()).enumerate() {
-                    let b = rect(x + i as f32 * (wide + 8.0), y + 25.0, wide, 30.0);
-                    let can = s.can_clear(all);
-                    let hover = can && hits.add(b, Hit::Do(Do::Clear(all)));
-                    c.fill(b, round(b), c.t.ink(if hover { 0.13 } else { 0.06 }));
-                    c.text(text, b, Regular, 12.5, Center, c.t.ink(if can { TEXT } else { 0.3 }));
+                    let b = rect(x + i as f32 * (wide + 8.0), y + 26.0, wide, cards::BUTTON);
+                    cards::act(c, hits, b, text, s.can_clear(all), Hit::Do(Do::Clear(all)));
                 }
             }
             Row::Font => {
                 label(c, "Font", y);
-                let b = rect(x, y + 25.0, w, 30.0);
+                let b = rect(x, y + 26.0, w, cards::BUTTON);
                 let hover = hits.add(b, Hit::Do(Do::Font));
                 c.fill(b, small_radius(c), c.t.ink(if hover { 0.12 } else { 0.06 }));
                 let name = Some(s.text_font()).filter(|f| !f.is_empty()).unwrap_or("Segoe UI").to_string();
@@ -2695,22 +2716,21 @@ fn draw_rows(c: &mut Canvas, s: &mut State, hits: &mut Hits, rows: &[Row], x: f3
                     ('\u{E8E3}', look.align == 1, Do::Align(1)),
                     ('\u{E8E2}', look.align == 2, Do::Align(2)),
                 ];
-                c.fill(rect(x, y, step * 4.0, 30.0), small_radius(c), c.t.ink(0.06));
-                c.fill(rect(x + step * 4.0 + 10.0, y, step * 3.0, 30.0), small_radius(c), c.t.ink(0.06));
+                c.fill(rect(x, y, step * 4.0, cards::BUTTON), small_radius(c), c.t.ink(0.06));
+                c.fill(rect(x + step * 4.0 + 10.0, y, step * 3.0, cards::BUTTON), small_radius(c), c.t.ink(0.06));
                 for (i, (icon, on, what)) in buttons.into_iter().enumerate() {
-                    let b = rect(x + i as f32 * step + if i > 3 { 10.0 } else { 0.0 }, y, step, 30.0);
+                    let b = rect(x + i as f32 * step + if i > 3 { 10.0 } else { 0.0 }, y, step, cards::BUTTON);
                     let hover = hits.add(b, Hit::Do(what));
-                    if on || hover {
-                        c.fill(b, small_radius(c), if on { c.t.accent.alpha(0.42) } else { c.t.ink(0.07) });
-                    }
+                    let radius = small_radius(c);
+                    pill(c, b, radius, on as u8 as f32, hover);
                     c.icon(icon, b, 14.0, c.t.ink(if on || hover { TEXT } else { DIM + 0.1 }));
                 }
             }
             Row::Ends => {
                 for (i, (name, dial)) in [("Length", Dial::Span), ("Start in the file", Dial::From), ("End in the file", Dial::To)].into_iter().enumerate() {
-                    let y = y + i as f32 * 34.0;
-                    c.text(name, rect(x, y, w, 28.0), Regular, 12.5, Left, c.t.ink(DIM + 0.15));
-                    panel::number(c, hits, s, x + w, y + 2.0, &dial_text(s, dial), Knob::Dial(dial), false);
+                    let y = y + i as f32 * 32.0;
+                    label(c, name, y);
+                    panel::number(c, hits, s, x + w + 6.0, y, &dial_text(s, dial), Knob::Dial(dial), false);
                 }
             }
             Row::Acts | Row::JoinActs => {
@@ -2720,10 +2740,7 @@ fn draw_rows(c: &mut Canvas, s: &mut State, hits: &mut Hits, rows: &[Row], x: f3
                 };
                 let wide = (w - 8.0) / 2.0;
                 for (i, (text, can, what)) in items.into_iter().enumerate() {
-                    let b = rect(x + i as f32 * (wide + 8.0), y, wide, 30.0);
-                    let hover = can && hits.add(b, Hit::Do(what));
-                    c.fill(b, round(b), c.t.ink(if hover { 0.13 } else { 0.06 }));
-                    c.text(text, b, Regular, 12.5, Center, c.t.ink(if can { TEXT } else { 0.3 }));
+                    cards::act(c, hits, rect(x + i as f32 * (wide + 8.0), y, wide, cards::BUTTON), text, can, Hit::Do(what));
                 }
             }
             Row::Switch(name, about, flag) => {
@@ -2734,12 +2751,10 @@ fn draw_rows(c: &mut Canvas, s: &mut State, hits: &mut Hits, rows: &[Row], x: f3
                 c.text(value, rect(x, y, w, 22.0), Regular, 12.5, Right, c.t.ink(TEXT));
             }
             Row::Note(text) => {
-                let h = c.paragraph_height(text, w, 12.5);
-                c.paragraph(text, rect(x, y, w, h + 4.0), 12.5, c.t.ink(DIM));
-                y += h + 16.0;
+                y += cards::note(c, text, x, y, w) + 16.0;
             }
         }
-        y += row.height(s);
+        y += row.height();
     }
     y
 }
@@ -2761,29 +2776,7 @@ pub fn panel_title(c: &mut Canvas, all: Rect, title: &str) {
     let room = all.w - 190.0;
     let title = if c.measure(title, Medium, 14.0) > room { title.trim_end_matches(" editor").trim_end_matches(" Editor").trim_end_matches(" Maker") } else { title };
     let size = 14.0 * (room / c.measure(title, Medium, 14.0)).min(1.0);
-    c.text(title, rect(all.x + 16.0, TITLE_TOP, 130.0, 28.0), Medium, size, Left, c.t.ink(TEXT));
-}
-
-/// The tabs of the options, 40 high.
-pub fn tab_row(c: &mut Canvas, hits: &mut Hits, r: Rect, names: &[&str], now: usize, hit: impl Fn(usize) -> Hit) {
-    // In a narrow panel the tabs come closer together.
-    let full: f32 = names.iter().map(|name| c.measure(name, Medium, 13.0)).sum();
-    let size = 13.0 * ((r.w - 24.0 - 8.0 * names.len() as f32) / full).min(1.0);
-    let wide: Vec<f32> = names.iter().map(|name| c.measure(name, Medium, size)).collect();
-    let more = ((r.w - 24.0 - wide.iter().sum::<f32>()) / wide.len() as f32).clamp(8.0, 20.0);
-    let mut x = r.x + 16.0 - more / 2.0;
-    for (i, name) in names.iter().enumerate() {
-        let on = i == now;
-        let b = rect(x, r.y, wide[i] + more, 40.0);
-        let hover = hits.add(b, hit(i));
-        let ink = if on { c.t.accent.mix(c.t.ink, 0.12).alpha(1.0) } else { c.t.ink(if hover { TEXT } else { DIM + 0.1 }) };
-        c.text(name, b, Medium, size, Center, ink);
-        if on {
-            c.fill(rect(b.x + more / 2.0, b.y + 37.5, b.w - more, 2.0), 1.0, c.t.accent.alpha(1.0));
-        }
-        x += b.w;
-    }
-    c.fill(rect(r.x, r.y + 39.5, r.w, 1.0), 0.0, c.t.ink(0.08));
+    c.text(title, rect(all.x + 16.0, TITLE_TOP, room.max(130.0), 28.0), Medium, size, Left, c.t.ink(TEXT));
 }
 
 /// The bar with the drawing tools for a picture. At the top it shares the room with the title, and without room there it floats
@@ -2806,13 +2799,22 @@ pub fn photo_bar(c: &mut Canvas, s: &mut State, hits: &mut Hits, start: f32, end
 }
 
 /// The options of a drawing or of a tool that draws, in the panel of Image Editor. Returns the end.
-pub fn ink_rows(c: &mut Canvas, s: &mut State, hits: &mut Hits, x: f32, mut y: f32, w: f32) -> f32 {
-    let (first, sections) = option_rows(s);
-    y = draw_rows(c, s, hits, &first, x, y, w);
-    for part in &sections {
-        if panel::head(c, s, hits, x, &mut y, w, part.group, part.title, &part.inside) {
-            y = draw_rows(c, s, hits, &part.rows, x, y, w) + 4.0;
-        }
+pub fn ink_rows(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect, y: f32) -> f32 {
+    draw_page(c, s, hits, area, y, &option_page(s))
+}
+
+/// Draws the options from `y` on. The cards are a little wider than the rows without one. Returns the end.
+fn draw_page(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect, mut y: f32, page: &Page) -> f32 {
+    let (x, w) = (area.x + 16.0, area.w - 32.0);
+    if !page.first.is_empty() {
+        y = draw_rows(c, s, hits, &page.first, x, y + 4.0, w);
+    }
+    for part in &page.cards {
+        let head = cards::about(s, part.group, part.title, &part.inside);
+        y = cards::card(c, hits, area.x + cards::EDGE, y, area.w - 2.0 * cards::EDGE, head, |c, hits, x, y, w| draw_rows(c, s, hits, &part.rows, x, y, w));
+    }
+    if !page.last.is_empty() {
+        y = draw_rows(c, s, hits, &page.last, x, y + 8.0, w);
     }
     y
 }
@@ -2820,23 +2822,13 @@ pub fn ink_rows(c: &mut Canvas, s: &mut State, hits: &mut Hits, x: f32, mut y: f
 /// The options at the right side of the document, over the whole height of the window like the details.
 fn options_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect) {
     let e = &s.editor;
-    // The category, and which of its tools is on.
-    let clip = e.film.clip.filter(|_| s.timed()).and_then(|i| Some((format!("{} {}", if s.tape() { "Sound" } else { "Clip" }, i + 1), s.cuts().get(i)?.file.file_name()?.to_string_lossy().into_owned())));
-    let (name, one) = match (e.target(), e.tool) {
-        (None, InkTool::Select) if let Some((name, file)) = &clip => (name.as_str(), file.as_str()),
-        (Some(i), InkTool::Select) => (kind_name(e.inks[i].1.kind), "Selected"),
-        (_, InkTool::Draw(k)) if k.pen() => ("Draw", kind_name(k)),
-        (_, InkTool::Draw(k)) if SHAPES.contains(&k) => ("Shapes", kind_name(k)),
-        (_, tool) => (tool.name(), ""),
-    };
+    let clip = e.film.clip.filter(|i| s.timed() && *i < s.cuts().len()).map(|i| format!("{} {}", if s.tape() { "Sound" } else { "Clip" }, i + 1));
     let film = s.timed();
-    // A video has its tabs right below the name of what they change.
-    let title = match () {
-        _ if !film => "PDF Maker",
-        _ if s.joint_now().is_some() && e.kind().is_none() && clip.is_none() => "Transition",
-        _ if clip.is_none() && e.kind().is_none() && e.tool == InkTool::Select => if s.tape() { "Audio Editor" } else { "Video Editor" },
-        _ if e.target().is_some() => one_name(e),
-        _ => name,
+    let title = match (e.kind(), e.tool, &clip) {
+        (Some(_), ..) | (_, InkTool::Eraser, _) => drawing_name(s),
+        (.., Some(name)) => name,
+        _ if s.joint_now().is_some() => "Transition",
+        _ => art::tool_name(s.tool),
     };
     panel_title(c, all, title);
     let mut area = rect(all.x, TITLE_HEIGHT, all.w, all.h - TITLE_HEIGHT);
@@ -2844,11 +2836,10 @@ fn options_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect) {
     let foot = super::home::export_height(s);
     area.h -= foot;
     super::home::export(c, s, hits, rect(area.x, area.y + area.h, area.w, foot));
-    let top = if film { 14.0 } else { 42.0 };
     let tabs = if film { super::film::tabs(s) } else { (&[][..], 0) };
     if !tabs.0.is_empty() {
-        tab_row(c, hits, area, tabs.0, tabs.1, |i| Hit::Do(Do::Tab(i)));
-        (area.y, area.h) = (area.y + 40.0, area.h - 40.0);
+        cards::tabs(c, hits, area, tabs.0, tabs.1, |i| Hit::Do(Do::Tab(i)));
+        (area.y, area.h) = (area.y + cards::TABS, area.h - cards::TABS);
     }
     // The options of a file are for the one on screen, unless the user types them now.
     if !film
@@ -2857,31 +2848,20 @@ fn options_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect) {
     {
         s.selected = i;
     }
-    let (first, sections) = option_rows(s);
+    let page = option_page(s);
     let e = &mut s.editor;
     e.options = area;
     let at = e.options_at;
-    let (x, w) = (area.x + 16.0, area.w - 32.0);
     c.clip(area);
     hits.range = Some((area.y, area.y + area.h));
-    let mut y = area.y - at;
-    if !film {
-        c.text(name, rect(x, y + 8.0, w, 26.0), Medium, 13.5, Left, c.t.ink(TEXT));
-        c.text(one, rect(x + 70.0, y + 8.0, w - 70.0, 26.0), Regular, 12.5, Right, c.t.ink(DIM + 0.1));
-    }
-    y = draw_rows(c, s, hits, &first, x, y + top, w);
-    for part in &sections {
-        if panel::head(c, s, hits, x, &mut y, w, part.group, part.title, &part.inside) {
-            y = draw_rows(c, s, hits, &part.rows, x, y, w) + 4.0;
-        }
-    }
+    let mut y = draw_page(c, s, hits, area, area.y + 12.0 - at, &page);
     let e = &s.editor;
     if e.kind().is_none() && e.tool == InkTool::Select && (!film || super::film::info_open(s)) {
-        y = panel::hidden_info(c, s, hits, x, y, w);
+        y = panel::hidden_info(c, s, hits, area.x + cards::EDGE, y, area.w - 2.0 * cards::EDGE);
     }
     hits.range = None;
     c.unclip();
-    super::side::end_options(c, s, area, y, at);
+    super::side::end_options(c, s, hits, area, y, at);
 }
 
 const TRACK_ROW: f32 = 30.0;

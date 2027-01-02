@@ -221,6 +221,8 @@ pub struct Gfx {
     list: List,
     /// Widths of lines and heights of paragraphs, with the picture that used them last.
     sizes: HashMap<u64, (f32, u32)>,
+    /// How high the cards of the options were the last time.
+    heights: HashMap<i32, f32>,
     /// Counts the pictures that came from other threads.
     loaded: u64,
     frost: Option<Frost>,
@@ -257,6 +259,7 @@ impl Gfx {
                 screen: Screen::new(d2d)?,
                 list: List::default(),
                 sizes: HashMap::new(),
+                heights: HashMap::new(),
                 loaded: 0,
                 frost: None,
             })
@@ -475,6 +478,20 @@ impl Canvas<'_> {
         let mut list = self.list.borrow_mut();
         let what = what(&mut list);
         list.steps.push(Step { what, bounds, clip, mark: mark.done() });
+    }
+
+    /// Starts or ends a part that only finds out how high it is. Returns what was on before.
+    pub fn blind(&mut self, on: bool) -> bool {
+        std::mem::replace(&mut self.blind, on)
+    }
+
+    /// How high a part of the window was the last time.
+    pub fn height(&self, key: i32) -> Option<f32> {
+        self.gfx.heights.get(&key).copied()
+    }
+
+    pub fn set_height(&mut self, key: i32, h: f32) {
+        self.gfx.heights.insert(key, h);
     }
 
     /// The value on its way to `to`. The same `key` always means the same thing in this window.

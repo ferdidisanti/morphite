@@ -1,7 +1,7 @@
 //! The editor of a merged video or sound: its clips, the timeline, and the times of the drawings.
 //! `tape.rs` draws what only a sound has.
 
-use super::editor::{self, Dial, Do, InkTool, Row};
+use super::editor::{self, Dial, Do, InkTool, Page, Row, Section, dial_text};
 use super::merge;
 use super::gfx::{Align::*, Canvas, Color, Font::*, Rect, rect};
 use super::loader::Want;
@@ -870,6 +870,7 @@ impl State {
         self.pick_tool(InkTool::Select);
         let tab = if self.tape() || look { 2 } else { 1 };
         if tab == 1 {
+            // The card of the effect opens.
             let open = self.settings.num(Num::Folded) & !(1 << Group::ClipVoice as i32);
             self.settings.set_num(Num::Folded, open);
         }
@@ -1911,12 +1912,16 @@ pub fn keep_effects(touch: &mut Touch, a: f64, b: f64) {
 pub const PULL: &str = "Drag an effect to a clip. In the timeline, move its bar or pull its ends.";
 
 /// The options of the open tab of a clip.
-pub fn clip_tab(s: &State) -> Vec<Row> {
+pub fn clip_page(s: &State) -> Page {
     if s.tape() {
-        return tape::clip_tab(s);
+        return tape::clip_page(s);
     }
+    let touch = s.clip_now().and_then(|i| s.cuts().get(i).map(|c| c.touch)).unwrap_or_default();
+    // It only tells that something in the section is not as it was.
+    let changed = |list: &[i32]| if list.iter().any(|v| *v != 0) { "Changed".to_string() } else { String::new() };
     let slider = |name, dial| Row::Slider(name, dial);
-    let mut rows = match s.editor.film.tab {
+    let mut page = Page { last: vec![Row::Acts], ..Default::default() };
+    page.cards = match s.editor.film.tab {
         0 => {
             let mut rows = vec![slider("Size", Dial::Zoom)];
             // A picture that fills the frame exactly has no other place.
@@ -1926,54 +1931,51 @@ pub fn clip_tab(s: &State) -> Vec<Row> {
             if s.clip_bars() {
                 rows.push(Row::OwnColor("Own color for these bars"));
             }
-            rows
-        }
-        1 => tape::rows_of(s, 0),
-        2 => {
-            let kind = s.effect_now(true).kind;
-            let tunes = LOOKS[kind].tunes.iter().enumerate();
-            let note = (kind > 0).then_some(Row::Note(PULL));
-            [Row::Effects(true)].into_iter().chain(note).chain(tunes.map(|(i, t)| slider(t.name, Dial::Look(i)))).collect()
-        }
-        _ => vec![slider("Speed", Dial::Speed), Row::Ends, Row::Pauses],
-    };
-    rows.push(Row::Acts);
-    rows
-}
-
-/// The sections below them in the video editor: the group, the title, what it says while it is closed, and its rows.
-pub fn clip_sections(s: &State) -> Vec<(Group, &'static str, String, Vec<Row>)> {
-    let touch = s.clip_now().and_then(|i| s.cuts().get(i).map(|c| c.touch)).unwrap_or_default();
-    // It only tells that something in the section is not as it was.
-    let changed = |list: &[i32]| if list.iter().any(|v| *v != 0) { "Changed".to_string() } else { String::new() };
-    let slider = |name, dial| Row::Slider(name, dial);
-    match s.editor.film.tab {
-        _ if s.tape() => vec![],
-        // Turn and mirror are above the timeline.
-        0 => {
-            let rows = vec![slider("Brightness", Dial::Light), slider("Contrast", Dial::Contrast), slider("Color strength", Dial::Vivid)];
-            vec![(Group::ClipColors, "Colors", changed(&[touch.light, touch.contrast, touch.vivid]), rows)]
+            let colors = vec![slider("Brightness", Dial::Light), slider("Contrast", Dial::Contrast), slider("Color strength", Dial::Vivid)];
+            // Turn and mirror are above the timeline.
+            vec![Section::new(Group::Place, "Size and place", dial_text(s, Dial::Zoom), rows), Section::new(Group::ClipColors, "Colors", changed(&[touch.light, touch.contrast, touch.vivid]), colors)]
         }
         1 => {
+            let mut cards = tape::loud(s);
             let tone = changed(&[touch.bass, touch.middle, touch.treble, touch.clean, touch.even]);
             let effect = if touch.effect.kind > 0 { EFFECTS[touch.effect.kind].name.into() } else { changed(&[touch.pitch]) };
-            vec![(Group::ClipTone, "Tone", tone, tape::rows_of(s, 1)), (Group::ClipVoice, "Sound effect", effect, tape::rows_of(s, 2))]
+            cards.push(Section::new(Group::ClipTone, "Tone", tone, tape::tone_rows()));
+            cards.push(Section::new(Group::ClipVoice, "Sound effect", effect, tape::voice_rows(s)));
+            cards
         }
-        _ => vec![],
-    }
+        2 => {
+            page.first = vec![Row::Effects(true)];
+            let one = &LOOKS[s.effect_now(true).kind];
+            if s.effect_now(true).kind > 0 {
+                page.first.push(Row::Note(PULL));
+            }
+            let tunes: Vec<_> = one.tunes.iter().enumerate().map(|(i, t)| slider(t.name, Dial::Look(i))).collect();
+            if tunes.is_empty() { vec![] } else { vec![Section::new(Group::Tune, one.name, String::new(), tunes)] }
+        }
+        _ => tape::speed(s),
+    };
+    page
 }
 
-/// The options of the whole video in the tabs next to its facts.
-pub fn whole_tab(s: &State) -> Vec<Row> {
+/// The options of the whole video.
+pub fn whole_page(s: &State) -> Page {
+    if info_open(s) {
+        let kind = if s.tape() { Kind::Audio } else { Kind::Video };
+        let (facts, note) = facts(s);
+        let chapters = merge::sections(s, kind).into_iter().filter(|p| p.0 == Group::File).flat_map(|p| p.2).map(Row::Merge);
+        let rows = facts.into_iter().chain(chapters).collect();
+        return Page { cards: vec![Section::new(Group::Facts, if s.tape() { "New sound" } else { "New video" }, String::new(), rows)], last: vec![Row::Note(note)], ..Default::default() };
+    }
     if s.tape() {
-        return tape::whole_tab(s);
+        return tape::whole_page(s);
     }
     match s.editor.film.whole_tab {
-        0 => merge::sections(s, Kind::Video).into_iter().filter(|p| p.0 == Group::Picture).flat_map(|p| p.2).map(Row::Merge).collect(),
+        0 => Page { cards: editor::detail_sections(s, Kind::Video, &[Group::Picture, Group::Rate]), ..Default::default() },
         1 => {
             let mute = Row::Switch("Remove the sound", "The video is silent.", Flag::MergeMute);
             let level = Row::Switch("Same loudness", "All clips play equally loud.", Flag::MergeLevel);
-            if s.settings.on(Flag::MergeMute) { vec![mute] } else { vec![level, mute, Row::Pauses] }
+            let rows = if s.settings.on(Flag::MergeMute) { vec![mute] } else { vec![level, mute, Row::Pauses] };
+            Page { cards: vec![Section::new(Group::Whole, "Whole video", String::new(), rows)], ..Default::default() }
         }
         _ => {
             let about = if s.cuts().len() > 1 {
@@ -1981,7 +1983,8 @@ pub fn whole_tab(s: &State) -> Vec<Row> {
             } else {
                 "A transition goes between two clips. Split the video or add another one."
             };
-            vec![Row::Note(about), Row::Joins, Row::Number("Fade in and out", Num::MergeFade)]
+            let fade = vec![Row::Number("Fade in and out", Num::MergeFade)];
+            Page { first: vec![Row::Joins, Row::Note(about)], cards: vec![Section::new(Group::Fade, "Start and end", merge::shown(Num::MergeFade, s.settings.num(Num::MergeFade)), fade)], last: vec![] }
         }
     }
 }
@@ -1993,14 +1996,13 @@ pub fn info_open(s: &State) -> bool {
 }
 
 /// The options of the chosen transition.
-pub fn joint_tab(s: &State) -> Vec<Row> {
-    let Some((_, join)) = s.joint_now() else { return vec![] };
-    let mut rows = vec![Row::Joins, Row::Slider("Length", Dial::Cross)];
+pub fn joint_page(s: &State) -> Page {
+    let Some((_, join)) = s.joint_now() else { return Page::default() };
+    let mut rows = vec![Row::Slider("Length", Dial::Cross)];
     if !s.tape() && join.ways().len() > 1 {
         rows.push(Row::Ways);
     }
-    rows.push(Row::JoinActs);
-    rows
+    Page { first: vec![Row::Joins], cards: vec![Section::new(Group::Cross, "This transition", String::new(), rows)], last: vec![Row::JoinActs] }
 }
 
 /// The types of transitions as cards. The mouse can drag one to the timeline. Returns the height.
@@ -2173,22 +2175,20 @@ fn covered(c: &Canvas, r: Rect, view: Rect, strength: f32) {
     c.unclip();
 }
 
-/// What the options say about the new video while nothing is chosen.
-pub fn facts(s: &State) -> Vec<Row> {
+/// What the options say about the new video while nothing is chosen, and what a click on a clip does.
+fn facts(s: &State) -> (Vec<Row>, &'static str) {
     let mut rows = vec![Row::Fact(if s.tape() { "Sounds" } else { "Clips" }, s.cuts().len().to_string())];
     if let Some((_, end)) = s.tracks() {
         rows.push(Row::Fact("Length", panel::precise(end)));
     }
     if s.tape() {
-        rows.push(Row::Note("Click a sound to change its volume, its tone and its speed. Esc comes back here."));
-        return rows;
+        return (rows, "Click a sound to change its volume, its tone and its speed. Esc comes back here.");
     }
     if let Some(((w, h), fps)) = s.merged_frame() {
         rows.push(Row::Fact("Size", format!("{w} x {h}")));
         rows.push(Row::Fact("Frame rate", format!("{} fps", (fps * 100.0).round() / 100.0)));
     }
-    rows.push(Row::Note("Click a clip to change its picture, its sound and its speed. Esc comes back here."));
-    rows
+    (rows, "Click a clip to change its picture, its sound and its speed. Esc comes back here.")
 }
 
 /// Draws the timeline with its buttons.
@@ -2719,7 +2719,7 @@ mod tests {
     fn the_whole_video_has_its_own_tabs() {
         let mut s = open();
         s.act_film(Do::Tab(2));
-        assert_eq!((tabs(&s), whole_tab(&s).len()), ((WHOLE_TABS, 2), 3));
+        assert_eq!((tabs(&s), whole_page(&s).cards.len()), ((WHOLE_TABS, 2), 1));
         assert!(!info_open(&s));
         s.act_film(Do::Tab(3));
         assert!(info_open(&s));

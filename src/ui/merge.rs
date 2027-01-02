@@ -1,7 +1,7 @@
 //! The options of PDF Maker, Video Editor and Audio Editor, and the text fields for a name and for a part of a file.
 
 use super::gfx::{Align::*, Canvas, Font::*, Rect, rect};
-use super::{art, panel};
+use super::{art, cards, panel};
 use super::state::{Group, Hit, Knob, State};
 use super::view::*;
 use crate::engine::media;
@@ -68,14 +68,13 @@ pub fn sections(s: &State, kind: Kind) -> Vec<(Group, &'static str, Vec<Row>)> {
                 Stops("Size", Num::MergeFrame, &media::FRAMES),
                 Shape("Shape", Num::MergeShape),
                 Pick("Videos of another shape", Num::MergeFill, &["Bars", "Blur", "Crop"]),
-                Stops("Frame rate", Num::MergeFps, &media::RATES),
-                Slide("Quality if encoded again", Num::MergeQuality),
             ];
             // Only the bars have a color.
             if num(Num::MergeFill) == 0 {
-                picture.insert(3, Color("Color of the bars", Paint::Bars, PAPER_COLORS));
+                picture.push(Color("Color of the bars", Paint::Bars, PAPER_COLORS));
             }
-            vec![(Group::Picture, "Picture", picture), (Group::File, "File", vec![Switch("Chapter for each video", Flag::MergeChapters)])]
+            let rate = vec![Stops("Frame rate", Num::MergeFps, &media::RATES), Slide("Quality if encoded again", Num::MergeQuality)];
+            vec![(Group::Picture, "Frame", picture), (Group::Rate, "Frame rate and quality", rate), (Group::File, "File", vec![Switch("Chapter for each video", Flag::MergeChapters)])]
         }
         Kind::Audio => {
             let is = |list: &[&str]| s.target.is_some_and(|t| list.contains(&t.id));
@@ -96,6 +95,15 @@ pub fn sections(s: &State, kind: Kind) -> Vec<(Group, &'static str, Vec<Row>)> {
             let file = if is(&["wav", "aiff", "aac"]) { vec![] } else { vec![Switch("Chapter for each file", Flag::SoundChapters)] };
             vec![(Group::Sound, "Sound", sound), (Group::Transitions, "Transitions", between), (Group::File, "File", file)]
         }
+    }
+}
+
+/// What a click on the button of a section sets back.
+pub fn give_items(row: Row, to: &mut super::state::Items) {
+    match row {
+        Row::Pick(_, num, _) | Row::Cards(_, num, _) | Row::Stops(_, num, _) | Row::Shape(_, num) | Row::Slide(_, num) | Row::Sheet(_, num) | Row::Paper(_, num) => to.nums.push(num),
+        Row::Color(_, paint, _) => to.paints.push(paint),
+        Row::Switch(_, flag) => to.flags.push(flag),
     }
 }
 
@@ -301,37 +309,23 @@ pub fn spots(c: &mut Canvas, hits: &mut Hits, x: f32, y: f32, w: f32, now: i32) 
     }
 }
 
-/// A card for each shape. Returns the height.
+/// A tile for each shape. Returns the height.
 fn shapes(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, w: f32, num: Num) -> f32 {
-    const CARD: f32 = 42.0;
-    const GAP: f32 = 4.0;
     let now = s.settings.num(num);
-    let radius = small_radius(c).min(6.0);
     let fit = |ratio: f32, w: f32, h: f32| {
         let w = w.min(h * ratio);
         (w, w / ratio)
     };
-    // The first card has the shape of the first video.
+    // The first tile has the shape of the first video.
     let first = s.files.first().and_then(|f| s.facts.get(f)).filter(|f| f.ratio > 0.0);
     let first = first.map_or(16.0 / 9.0, |f| if s.part(0).1 % 2 == 0 { f.ratio } else { 1.0 / f.ratio });
     let all = std::iter::once((0, "First", first)).chain(media::SHAPES.iter().map(|m| (m.0, m.1, m.2.0 as f32 / m.2.1 as f32)));
-    // Twelve cards fill complete rows with each of these.
-    let columns = [12, 6, 4].into_iter().find(|n| (w + GAP) / *n as f32 - GAP >= 34.0).unwrap_or(4);
-    let step = (w + GAP) / columns as f32;
-    for (i, (value, name, ratio)) in all.enumerate() {
-        let r = rect(x + (i % columns) as f32 * step, y + (i / columns) as f32 * (CARD + GAP), step - GAP, CARD);
-        let on = value == now;
-        let hover = hits.add(r, Hit::Set(num, value));
-        c.fill(r, radius, if on { c.t.accent.alpha(0.2) } else { c.t.ink(if hover { 0.1 } else { 0.05 }) });
-        if on {
-            c.stroke(r, radius, c.t.accent.alpha(1.0));
-        }
-        let ink = c.t.ink(if on || hover { TEXT } else { DIM });
-        let (iw, ih) = fit(ratio, 20.0, 16.0);
-        c.stroke(rect(r.x + (r.w - iw) / 2.0, r.y + 13.0 - ih / 2.0, iw, ih), 1.5, ink);
-        c.text(name, rect(r.x, r.y + CARD - 19.0, r.w, 16.0), Regular, 10.5, Center, ink);
-    }
-    12usize.div_ceil(columns) as f32 * (CARD + GAP) - GAP
+    let all: Vec<_> = all.collect();
+    let items: Vec<_> = all.iter().map(|(value, name, _)| (*name, *value == now, Hit::Set(num, *value))).collect();
+    cards::tiles(c, hits, x, y, w, 38.0, &items, |c, i, r, ink, _| {
+        let (iw, ih) = fit(all[i].2, 24.0, 20.0);
+        c.stroke(rect(r.x + (r.w - iw) / 2.0, r.y + (r.h - ih) / 2.0, iw, ih), 2.0, ink);
+    })
 }
 
 /// True if the selected file can have more than one page.
@@ -342,7 +336,7 @@ pub fn several(s: &State) -> bool {
 
 /// The pages that the merge takes from the selected file. Returns the end.
 pub fn part(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, w: f32) -> f32 {
-    c.text("Use pages", rect(x, y, 70.0, 30.0), Regular, 12.5, Left, c.t.ink(DIM + 0.15));
+    cards::label(c, "Use pages", x, y + 3.0, 70.0);
     field(c, s, hits, rect(x + 72.0, y, w - 72.0, 30.0), s.part(s.selected).0, "All, or 1-3, 8", Knob::Part);
     y + 44.0
 }
@@ -392,13 +386,13 @@ pub fn shown(num: Num, value: i32) -> String {
 
 /// Draws one option. Returns the end.
 pub fn row(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, mut y: f32, w: f32, row: Row) -> f32 {
-    let label = |c: &mut Canvas, text: &str, y: f32| c.text(text, rect(x, y, w, 22.0), Regular, 12.5, Left, c.t.ink(DIM + 0.15));
+    let label = |c: &mut Canvas, text: &str, y: f32| cards::label(c, text, x, y, w);
     match row {
         Row::Pick(name, num, names) | Row::Cards(name, num, names) => {
             label(c, name, y);
             let now = s.settings.num(num);
             let items: Vec<_> = names.iter().enumerate().map(|(i, t)| (i, *t, now == i as i32, Hit::Set(num, i as i32))).collect();
-            y += 26.0 + art::cards(c, hits, x, y + 26.0, w, num, &items) + 13.0;
+            y += 26.0 + art::cards(c, hits, x, y + 26.0, w, num, &items) + 16.0;
         }
         Row::Paper(name, num) => {
             label(c, name, y);
@@ -410,19 +404,19 @@ pub fn row(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, mut y: f32, w: f3
                 papers(c, s, hits, r, num);
                 y += r.h + 8.0;
             }
-            y += 14.0;
+            y += 16.0;
         }
         Row::Color(name, paint, colors) => {
             label(c, name, y);
             y += 27.0;
-            y += swatches(c, s, hits, x, y, w, colors, s.settings.paint(paint), |color| Hit::Paint(paint, color), Hit::PickPaint(paint)) + 12.0;
+            y += swatches(c, s, hits, x, y, w, colors, s.settings.paint(paint), |color| Hit::Paint(paint, color), Hit::PickPaint(paint)) + 16.0;
         }
         Row::Slide(name, num) => {
             let range = num.range();
             let value = s.settings.num(num);
             let part = (value - range.min) as f32 / (range.max - range.min) as f32;
             let steps = if range.step > 1 { range.steps() } else { 0 };
-            y += art::named(c, s, hits, x, y, w, name, &shown(num, value), part, steps, art::DRAWN, Knob::Num(num));
+            y += art::named(c, s, hits, x, y, w, name, &shown(num, value), part, steps, Knob::Num(num));
         }
         Row::Stops(name, num, stops) => {
             label(c, name, y);
@@ -440,23 +434,21 @@ pub fn row(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, mut y: f32, w: f3
             };
             c.text(&more, rect(x + 80.0, y, w - 80.0, 22.0), Regular, 12.5, Right, c.t.ink(TEXT));
             let items: Vec<_> = words.iter().map(|o| (o.1, o.0 == value, Hit::Set(num, o.0))).collect();
-            y += 26.0 + choices(c, hits, x, y + 26.0, w, &items) + 7.0;
+            y += 26.0 + choices(c, hits, x, y + 26.0, w, &items) + 6.0;
             // Without a fixed value, the drawing shows the one that comes out.
             let own = lead.map_or(0.0, |((w, h), fps)| if num == Num::MergeFrame { w.min(h) as f64 } else { fps });
             let near = |i: &usize| (fixed[*i].2 as f64 - own).abs();
             let at = fixed.iter().position(|o| o.0 == value).or((0..fixed.len()).min_by(|a, b| near(a).total_cmp(&near(b)))).unwrap_or(0);
             let last = fixed.len() - 1;
-            let knob = Knob::Num(num);
-            let high = art::tall(s, knob, art::DRAWN);
-            art::drawn(c, hits, s, rect(x, y, w, high), art::look_of(s, knob), at as f32 / last as f32, last as i32, knob);
-            y += high + 14.0;
+            art::drawn(c, hits, s, rect(x, y, w, art::SLIDER), at as f32 / last as f32, last as i32, Knob::Num(num));
+            y += art::SLIDER + 16.0;
         }
         Row::Shape(name, num) => {
             label(c, name, y);
             let value = s.settings.num(num);
             let text = media::SHAPES.iter().find(|o| o.0 == value).map_or("As the first video", |o| o.1);
             c.text(text, rect(x + 60.0, y, w - 60.0, 22.0), Regular, 12.5, Right, c.t.ink(TEXT));
-            y += 26.0 + shapes(c, s, hits, x, y + 26.0, w, num) + 14.0;
+            y += 26.0 + shapes(c, s, hits, x, y + 26.0, w, num) + 16.0;
         }
         Row::Sheet(name, num) => {
             let (now, stops) = (s.sheet(), s.sheet_stops());
@@ -467,7 +459,7 @@ pub fn row(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, mut y: f32, w: f3
             }
             let last = stops.len() - 1;
             let at = stops.iter().position(|n| *n == now).unwrap_or(0);
-            y += art::named(c, s, hits, x, y, w, name, &now.to_string(), at as f32 / last as f32, last as i32, art::DRAWN, Knob::Num(num));
+            y += art::named(c, s, hits, x, y, w, name, &now.to_string(), at as f32 / last as f32, last as i32, Knob::Num(num));
         }
         Row::Switch(name, flag) => {
             y += art::switch(c, hits, x, y, w, sign(flag), name, "", s.settings.on(flag), Hit::Toggle(flag)) + 8.0;

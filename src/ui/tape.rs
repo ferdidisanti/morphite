@@ -1,7 +1,7 @@
 //! What the editor of a merged sound has of its own: the view of the whole sound, its clips with their waves,
 //! and the options for tone, effects and pauses.
 
-use super::editor::{self, Dial, Do, Row};
+use super::editor::{self, Dial, Do, Page, Row, Section};
 use super::film::{self, Cut, Track};
 use super::gfx::{Align::*, Canvas, Color, Font::*, Rect, rect};
 use super::loader::Want;
@@ -11,7 +11,7 @@ use super::state::{Group, Hit, Knob, State};
 use super::view::*;
 use crate::engine::media::tape as sound;
 use crate::engine::merge::{BLENDS, DIP, Join, Kind, PLAIN, SILENCE, Touch};
-use crate::engine::effects::{Chosen, EFFECTS, Effect, LOOKS};
+use crate::engine::effects::{Chosen, EFFECTS, LOOKS};
 use crate::engine::player::{BANDS, HERTZ, Meter};
 use crate::settings::Flag;
 
@@ -110,84 +110,104 @@ pub fn give(tab: usize, a: &Touch, b: &mut Touch) {
 }
 
 /// The options of the open tab of a sound.
-pub fn clip_tab(s: &State) -> Vec<Row> {
-    let mut rows = rows_of(s, s.editor.film.tab);
-    rows.push(Row::Acts);
-    rows
-}
-
-pub fn rows_of(s: &State, tab: usize) -> Vec<Row> {
+pub fn clip_page(s: &State) -> Page {
     let slider = |name, dial| Row::Slider(name, dial);
-    match tab {
-        0 => vec![slider("Volume", Dial::Loud), slider("Fade in", Dial::Rise), slider("Fade out", Dial::Fall), slider("Left and right", Dial::Side)],
-        1 => vec![Row::Tones, slider("Less noise", Dial::Clean), slider("Even loudness", Dial::Even)],
-        2 => effect_rows(s),
-        _ => vec![slider("Speed", Dial::Speed), Row::Ends, Row::Pauses],
-    }
+    let mut page = Page { last: vec![Row::Acts], ..Default::default() };
+    page.cards = match s.editor.film.tab {
+        0 => loud(s),
+        1 => vec![
+            Section::new(Group::Bass, "Tone", String::new(), vec![Row::Tones]),
+            Section::new(Group::Clean, "Cleaner sound", String::new(), vec![slider("Less noise", Dial::Clean), slider("Even loudness", Dial::Even)]),
+        ],
+        2 => {
+            page.first = vec![Row::Effects(false)];
+            let one = &EFFECTS[s.effect_now(false).kind];
+            if s.effect_now(false).kind > 0 {
+                page.first.push(Row::Note(film::PULL));
+            }
+            let mut cards = vec![];
+            if !one.tunes.is_empty() {
+                cards.push(Section::new(Group::Tune, one.name, String::new(), tune_rows(s)));
+            }
+            cards.push(Section::new(Group::Pitch, "Pitch", editor::dial_text(s, Dial::Pitch), vec![slider("Semitones", Dial::Pitch)]));
+            cards
+        }
+        _ => speed(s),
+    };
+    page
 }
 
-/// The effects of a sound with the options of the chosen one, and its pitch.
-fn effect_rows(s: &State) -> Vec<Row> {
+/// The volume of a clip, and how its sound starts and ends.
+pub fn loud(s: &State) -> Vec<Section> {
+    let slider = |name, dial| Row::Slider(name, dial);
+    let fades = [Dial::Rise, Dial::Fall].map(|d| editor::dial_text(s, d)).join(", ");
+    vec![
+        Section::new(Group::Loud, "Volume", editor::dial_text(s, Dial::Loud), vec![slider("Volume", Dial::Loud), slider("Left and right", Dial::Side)]),
+        Section::new(Group::Fade, "Fade", fades, vec![slider("Fade in", Dial::Rise), slider("Fade out", Dial::Fall)]),
+    ]
+}
+
+pub fn speed(s: &State) -> Vec<Section> {
+    vec![
+        Section::new(Group::Speed, "Speed", String::new(), vec![Row::Slider("Speed", Dial::Speed)]),
+        Section::new(Group::Cut, "Length", editor::dial_text(s, Dial::Span), vec![Row::Ends, Row::Pauses]),
+    ]
+}
+
+pub fn tone_rows() -> Vec<Row> {
+    vec![Row::Tones, Row::Slider("Less noise", Dial::Clean), Row::Slider("Even loudness", Dial::Even)]
+}
+
+fn tune_rows(s: &State) -> Vec<Row> {
+    let tunes = EFFECTS[s.effect_now(false).kind].tunes;
+    if tunes.is_empty() {
+        return vec![];
+    }
+    [Row::Pad].into_iter().chain(tunes.iter().enumerate().map(|(i, t)| Row::Slider(t.name, Dial::Tune(i)))).collect()
+}
+
+/// The effects of the sound of a video with the options of the chosen one, and its pitch.
+pub fn voice_rows(s: &State) -> Vec<Row> {
     let mut rows = vec![Row::Effects(false)];
     if s.effect_now(false).kind > 0 {
         rows.push(Row::Note(film::PULL));
     }
-    let tunes = EFFECTS[s.effect_now(false).kind].tunes;
-    if !tunes.is_empty() {
-        rows.push(Row::Pad);
-        rows.extend(tunes.iter().enumerate().map(|(i, t)| Row::Slider(t.name, Dial::Tune(i))));
-    }
+    rows.extend(tune_rows(s));
     rows.push(Row::Slider("Pitch in semitones", Dial::Pitch));
     rows
 }
 
 /// The options of the whole sound in the tabs next to its facts.
-pub fn whole_tab(s: &State) -> Vec<Row> {
+pub fn whole_page(s: &State) -> Page {
     let of = |group: Group| merge::sections(s, Kind::Audio).into_iter().filter(move |p| p.0 == group).flat_map(|p| p.2).map(Row::Merge);
     if s.editor.film.whole_tab == 0 {
-        return of(Group::Sound).chain([Row::Pauses]).collect();
+        return Page { cards: vec![Section::new(Group::Whole, "Whole sound", String::new(), of(Group::Sound).chain([Row::Pauses]).collect())], ..Default::default() };
     }
     let about = if s.cuts().len() > 1 {
         "Drag one between two sounds in the timeline, or click the plus between them."
     } else {
         "A transition goes between two sounds. Split the sound or add another one."
     };
-    [Row::Note(about), Row::Joins].into_iter().chain(of(Group::Transitions)).collect()
+    Page { first: vec![Row::Joins, Row::Note(about)], cards: vec![Section::new(Group::Between, "Between all sounds", String::new(), of(Group::Transitions).collect())], last: vec![] }
 }
 
 /// The button that takes the pauses out. Returns the height.
 pub fn pauses(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, w: f32) -> f32 {
-    let b = rect(x, y, w, 30.0);
     let can = s.running.is_none() && s.tapes_ready();
-    let hover = can && hits.add(b, Hit::Do(Do::Pauses));
-    c.fill(b, round(b), c.t.ink(if hover { 0.13 } else { 0.06 }));
-    c.text("Take out the pauses", b, Regular, 12.5, Center, c.t.ink(if can { TEXT } else { 0.3 }));
-    c.text("Pauses of more than 0.6 seconds go away.", rect(x, y + 33.0, w, 20.0), Regular, 11.5, Left, c.t.ink(FAINT + 0.06));
-    53.0
+    super::cards::act(c, hits, rect(x, y, w, super::cards::BUTTON), "Take out the pauses", can, Hit::Do(Do::Pauses));
+    super::cards::note(c, "Pauses of more than 0.6 seconds go away.", x, y + 38.0, w);
+    56.0
 }
 
 /// The effects as cards with a small drawing. Returns the height.
 pub fn effects(c: &mut Canvas, s: &State, hits: &mut Hits, look: bool, x: f32, y: f32, w: f32) -> f32 {
-    const GAP: f32 = 8.0;
-    let columns = ((w + GAP) / 84.0).floor().clamp(3.0, 5.0) as usize;
-    let wide = (w + GAP) / columns as f32 - GAP;
-    let high = 44.0;
     let now = s.effect_now(look).kind;
     let list = if look { LOOKS } else { EFFECTS };
-    for (i, Effect { name, .. }) in list.iter().enumerate() {
-        let r = rect(x + (i % columns) as f32 * (wide + GAP), y + (i / columns) as f32 * (high + 26.0), wide, high);
-        let hover = hits.add(rect(r.x, r.y, r.w, high + 20.0), Hit::Slide(Knob::Effect(look, i)));
-        let on = now == i;
-        c.fill(r, 5.0, if on { c.t.accent.alpha(0.22) } else { c.t.ink(if hover { 0.10 } else { 0.055 }) });
-        if on {
-            c.stroke(r, 5.0, c.t.accent.alpha(1.0));
-        }
-        let ink = if on { c.t.accent.mix(c.t.ink, 0.3).alpha(1.0) } else { c.t.ink(if hover { TEXT } else { DIM + 0.1 }) };
+    let items: Vec<_> = list.iter().enumerate().map(|(i, e)| (e.name, now == i, Hit::Slide(Knob::Effect(look, i)))).collect();
+    super::cards::tiles(c, hits, x, y, w, 62.0, &items, |c, i, r, ink, _| {
         let (mx, my) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
         if look { look_picture(c, i, mx, my, ink) } else { effect_picture(c, i, mx, my, ink) }
-        c.text(name, rect(r.x - 3.0, r.y + high + 1.0, wide + 6.0, 20.0), Regular, 11.0, Center, c.t.ink(if on || hover { TEXT } else { DIM + 0.1 }));
-    }
-    list.len().div_ceil(columns) as f32 * (high + 26.0)
+    })
 }
 
 /// The card of an effect while the mouse drags it.
@@ -462,8 +482,7 @@ pub fn pad(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, w: f32) -
     for (i, (side, up)) in grips(&one).into_iter().enumerate() {
         let (x, y) = (r.x + side.place(&one) * r.w, r.y + r.h - height(share(up)));
         let on = held && s.editor.film.grip == i;
-        c.circle(x, y, if on { 8.0 } else { 7.0 }, c.t.base.alpha(0.7));
-        c.circle(x, y, if on { 6.5 } else { 5.5 }, c.t.ink(1.0));
+        super::art::knob_at(c, x, y, on as u8 as f32);
     }
     PAD
 }

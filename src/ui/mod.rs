@@ -1,6 +1,7 @@
 //! The window: messages, mouse, keyboard and dialogs. Nothing runs while the app is idle.
 
 mod art;
+mod cards;
 mod compare;
 mod editor;
 mod film;
@@ -2722,7 +2723,14 @@ impl Ui {
                     self.options_changed();
                 }
             }
-            Hit::Turn(_) | Hit::ResetOptions => {}
+            Hit::ResetGroup(group) if self.state.running.is_none() => {
+                self.state.reset_group(group);
+                self.save_settings();
+                if !self.state.merge() {
+                    self.options_changed();
+                }
+            }
+            Hit::Turn(_) | Hit::ResetOptions | Hit::ResetGroup(_) => {}
             Hit::Preset(what) => self.preset_action(what, open == Some(MenuKind::Preset) && window == 0),
             Hit::Do(Do::Font) if open == Some(MenuKind::Font) => {}
             Hit::Do(Do::Mix) => return Some(Later::MixInk),
@@ -2732,7 +2740,7 @@ impl Ui {
             Hit::ShowResult(on) => self.state.show_result = on,
             Hit::Group(group) => {
                 let set = &mut self.state.settings;
-                let (num, bit) = group.fold();
+                let (num, bit) = group.fold()?;
                 set.set_num(num, set.num(num) ^ 1 << bit);
                 self.save_settings();
             }
