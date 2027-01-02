@@ -684,11 +684,51 @@ impl State {
         self.facts.get(self.made.get(self.selected)?.as_ref()?)
     }
 
-    /// The choices of method for the formats of the files. Formats with one method are left out.
-    pub fn methods(&self) -> Vec<&'static Method> {
+    /// The video format that the selected video gets in the container `to`.
+    pub fn video_out(&self, to: Fmt) -> Option<&'static str> {
+        let path = self.files.get(self.selected)?;
+        let hevc = self.facts.get(path).is_some_and(|f| f.rows.iter().any(|r| r.0 == "Video" && r.1 == "HEVC"));
+        let chosen = if self.compress() { self.settings.num(Num::VideoCodec) } else { 0 };
+        video_picks(to.id, hevc, chosen).into_iter().find(|p| p.on).map(|p| p.name)
+    }
+
+    /// The methods for the formats of the files, with their choices. A format with one method shows it too.
+    pub fn method_rows(&self) -> Vec<MethodRow> {
         let sources = self.sources();
-        let size = self.by_size();
-        METHODS.iter().filter(|m| (!size || m.num == Num::VideoCodec) && sources.iter().any(|f| m.fits(*f))).collect()
+        let mut rows = vec![];
+        // A size limit ignores the methods of pictures.
+        if !self.by_size() {
+            for m in METHODS.iter().take(3).filter(|m| sources.iter().any(|f| m.fits(*f))) {
+                let now = (self.settings.num(m.num).max(0) as usize).min(m.choices.len() - 1);
+                let picks = m.choices.iter().enumerate().map(|(i, name)| Pick {
+                    name,
+                    note: m.notes[i].into(),
+                    hit: Hit::Set(m.num, i as i32),
+                    on: i == now,
+                    lossless: m.lossless(i),
+                });
+                rows.push(MethodRow { name: m.name, picks: picks.collect() });
+            }
+            for (id, name, note) in [("gif", "Fewer colors", "Follows the quality"), ("avif", "AV1", "Follows the quality")] {
+                if let Some(f) = sources.iter().find(|f| f.id == id) {
+                    rows.push(MethodRow { name: f.name, picks: vec![Pick::only(name, note)] });
+                }
+            }
+        }
+        // The selected video, or else the first one, decides the recommended choice.
+        let pick = |family| {
+            let selected = self.files.get(self.selected).filter(|f| detect(f).is_some_and(|f| f.family == family));
+            selected.or_else(|| self.files.iter().find(|f| detect(f).is_some_and(|f| f.family == family)))
+        };
+        if let Some(path) = pick(Family::Video) {
+            let hevc = self.facts.get(path).is_some_and(|f| f.rows.iter().any(|r| r.0 == "Video" && r.1 == "HEVC"));
+            rows.push(MethodRow { name: "Video", picks: video_picks(detect(path).map_or("", |f| f.id), hevc, self.settings.num(Num::VideoCodec)) });
+        }
+        if let Some(f) = pick(Family::Audio).and_then(|p| detect(p)) {
+            let name = crate::engine::media::audio_codec_name(f.id);
+            rows.push(MethodRow { name: "Audio", picks: vec![Pick::only(name, &format!("The sound format of {}", f.name))] });
+        }
+        rows
     }
 
     /// True if every file keeps every pixel, so that the quality has no effect.
@@ -1379,6 +1419,62 @@ pub struct Method {
     pub notes: &'static [&'static str],
 }
 
+/// A row of the Method section: the format and its choices.
+pub struct MethodRow {
+    pub name: &'static str,
+    pub picks: Vec<Pick>,
+}
+
+/// One choice of a method.
+pub struct Pick {
+    pub name: &'static str,
+    pub note: String,
+    pub hit: Hit,
+    pub on: bool,
+    pub lossless: bool,
+}
+
+impl Pick {
+    /// The method of a format that has only one.
+    fn only(name: &'static str, note: &str) -> Pick {
+        Pick { name, note: note.into(), hit: Hit::None, on: true, lossless: false }
+    }
+}
+
+/// The video formats that Compress can write into a container. The recommended one is chosen
+/// until the user picks another. `chosen` is the setting: 0 for the recommended one, 1 H.264, 2 H.265, 3 AV1.
+fn video_picks(container: &str, hevc: bool, chosen: i32) -> Vec<Pick> {
+    let only = |name: &'static str| vec![Pick::only(name, &format!("The only video format of {}", container.to_uppercase()))];
+    let list: Vec<(&'static str, i32, &str)> = match container {
+        "mp4" | "mkv" => vec![("H.264", 1, "Plays everywhere"), ("H.265", 2, "Smaller, for newer players"), ("AV1", 3, "Smallest, slow to make")],
+        "mov" | "m4v" | "ts" => vec![("H.264", 1, "Plays everywhere"), ("H.265", 2, "Smaller, for newer players")],
+        "webm" => vec![("VP9", 0, "Plays in browsers"), ("AV1", 3, "Smallest, slow to make")],
+        "ogv" => return only("Theora"),
+        "wmv" => return only("WMV"),
+        "mpg" => return only("MPEG-2"),
+        _ => return only("H.264"),
+    };
+    // An H.265 video stays H.265, because H.264 would need more space.
+    let recommended = match container {
+        "webm" => 0,
+        _ if hevc => 2,
+        _ => 1,
+    };
+    let now = if list.iter().any(|p| p.1 == chosen) { chosen } else { recommended };
+    let picks = list.into_iter().map(|(name, value, note)| {
+        let best = value == recommended;
+        Pick {
+            name,
+            note: if best { format!("{note} (Recommended)") } else { note.into() },
+            // Picking the recommended one keeps the choice for each file.
+            hit: Hit::Set(Num::VideoCodec, if best { 0 } else { value }),
+            on: value == now || (now == 0 && best),
+            lossless: false,
+        }
+    });
+    picks.collect()
+}
+
 impl Method {
     pub fn fits(&self, f: Fmt) -> bool {
         match self.num {
@@ -1390,14 +1486,7 @@ impl Method {
         }
     }
 
-    /// True if the format can use the choice. WebM has VP9 and AV1 only, and MOV and TS have no AV1.
-    pub fn offers(&self, choice: usize, f: Fmt) -> bool {
-        match (self.num, choice) {
-            (Num::VideoCodec, 1 | 2) => f.id != "webm",
-            (Num::VideoCodec, 3) => matches!(f.id, "mp4" | "mkv" | "webm"),
-            _ => true,
-        }
-    }
+
 
     /// True if the choice keeps every pixel.
     pub fn lossless(&self, choice: usize) -> bool {
@@ -1415,8 +1504,8 @@ pub const METHODS: [Method; 4] = [
     Method {
         name: "Video",
         num: Num::VideoCodec,
-        choices: &["Auto", "H.264", "H.265", "AV1"],
-        notes: &["Keeps H.265, else H.264", "Plays everywhere", "Smaller, for newer players", "Smallest, slow to make"],
+        choices: &["Recommended", "H.264", "H.265", "AV1"],
+        notes: &["H.265 stays H.265, the rest becomes H.264", "Plays everywhere", "Smaller, for newer players", "Smallest, slow to make"],
     },
 ];
 
