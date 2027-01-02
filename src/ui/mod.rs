@@ -1652,6 +1652,11 @@ impl Ui {
             // A second click on a tool opens its options.
             Do::Tool(tool) if tool == self.state.editor.tool && !self.state.settings.on(Flag::EditorOptions) => Flag::EditorOptions,
             Do::Options => Flag::EditorOptions,
+            Do::Bar => Flag::EditorTop,
+            Do::Unmix(..) => {
+                self.state.act_ink(what);
+                return self.save_settings();
+            }
             Do::Font => {
                 self.state.font_for_text = true;
                 return self.show_menu(MenuKind::Font);
@@ -2521,7 +2526,11 @@ fn finish(hwnd: HWND, later: Option<Option<Later>>) {
             });
             if let Some(color) = now.and_then(|c| pick_color(hwnd, c)) {
                 with(|ui| {
-                    ui.state.settings.set_paint(paint, color);
+                    if paint == Paint::Preview {
+                        ui.state.mix_backdrop(color);
+                    } else {
+                        ui.state.settings.set_paint(paint, color);
+                    }
                     ui.save_settings();
                 });
             }

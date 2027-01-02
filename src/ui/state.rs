@@ -731,7 +731,12 @@ pub fn file_size(bytes: u64) -> String {
 }
 
 impl State {
-    pub fn new(settings: Settings) -> Self {
+    pub fn new(mut settings: Settings) -> Self {
+        // Before 0.23 the list did not have the color that the user mixed for the background.
+        let back = settings.paint(Paint::Preview);
+        if !super::view::PREVIEWS.contains(&back) {
+            settings.add_color(back, true);
+        }
         State {
             recent: if settings.on(Flag::Remember) { load_recent() } else { vec![] },
             settings,

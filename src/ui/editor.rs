@@ -144,6 +144,8 @@ pub enum Do {
     Color(u32),
     /// Opens the color dialog of Windows.
     Mix,
+    /// Removes a color that the user mixed, for the background or for drawings.
+    Unmix(u32, bool),
     Straight(bool),
     Fill(bool),
     Bold,
@@ -161,6 +163,8 @@ pub enum Do {
     /// Shows or hides the small pages and the options.
     Pages,
     Options,
+    /// Moves the bar to the top or to the bottom.
+    Bar,
 }
 
 /// What the mouse does while its button is down.
@@ -247,6 +251,8 @@ pub struct Editor {
     pub options: Rect,
     pub options_at: f32,
     pub options_room: f32,
+    /// The left end of the tools while they are in the bar at the top.
+    pub top: Option<f32>,
 }
 
 impl Default for Editor {
@@ -279,6 +285,7 @@ impl Default for Editor {
             options: Rect::default(),
             options_at: 0.0,
             options_room: 0.0,
+            top: None,
         }
     }
 }
@@ -578,9 +585,35 @@ impl State {
     /// Uses a color that the user mixed, and keeps it.
     pub fn mix_ink(&mut self, color: u32) {
         if !COLORS.contains(&color) {
-            self.settings.add_mixed(color);
+            self.settings.add_color(color, false);
         }
         self.act_ink(Do::Color(color));
+    }
+
+    /// Uses a color for the background of the large preview, and keeps it if the user mixed it.
+    pub fn mix_backdrop(&mut self, color: u32) {
+        if !PREVIEWS.contains(&color) {
+            self.settings.add_color(color, true);
+        }
+        self.settings.set_paint(Paint::Preview, color);
+    }
+
+    /// Forgets a color that the user mixed. The drawings keep it, but the tools go back to their first color.
+    fn unmix(&mut self, color: u32, back: bool) {
+        self.settings.own_colors(back).retain(|c| *c != color);
+        if back {
+            if self.settings.paint(Paint::Preview) == color {
+                self.settings.set_paint(Paint::Preview, AUTO);
+            }
+            return;
+        }
+        let chosen = self.editor.target().map(|i| self.editor.inks[i].1.kind);
+        for kind in KINDS.into_iter().filter(|k| Some(*k) != chosen) {
+            let style = &mut self.editor.styles[kind as usize];
+            if style.color == color {
+                style.color = Style::new(kind).color;
+            }
+        }
     }
 
     pub fn set_font(&mut self, font: String) {
@@ -611,7 +644,8 @@ impl State {
                 self.lens.zoom = 1.0;
                 self.lens.center.0 = 0.5;
             }
-            Do::Font | Do::Mix | Do::Pages | Do::Options => {}
+            Do::Unmix(color, back) => self.unmix(color, back),
+            Do::Font | Do::Mix | Do::Pages | Do::Options | Do::Bar => {}
         }
     }
 
@@ -1128,20 +1162,27 @@ fn thumbnails(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
     scroll_bar(c, area.inset(0.0, 4.0), y, at);
 }
 
+/// The color of the panels at both sides and of the bar at the top.
+fn panel_color(c: &Canvas) -> Color {
+    c.t.base.mix(c.t.ink, 0.045).alpha(1.0)
+}
+
 /// The background of the panels at both sides.
 fn side_plate(c: &Canvas, hits: &mut Hits, area: Rect) {
     // Above, the mouse still moves the window.
     hits.add(rect(area.x, TITLE_HEIGHT, area.w, area.h - TITLE_HEIGHT), Hit::Modal);
-    c.fill(area, 0.0, c.t.base.mix(c.t.ink, 0.045).alpha(1.0));
+    c.fill(area, 0.0, panel_color(c));
 }
 
 /// The edge between a panel and the document. The mouse drags it.
 fn edge(c: &Canvas, s: &State, hits: &mut Hits, x: f32, knob: Knob) {
+    // The bar at the top runs over the panels too.
+    let y = if s.editor.top.is_some() { TITLE_HEIGHT } else { 0.0 };
     let hover = hits.add(rect(x - 4.0, TITLE_HEIGHT, 8.0, c.h - TITLE_HEIGHT), Hit::Slide(knob));
     if hover || s.held.is_some_and(|h| h.0 == knob) {
-        c.fill(rect(x - 1.0, 0.0, 2.0, c.h), 0.0, c.t.accent.alpha(1.0));
+        c.fill(rect(x - 1.0, y, 2.0, c.h - y), 0.0, c.t.accent.alpha(1.0));
     } else {
-        c.fill(rect(x - 0.5, 0.0, 1.0, c.h), 0.0, c.t.ink(0.13));
+        c.fill(rect(x - 0.5, y, 1.0, c.h - y), 0.0, c.t.ink(0.13));
     }
 }
 
@@ -1164,6 +1205,14 @@ pub fn editor(c: &mut Canvas, s: &mut State, hits: &mut Hits) {
     let many = s.draft.as_ref().is_some_and(|d| d.pages > 1);
     let shown = s.settings.on(Flag::EditorPages) && many && c.w - right >= 560.0;
     let left = if shown { wish(s, Num::PagesWidth).min(c.w - right - 420.0) } else { 0.0 };
+    // At the top the tools share the bar with the title and the buttons at both ends.
+    let start = if shown { left + 16.0 } else if many { 52.0 } else { 16.0 };
+    let end = if options { c.w - right - 52.0 } else { c.w - 230.0 };
+    let tools = BarParts::new(c, s, (end - start - 90.0).max(TOOLS_WIDTH + SWITCH), true);
+    s.editor.top = (s.settings.on(Flag::EditorTop) && tools.w <= end - start).then(|| {
+        let title = c.measure(&panel::preview_name(s), Medium, 14.0) + 20.0;
+        ((left + c.w - right - tools.w) / 2.0).max(start + title).min(end - tools.w).round()
+    });
     panel::document(c, s, hits, rect(left, TITLE_HEIGHT, c.w - left - right, high), true);
     c.clip(rect(left, TITLE_HEIGHT, c.w - left - right, high));
     marks(c, s);
@@ -1178,7 +1227,16 @@ pub fn editor(c: &mut Canvas, s: &mut State, hits: &mut Hits) {
         options_panel(c, s, hits, area);
         edge(c, s, hits, area.x, Knob::Options);
     }
-    bar(c, s, hits, left, c.w - right);
+    if let Some(x) = s.editor.top {
+        c.fill(rect(left, 0.0, c.w - left - right, TITLE_HEIGHT), 0.0, panel_color(c));
+        c.fill(rect(0.0, TITLE_HEIGHT - 1.0, c.w, 1.0), 0.0, c.t.ink(0.13));
+        return tool_row(c, s, hits, &tools, x, 5.0);
+    }
+    // Without room at the top the bar is at the bottom, and it has no button to move it.
+    let parts = BarParts::new(c, s, c.w - right - left - 26.0, !s.settings.on(Flag::EditorTop));
+    let r = rect(((left + c.w - right - parts.w) / 2.0).round() - 5.0, c.h - HIGH - 10.0, parts.w + 10.0, HIGH);
+    plate(c, hits, r);
+    tool_row(c, s, hits, &parts, r.x + 5.0, r.y + 5.0);
 }
 
 fn plate(c: &Canvas, hits: &mut Hits, r: Rect) {
@@ -1261,26 +1319,43 @@ pub fn short_bar(c: &mut Canvas, s: &State, hits: &mut Hits, moves: bool) {
     zoom(c, s, hits, fit.x - 4.0, y);
 }
 
-/// The bar for a document, in the middle between `left` and `right`.
-fn bar(c: &mut Canvas, s: &mut State, hits: &mut Hits, left: f32, right: f32) {
-    let pages = s.draft.as_ref().map_or(0, |d| d.pages);
-    let of = format!("/ {pages}");
-    let of_w = c.measure(&of, Regular, 12.5);
-    let page_w = c.measure(&pages.to_string(), Regular, 12.5).max(12.0) + 18.0 + of_w;
-    let line = 13.0;
-    let base = 10.0 + BUTTON * 6.0 + line + BUTTON * 2.0;
-    let room = right - left - 16.0;
-    // Without room the page goes first, then the zoom. Ctrl and the mouse wheel still work.
-    let (with_page, with_zoom) = (line + page_w, line + ZOOM + BUTTON + 2.0);
-    let shows_page = base + with_zoom + with_page <= room;
-    let shows_zoom = base + with_zoom <= room;
-    let w = base + if shows_page { with_page } else { 0.0 } + if shows_zoom { with_zoom } else { 0.0 };
-    let r = rect(((left + right - w) / 2.0).round(), c.h - HIGH - 10.0, w, HIGH);
-    plate(c, hits, r);
-    let (mut x, y) = (r.x + 5.0, r.y + 5.0);
+/// The width of a line between buttons, of the tools with undo and redo, and of the button that moves the bar.
+const LINE: f32 = 13.0;
+const TOOLS_WIDTH: f32 = BUTTON * 8.0 + LINE;
+const SWITCH: f32 = LINE + BUTTON;
+
+/// What the bar for a document shows, and its width.
+struct BarParts {
+    of: String,
+    of_w: f32,
+    page_w: f32,
+    page: bool,
+    zoom: bool,
+    switch: bool,
+    w: f32,
+}
+
+impl BarParts {
+    fn new(c: &mut Canvas, s: &State, room: f32, switch: bool) -> Self {
+        let pages = s.draft.as_ref().map_or(0, |d| d.pages);
+        let of = format!("/ {pages}");
+        let of_w = c.measure(&of, Regular, 12.5);
+        let page_w = c.measure(&pages.to_string(), Regular, 12.5).max(12.0) + 18.0 + of_w;
+        // Without room the page goes first, then the zoom. Ctrl and the mouse wheel still work.
+        let mut w = TOOLS_WIDTH + if switch { SWITCH } else { 0.0 };
+        let (with_page, with_zoom) = (LINE + page_w, LINE + ZOOM + BUTTON + 2.0);
+        let zoom = w + with_zoom <= room;
+        let page = w + with_zoom + with_page <= room;
+        w += if zoom { with_zoom } else { 0.0 } + if page { with_page } else { 0.0 };
+        BarParts { of, of_w, page_w, page, zoom, switch, w }
+    }
+}
+
+/// The buttons of the bar for a document.
+fn tool_row(c: &mut Canvas, s: &mut State, hits: &mut Hits, parts: &BarParts, mut x: f32, y: f32) {
     let split = |c: &Canvas, x: &mut f32| {
         c.fill(rect(*x + 6.0, y + 8.0, 1.0, 18.0), 0.0, c.t.ink(0.14));
-        *x += 13.0;
+        *x += LINE;
     };
     let slot = |x: &mut f32| {
         *x += BUTTON;
@@ -1299,14 +1374,14 @@ fn bar(c: &mut Canvas, s: &mut State, hits: &mut Hits, left: f32, right: f32) {
         let ink = if can { press(c, hits, b, false, what) } else { c.t.ink(0.2) };
         c.icon(icon, b, 14.0, ink);
     }
-    if shows_page {
+    if parts.page {
         split(c, &mut x);
-        let end = x + page_w;
-        c.text(&of, rect(end - of_w, y, of_w + 4.0, BUTTON), Regular, 12.5, Left, c.t.ink(DIM));
+        let (end, of_w) = (x + parts.page_w, parts.of_w);
+        c.text(&parts.of, rect(end - of_w, y, of_w + 4.0, BUTTON), Regular, 12.5, Left, c.t.ink(DIM));
         panel::number(c, hits, s, end - of_w - 5.0, y + 5.0, &(s.scroll.page + 1).to_string(), Knob::Place, false);
         x = end;
     }
-    if shows_zoom {
+    if parts.zoom {
         split(c, &mut x);
         zoom(c, s, hits, x + ZOOM, y);
         x += ZOOM + 2.0;
@@ -1314,7 +1389,17 @@ fn bar(c: &mut Canvas, s: &mut State, hits: &mut Hits, left: f32, right: f32) {
         let ink = press(c, hits, b, false, Do::Fit);
         fit_icon(c, b, !s.editor.fit_wide, ink);
     }
-
+    if parts.switch {
+        split(c, &mut x);
+        let b = slot(&mut x);
+        let ink = press(c, hits, b, false, Do::Bar);
+        // A window with the bar at the side where the button moves it.
+        let (mx, my) = middle(b);
+        let frame = rect((mx - 7.5).round(), (my - 6.5).round(), 15.0, 13.0);
+        c.stroke(frame, 3.0, ink);
+        let strip = if s.editor.top.is_some() { frame.y + 8.0 } else { frame.y + 2.0 };
+        c.fill(rect(frame.x + 2.0, strip, 11.0, 3.0), 1.0, ink);
+    }
 }
 
 /// A page with arrows to the sides, or up and down. It shows what the button does.
@@ -1354,22 +1439,41 @@ fn spot_ring(c: &Canvas, hits: &mut Hits, (x, y): Point, on: bool, hit: Hit) -> 
     hover
 }
 
-/// The plus that opens the color dialog of Windows. It shows the active color if no other spot has it.
-fn mix_spot(c: &mut Canvas, hits: &mut Hits, (x, y): Point, now: Option<u32>, hit: Hit) {
-    let hover = spot_ring(c, hits, (x, y), now.is_some(), hit);
-    c.circle(x, y, 10.5, now.map_or(c.t.ink(if hover { 0.2 } else { 0.1 }), Color::rgb));
-    let ink = now.map_or(c.t.ink(if hover { TEXT } else { DIM }), |n| Color::rgb(n).contrast());
-    c.icon(glyph::ADD, rect(x - 9.0, y - 9.0, 18.0, 18.0), 9.0, ink);
+/// The plus that opens the color dialog of Windows.
+fn mix_spot(c: &mut Canvas, hits: &mut Hits, (x, y): Point, hit: Hit) {
+    let hover = spot_ring(c, hits, (x, y), false, hit);
+    c.circle(x, y, 10.5, c.t.ink(if hover { 0.2 } else { 0.1 }));
+    c.icon(glyph::ADD, rect(x - 9.0, y - 9.0, 18.0, 18.0), 9.0, c.t.ink(if hover { TEXT } else { DIM }));
+}
+
+/// A color that the user mixed. Under the mouse it shows a small button that removes it.
+fn own_spot(c: &mut Canvas, hits: &mut Hits, (x, y): Point, color: u32, on: bool, back: bool) {
+    let hit = if back { Hit::Paint(Paint::Preview, color) } else { Hit::Do(Do::Color(color)) };
+    let hover = spot_ring(c, hits, (x, y), on, hit);
+    dot(c, x, y, 9.5, color);
+    let (bx, by) = (x + 9.5, y - 9.5);
+    let over = hits.add(rect(bx - 7.0, by - 7.0, 14.0, 14.0), Hit::Do(Do::Unmix(color, back)));
+    if hover || over {
+        c.circle(bx, by, 7.5, panel_color(c));
+        c.circle(bx, by, 6.5, c.t.ink(if over { 0.9 } else { 0.6 }));
+        c.icon(glyph::REMOVE, rect(bx - 6.5, by - 6.5, 13.0, 13.0), 6.5, panel_color(c));
+    }
+}
+
+/// The height of a label with `count` colors below it.
+fn spots_height(count: usize) -> f32 {
+    24.0 + count.div_ceil(5) as f32 * SPOT + SPACE - 4.0
 }
 
 /// A part of the options.
 #[derive(Clone, PartialEq, Debug)]
 enum Row {
     Shapes,
-    Colors,
+    /// The colors and how many spots they need.
+    Colors(usize),
     Slider(&'static str, Dial),
     /// The color behind the pages.
-    Backdrop,
+    Backdrop(usize),
     Number(&'static str, Num),
     Title(&'static str),
     /// Two choices next to each other.
@@ -1386,8 +1490,7 @@ impl Row {
         match self {
             // Each one ends with the same space.
             Row::Shapes => 36.0 + SPACE,
-            Row::Colors => 24.0 + 5.0 * SPOT + SPACE - 4.0,
-            Row::Backdrop => 24.0 + 2.0 * SPOT + SPACE - 4.0,
+            Row::Colors(count) | Row::Backdrop(count) => spots_height(*count),
             Row::Slider(..) | Row::Number(..) => 43.0 + SPACE,
             Row::Pair(..) | Row::Font => 54.0 + SPACE,
             Row::Letters => 30.0 + SPACE,
@@ -1404,7 +1507,8 @@ fn option_rows(s: &State) -> Vec<Row> {
     let Some(kind) = e.kind() else {
         if e.tool != InkTool::Eraser {
             let note = Row::Note("Click a drawing or a text to change it. Drag it to another place, or pull its corners. The Delete key removes it.");
-            let mut rows = vec![note, Row::Gap, Row::Title("Background"), Row::Backdrop, Row::Number("Opacity", Num::PreviewOpacity)];
+            let spots = PREVIEWS.len() + s.settings.backdrops.len() + 1;
+            let mut rows = vec![note, Row::Gap, Row::Title("Background"), Row::Backdrop(spots), Row::Number("Opacity", Num::PreviewOpacity)];
             // Behind a solid color there is nothing to blur.
             if s.settings.num(Num::PreviewOpacity) < 100 {
                 rows.push(Row::Number("Blur", Num::PreviewBlur));
@@ -1420,7 +1524,7 @@ fn option_rows(s: &State) -> Vec<Row> {
     if matches!(e.tool, InkTool::Draw(k) if SHAPES.contains(&k)) {
         rows.push(Row::Shapes);
     }
-    rows.push(Row::Colors);
+    rows.push(Row::Colors(COLORS.len() + s.settings.mixed.len() + 1));
     // What the eraser cut keeps its outline. Only the color still changes.
     if !cut {
         match kind {
@@ -1459,7 +1563,7 @@ fn draw_rows(c: &mut Canvas, s: &mut State, hits: &mut Hits, rows: &[Row], area:
                     tool_icon(c, one, b, ink);
                 }
             }
-            Row::Colors => {
+            Row::Colors(count) => {
                 label(c, "Color", y);
                 let now = s.editor.style().map_or(0, |l| l.color);
                 for (i, color) in COLORS.into_iter().enumerate() {
@@ -1467,17 +1571,12 @@ fn draw_rows(c: &mut Canvas, s: &mut State, hits: &mut Hits, rows: &[Row], area:
                     spot_ring(c, hits, at, color == now, Hit::Do(Do::Color(color)));
                     dot(c, at.0, at.1, 9.5, color);
                 }
-                // The last row has the colors of the user.
-                let own = s.settings.mixed.clone();
-                let other = !COLORS.contains(&now) && !own.contains(&now);
-                mix_spot(c, hits, spot(x, y, w, COLORS.len()), other.then_some(now), Hit::Do(Do::Mix));
-                for (i, color) in own.into_iter().enumerate() {
-                    let at = spot(x, y, w, COLORS.len() + 1 + i);
-                    spot_ring(c, hits, at, color == now, Hit::Do(Do::Color(color)));
-                    dot(c, at.0, at.1, 9.5, color);
+                for (i, color) in s.settings.mixed.iter().enumerate() {
+                    own_spot(c, hits, spot(x, y, w, COLORS.len() + i), *color, *color == now, false);
                 }
+                mix_spot(c, hits, spot(x, y, w, count - 1), Hit::Do(Do::Mix));
             }
-            Row::Backdrop => {
+            Row::Backdrop(count) => {
                 label(c, "Color", y);
                 let now = s.settings.paint(Paint::Preview);
                 for (i, color) in PREVIEWS.iter().copied().enumerate() {
@@ -1490,8 +1589,10 @@ fn draw_rows(c: &mut Canvas, s: &mut State, hits: &mut Hits, rows: &[Row], area:
                         dot(c, at.0, at.1, 9.5, color);
                     }
                 }
-                let own = !PREVIEWS.contains(&now);
-                mix_spot(c, hits, spot(x, y, w, PREVIEWS.len()), own.then_some(now), Hit::PickPaint(Paint::Preview));
+                for (i, color) in s.settings.backdrops.iter().enumerate() {
+                    own_spot(c, hits, spot(x, y, w, PREVIEWS.len() + i), *color, *color == now, true);
+                }
+                mix_spot(c, hits, spot(x, y, w, count - 1), Hit::PickPaint(Paint::Preview));
             }
             Row::Number(name, num) => {
                 label(c, name, y);
@@ -1586,7 +1687,10 @@ pub fn tip(s: &State, what: Do) -> Option<String> {
         // The options hold the other shapes.
         Do::Tool(tool) if tool == s.editor.tool && !s.settings.on(Flag::EditorOptions) => "Show the options",
         Do::Tool(tool) => return Some(format!("{}  ({})", tool.name(), tool.key())),
-        Do::Mix => "Choose another color",
+        Do::Mix => "Add another color",
+        Do::Unmix(..) => "Remove this color",
+        Do::Bar if s.editor.top.is_some() => "Move the bar to the bottom",
+        Do::Bar => "Move the bar to the top",
         Do::Bold => "Bold  (Ctrl+B)",
         Do::Italic => "Italic  (Ctrl+I)",
         Do::Under => "Underline  (Ctrl+U)",
@@ -1749,11 +1853,38 @@ mod tests {
     fn mixed_colors_stay() {
         let mut s = open();
         s.pick_tool(InkTool::Draw(Kind::Marker));
-        for color in [0x111111, 0x222222, 0x333333, 0x444444, 0x555555, 0x444444, COLORS[0]] {
+        for color in (1..=10).chain([5, COLORS[0], 7]) {
             s.mix_ink(color);
             assert_eq!(s.ink_color(), Some(color));
         }
-        assert_eq!(s.settings.mixed, [0x555555, 0x444444, 0x333333, 0x222222]);
+        // The newest is the last one, and the oldest went away.
+        assert_eq!(s.settings.mixed, [2, 3, 4, 5, 6, 7, 8, 9, 10]);
+        s.act_ink(Do::Unmix(7, false));
+        assert_eq!(s.settings.mixed, [2, 3, 4, 5, 6, 8, 9, 10]);
+        assert_eq!(s.ink_color(), Some(Style::new(Kind::Marker).color));
+    }
+
+    #[test]
+    fn a_removed_color_stays_in_drawings() {
+        let mut s = open();
+        s.pick_tool(InkTool::Draw(Kind::Box));
+        s.mix_ink(0x123456);
+        stroke(&mut s, (30.0, 30.0), (90.0, 90.0));
+        s.act_ink(Do::Unmix(0x123456, false));
+        assert_eq!(s.editor.inks[0].1.color, 0x123456);
+    }
+
+    #[test]
+    fn backgrounds_come_and_go() {
+        let mut s = open();
+        s.mix_backdrop(0x123456);
+        s.mix_backdrop(PREVIEWS[1]);
+        s.mix_backdrop(0x654321);
+        assert_eq!(s.settings.backdrops, [0x123456, 0x654321]);
+        s.act_ink(Do::Unmix(0x123456, true));
+        assert_eq!(s.settings.paint(Paint::Preview), 0x654321);
+        s.act_ink(Do::Unmix(0x654321, true));
+        assert!(s.settings.backdrops.is_empty() && s.settings.paint(Paint::Preview) == AUTO);
     }
 
     #[test]
