@@ -142,9 +142,7 @@ impl<W: Write> Writer<W> {
     }
 
     fn page(&mut self, image: usize, w: u32, h: u32, dpi: f64, rotation: u16) -> io::Result<()> {
-        // PDF readers accept pages up to 14400 points wide.
-        let scale = (72.0 / dpi).min(14400.0 / w.max(h) as f64);
-        let (pw, ph) = (w as f64 * scale, h as f64 * scale);
+        let (pw, ph) = page_size(w, h, dpi);
         let content = self.stream("", format!("q {pw:.4} 0 0 {ph:.4} 0 0 cm /I Do Q").as_bytes())?;
         let id = self.object(&format!(
             "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {pw:.4} {ph:.4}] /Rotate {rotation} \
@@ -220,6 +218,19 @@ impl<W: Write> Writer<W> {
         self.put(table.as_bytes())?;
         self.w.flush()
     }
+}
+
+/// The size of the page for a picture of `w` by `h` pixels, in points.
+fn page_size(w: u32, h: u32, dpi: f64) -> (f64, f64) {
+    // PDF readers accept pages up to 14400 points wide.
+    let scale = (72.0 / dpi).min(14400.0 / w.max(h).max(1) as f64);
+    (w as f64 * scale, h as f64 * scale)
+}
+
+/// The size of the page that a picture becomes, as a reader shows it. `size` is the upright size in pixels,
+/// and `jpeg` is the start of the file if it is a JPEG.
+pub fn picture_size((w, h): (u32, u32), jpeg: Option<&[u8]>) -> (f64, f64) {
+    page_size(w, h, jpeg.and_then(read_jpeg).map_or(96.0, |j| j.dpi))
 }
 
 /// Splits the header of a JPEG into `(marker, start, end)` segments. `start` points at the 0xFF byte.

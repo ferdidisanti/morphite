@@ -1,10 +1,11 @@
 //! The files as pictures. Each one keeps its own shape, and the rows fill the width.
 
-use super::gfx::{Align::*, Canvas, Font::*, Rect, rect};
+use super::gfx::{Align::*, Backdrop, Canvas, Font::*, Rect, rect};
 use super::loader::Want;
 use super::state::{Hit, Mark, State, file_size};
 use super::view::*;
 use crate::engine::merge::Kind;
+use crate::engine::pages::Layout;
 use crate::engine::preview::clock;
 use crate::formats::{Cat, Family, Fmt, detect};
 
@@ -69,8 +70,47 @@ fn break_rows(shapes: &[f32], w: f32, size: f32) -> Vec<(usize, usize, f32)> {
     rows
 }
 
+/// The page that a file of a merge gets, if the options change it: the size of the paper, and of the picture on it.
+fn paper(s: &State, i: usize) -> Option<((f32, f32), (f32, f32))> {
+    if !s.merge() || s.merge_kind() != Some(Kind::Pages) {
+        return None;
+    }
+    let layout = Layout::new(&s.settings);
+    if layout.sheet > 1 || !layout.moves_pages() {
+        return None;
+    }
+    let size = |i: usize| {
+        let (w, h) = s.facts.get(s.files.get(i)?)?.page;
+        (w > 0.0 && h > 0.0).then_some(if s.part(i).1 % 2 == 1 { (h, w) } else { (w, h) })
+    };
+    let (w, h) = size(i)?;
+    let (pw, ph, k) = layout.paper_for((w, h), size(0).map_or(w, |f| f.0));
+    Some(((pw as f32, ph as f32), ((w * k) as f32, (h * k) as f32)))
+}
+
+/// The quarter turns of a file, which only Merge has.
+fn turn(s: &State, i: usize) -> i32 {
+    if s.merge() && s.merge_kind() != Some(Kind::Audio) { s.part(i).1 } else { 0 }
+}
+
+/// Draws the picture of a file as it goes into the new file: turned, and on its paper. Returns its place.
+fn picture(c: &Canvas, s: &State, i: usize, b: &Backdrop, r: Rect, radius: f32) -> Rect {
+    let Some(((pw, ph), (w, h))) = paper(s, i) else { return c.rounded_picture(b, r, radius, turn(s, i)) };
+    let k = (r.w / pw).min(r.h / ph);
+    let page = rect(r.x + (r.w - pw * k) / 2.0, r.y + (r.h - ph * k) / 2.0, pw * k, ph * k);
+    c.fill(page, radius, WHITE);
+    let place = rect(page.x + (page.w - w * k) / 2.0, page.y + (page.h - h * k) / 2.0, w * k, h * k);
+    let fills = place.w > page.w - 1.0 && place.h > page.h - 1.0;
+    c.rounded_picture(b, place, if fills { radius } else { 0.0 }, turn(s, i));
+    c.stroke(page, radius, c.t.ink(0.14));
+    page
+}
+
 /// The shape of a tile. Very long pictures get a frame that leaves room for the name.
 fn shape(s: &State, i: usize) -> f32 {
+    if let Some(((w, h), _)) = paper(s, i) {
+        return (w / h).clamp(0.5, 3.4);
+    }
     let file = &s.files[i];
     let thumb = s.thumbs.get(file).and_then(|t| t.1.as_ref()).map(|b| b.w as f32 / b.h.max(1) as f32);
     let known = thumb.or_else(|| s.facts.get(file).map(|f| f.ratio).filter(|r| *r > 0.0));
@@ -80,7 +120,8 @@ fn shape(s: &State, i: usize) -> f32 {
         Some(Cat::Audio | Cat::Archive) => 1.0,
         _ => 0.8,
     };
-    known.unwrap_or_else(usual).clamp(0.5, 3.4)
+    let ratio = known.unwrap_or_else(usual);
+    (if turn(s, i) % 2 == 1 { 1.0 / ratio } else { ratio }).clamp(0.5, 3.4)
 }
 
 /// True if the file can have a picture.
@@ -163,7 +204,7 @@ pub fn held_tile(c: &mut Canvas, s: &State) {
     c.fill(rect(r.x - 3.0, r.y - 3.0, w + 6.0, h + 6.0), radius + 3.0, c.t.accent);
     c.fill(r, radius, c.t.base);
     if let Some(b) = s.thumbs.get(file).and_then(|t| t.1.as_ref()) {
-        c.rounded_picture(b, r, radius);
+        picture(c, s, drag.index, b, r, radius);
     } else {
         let icon = detect(file).map_or('\u{E8A5}', |f| category_icon(f.cat));
         c.icon(icon, r, 26.0, c.t.ink(DIM));
@@ -177,17 +218,15 @@ fn tile(c: &mut Canvas, s: &State, hits: &mut Hits, i: usize, r: Rect) {
     let hover = hits.add(whole, Hit::File(i));
     let cross = rect(r.x + r.w - 28.0, r.y + 4.0, 24.0, 24.0);
     let over_cross = s.running.is_none() && hits.add(cross, Hit::RemoveFile(i));
-    // Merge joins the files in this order. The arrows move a file one place, and the mouse can drag it.
-    let movable = s.merge() && s.running.is_none() && s.files.len() > 1;
-    let earlier = rect(r.x + 4.0, r.y + r.h - 28.0, 24.0, 24.0);
-    let later = rect(earlier.x + 28.0, earlier.y, 24.0, 24.0);
-    let over_earlier = movable && i > 0 && hits.add(earlier, Hit::MoveFile(i, false));
-    let over_later = movable && i + 1 < s.files.len() && hits.add(later, Hit::MoveFile(i, true));
+    // Merge can turn each page or video. The mouse drags a file to another place.
+    let turns = s.merge() && s.running.is_none() && s.merge_kind() != Some(Kind::Audio);
+    let button = rect(r.x + r.w - 56.0, r.y + 4.0, 24.0, 24.0);
+    let over_turn = turns && hits.add(button, Hit::Turn(i));
     let radius = small_radius(c);
 
     let facts = s.facts.get(file);
     if let Some(b) = s.thumbs.get(file).and_then(|t| t.1.as_ref()) {
-        let shown = c.rounded_picture(b, r, radius);
+        let shown = picture(c, s, i, b, r, radius);
         if shown.w < r.w - 1.0 || shown.h < r.h - 1.0 {
             c.stroke(r, radius, c.t.ink(0.08));
         }
@@ -215,16 +254,14 @@ fn tile(c: &mut Canvas, s: &State, hits: &mut Hits, i: usize, r: Rect) {
         c.fill(place, 4.0, BLACK.alpha(0.58));
         c.text(&badge, place, Medium, 10.5, Center, WHITE.alpha(0.92));
     }
-    if over_cross || hover && s.running.is_none() {
+    let any = hover || over_cross || over_turn;
+    if any && s.running.is_none() {
         c.circle(cross.x + 12.0, cross.y + 12.0, 11.0, BLACK.alpha(if over_cross { 0.85 } else { 0.6 }));
         c.icon(glyph::REMOVE, cross, 9.0, WHITE.alpha(0.95));
     }
-    let any = hover || over_earlier || over_later;
-    for (place, over, there, icon) in [(earlier, over_earlier, i > 0, glyph::LEFT), (later, over_later, i + 1 < s.files.len(), glyph::RIGHT)] {
-        if movable && there && any {
-            c.circle(place.x + 12.0, place.y + 12.0, 11.0, BLACK.alpha(if over { 0.85 } else { 0.6 }));
-            c.icon(icon, place, 9.0, WHITE.alpha(0.95));
-        }
+    if any && turns {
+        c.circle(button.x + 12.0, button.y + 12.0, 11.0, BLACK.alpha(if over_turn { 0.85 } else { 0.6 }));
+        c.icon(glyph::TURN, button, 11.0, WHITE.alpha(0.95));
     }
     let (icon, color) = match s.marks.get(i) {
         Some(Mark::Done) => (glyph::CHECK, GREEN),

@@ -49,10 +49,8 @@ pub enum Hit {
     ClearFiles,
     File(usize),
     RemoveFile(usize),
-    /// Moves a file in Merge. True moves it later.
-    MoveFile(usize, bool),
-    /// Turns the selected file of a merge. The number counts quarter turns to the right.
-    Turn(i32),
+    /// Turns a file of a merge by a quarter to the right.
+    Turn(usize),
     /// Sets the options of Merge back to their first values.
     ResetMerge,
     Start,
@@ -299,6 +297,21 @@ impl TileDrag {
     }
 }
 
+/// What the preview knows about the file that Merge would make.
+#[derive(Default)]
+pub struct Draft {
+    pub place: f64,
+    /// The pages of a PDF, or 0.
+    pub pages: u32,
+    /// The length of a video or of a sound.
+    pub seconds: f64,
+    /// The page or the second where each file starts.
+    pub starts: Vec<f64>,
+    /// The loudness over time, for a sound.
+    pub loud: Vec<f32>,
+    pub problem: Option<String>,
+}
+
 /// The settings that only Merge uses.
 pub const MERGE_NUMS: [Num; 17] = [
     Num::MergePaper,
@@ -432,6 +445,8 @@ pub struct State {
     pub name: String,
     /// The part and the quarter turns of the files in a merge.
     pub parts: HashMap<PathBuf, (String, i32)>,
+    /// The preview of the merged file. Its picture is in `before`.
+    pub draft: Option<Draft>,
     pub options: Options,
     /// The file that the right sidebar shows, as a position in `files`.
     pub selected: usize,
@@ -691,6 +706,7 @@ impl State {
             gallery_area: Rect::default(),
             name: String::new(),
             parts: HashMap::new(),
+            draft: None,
             options: Options::default(),
             selected: 0,
             show_selected: false,
@@ -954,6 +970,9 @@ impl State {
 
     /// The number of pages or the seconds of the new file, once all files are read.
     pub fn merged_length(&self) -> Option<f64> {
+        if let Some(d) = self.draft.as_ref().filter(|d| d.problem.is_none()) {
+            return Some(if d.pages > 0 { d.pages as f64 } else { d.seconds });
+        }
         let facts = self.files.iter().map(|f| self.facts.get(f)).collect::<Option<Vec<_>>>()?;
         let set = &self.settings;
         if self.merge_kind()? == Kind::Pages {
@@ -1175,7 +1194,11 @@ impl State {
     pub fn select(&mut self, i: usize) {
         self.selected = i;
         self.chosen_place = None;
-        self.before = None;
+        // The preview of a merge stays until the new one is ready.
+        if !self.merge() || self.files.is_empty() || self.before.as_ref().is_some_and(|b| !b.0.as_os_str().is_empty()) {
+            self.before = None;
+            self.draft = None;
+        }
         self.after = None;
         self.full = [None, None];
         self.lens.zoom = 1.0;
@@ -1238,16 +1261,25 @@ impl State {
 
     /// True if the part is counted in pages instead of seconds.
     pub fn in_pages(&self) -> bool {
+        if self.merge() {
+            return self.merge_kind() == Some(Kind::Pages);
+        }
         self.current_facts().is_some_and(|f| f.pages > 0)
     }
 
     /// The first and the last page, or the start and the end in seconds.
     pub fn range_ends(&self) -> (f64, f64) {
+        if self.merge() {
+            return self.draft.as_ref().map_or((0.0, 0.0), |d| if d.pages > 0 { (1.0, d.pages as f64) } else { (0.0, d.seconds) });
+        }
         self.current_facts().map_or((0.0, 0.0), |f| if f.pages > 0 { (1.0, f.pages as f64) } else { (0.0, f.seconds) })
     }
 
     /// The page (from 0) or the second that the preview shows.
     pub fn place(&self) -> f64 {
+        if self.merge() {
+            return self.chosen_place.or(self.draft.as_ref().map(|d| d.place)).unwrap_or(0.0);
+        }
         let Some(f) = self.current_facts() else { return 0.0 };
         self.chosen_place.unwrap_or(if f.pages == 0 && f.ratio > 0.0 { (f.seconds / 2.0).min(1.0) } else { 0.0 })
     }
@@ -1272,6 +1304,10 @@ impl State {
 
     /// True if there is a picture of the result, or if one is on its way.
     pub fn can_compare(&self) -> bool {
+        // The preview of a merge shows the new file alone.
+        if self.merge() {
+            return false;
+        }
         let image = |f: Option<Fmt>| f.is_some_and(|f| f.family == Family::Image);
         let from = self.files.get(self.selected).and_then(|f| detect(f));
         let done = self.made.get(self.selected).and_then(|m| detect(m.as_ref()?));

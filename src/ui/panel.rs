@@ -5,6 +5,7 @@ use super::gallery::has_picture;
 use super::loader::{LARGE, Want};
 use super::state::{Expected, Full, Hit, Knob, Loaded, MAX_LENS, Mark, State, detent, file_size};
 use super::view::*;
+use crate::engine::merge::Kind;
 use crate::engine::options::{Axis, Control, place_of};
 use super::state::quality_place;
 use crate::engine::preview::{Facts, Pixels, clock};
@@ -18,7 +19,8 @@ pub fn want_pictures(s: &mut State) {
     let Some(file) = s.files.get(s.selected).cloned() else { return };
     let picture = detect(&file).is_some_and(has_picture);
     let mut wants = vec![];
-    if picture && s.facts.contains_key(&file) {
+    // The preview of a merge comes from its own thread.
+    if picture && !s.merge() && s.facts.contains_key(&file) {
         let place = s.place();
         if !s.before.as_ref().is_some_and(|b| b.0 == file && b.1 == place) {
             wants.push(Want::Shot(file, place, false));
@@ -57,13 +59,65 @@ fn sharpest(s: &State, i: usize, large: bool) -> Option<&Pixels> {
     Some(full.unwrap_or(if large { &shot.large } else { &shot.small }))
 }
 
+/// What the preview shows: the selected file, or the file that Merge makes.
+fn preview_name(s: &State) -> String {
+    let path = if s.merge() { s.made.first().cloned().flatten() } else { s.files.get(s.selected).cloned() };
+    match (path, s.target) {
+        (Some(p), _) => p.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+        (None, Some(to)) if s.merge() => format!("{}.{}", s.merge_name(), to.exts[0]),
+        _ => "New file".into(),
+    }
+}
+
+/// The seconds and the pages that the slider of the preview goes through. Sound has none.
+fn lengths(s: &State) -> (f64, u32) {
+    if s.merge() {
+        return s.draft.as_ref().map_or((0.0, 0), |d| (if d.loud.is_empty() { d.seconds } else { 0.0 }, d.pages));
+    }
+    s.current_facts().map_or((0.0, 0), |f| (if f.ratio > 0.0 { f.seconds } else { 0.0 }, f.pages))
+}
+
+/// Draws the loudness of the merged sound. The part of the selected file has the accent color.
+fn wave(c: &mut Canvas, s: &State, r: Rect) {
+    let Some(d) = s.draft.as_ref().filter(|d| d.seconds > 0.0) else { return };
+    c.fill(r, small_radius(c), c.t.ink(0.04));
+    let inner = r.inset(8.0, 8.0);
+    let at = |second: f64| inner.x + inner.w * (second / d.seconds).clamp(0.0, 1.0) as f32;
+    let from = d.starts.get(s.selected).copied().unwrap_or(0.0);
+    let to = d.starts.get(s.selected + 1).copied().unwrap_or(d.seconds);
+    let count = (inner.w / 3.0).floor().max(1.0) as usize;
+    for i in 0..count {
+        let part = |i: usize| i * d.loud.len() / count;
+        let loud = d.loud[part(i)..part(i + 1).max(part(i) + 1).min(d.loud.len())].iter().fold(0.0f32, |a, b| a.max(*b));
+        let second = (i as f64 + 0.5) / count as f64 * d.seconds;
+        let h = (loud * inner.h).max(1.5);
+        let color = if second >= from && second < to { c.t.accent.alpha(1.0) } else { c.t.ink(0.34) };
+        c.fill(rect(inner.x + i as f32 * 3.0, inner.y + (inner.h - h) / 2.0, 2.0, h), 1.0, color);
+    }
+    for start in d.starts.iter().skip(1) {
+        c.fill(rect(at(*start) - 0.5, r.y + 3.0, 1.0, r.h - 6.0), 0.0, c.t.ink(0.3));
+    }
+}
+
 /// Draws the selected picture, or says why there is none. With a result, a line divides before and after.
 fn shot(c: &mut Canvas, s: &mut State, hits: &mut Hits, view: Rect, large: bool) {
+    let merge = s.merge();
+    if let Some(d) = s.draft.as_ref().filter(|_| merge) {
+        if let Some(problem) = &d.problem {
+            c.fill(view, small_radius(c), c.t.ink(0.04));
+            return c.paragraph(problem, view.inset(14.0, 12.0), if large { 14.0 } else { 12.0 }, c.t.status(WARM));
+        }
+        if !d.loud.is_empty() {
+            let h = view.h.min(320.0);
+            return wave(c, s, rect(view.x, view.y + (view.h - h) / 2.0, view.w, h));
+        }
+    }
     let mut lens = std::mem::take(&mut s.lens);
     if !large {
         lens.zoom = 1.0;
     }
-    let current = s.before.as_ref().map(|b| &b.0) == s.files.get(s.selected);
+    // The picture of a merge has no file yet.
+    let current = s.before.as_ref().is_some_and(|b| if merge { b.0.as_os_str().is_empty() } else { Some(&b.0) == s.files.get(s.selected) });
     let compare = s.can_compare();
     let pictures = [sharpest(s, 0, large).filter(|_| current), sharpest(s, 1, large).filter(|_| compare)];
     let Some(first) = pictures[0].or(pictures[1]) else {
@@ -88,6 +142,10 @@ fn shot(c: &mut Canvas, s: &mut State, hits: &mut Hits, view: Rect, large: bool)
         if cut.w >= 0.5 {
             c.picture_part(picture, place, shown, cut, radius);
         }
+    }
+    if merge && s.in_pages() {
+        // A white page needs an edge on a light panel.
+        c.stroke(shown, radius, c.t.ink(0.14));
     }
     let only_before = compare && pictures[0].is_some() && pictures[1].is_none();
     s.need_full = need_full;
@@ -132,6 +190,12 @@ fn shot(c: &mut Canvas, s: &mut State, hits: &mut Hits, view: Rect, large: bool)
 fn no_picture(c: &mut Canvas, s: &State, r: Rect, large: bool) {
     let file = s.files.get(s.selected);
     let size = if large { 14.0 } else { 12.0 };
+    if s.merge() {
+        if !s.in_pages() {
+            c.fill(r, small_radius(c), c.t.ink(0.04));
+        }
+        return c.text("Making the preview...", r, Regular, size, Center, c.t.ink(FAINT));
+    }
     if let Some(text) = file.and_then(|f| s.facts.get(f)).and_then(|f| f.text.as_ref()) {
         let inner = r.inset(if large { 24.0 } else { 10.0 }, if large { 20.0 } else { 8.0 });
         c.fill(r, small_radius(c), c.t.ink(0.04));
@@ -149,14 +213,13 @@ fn no_picture(c: &mut Canvas, s: &State, r: Rect, large: bool) {
 
 /// The slider for pages and time. Returns the used height.
 fn place_slider(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, w: f32) -> f32 {
-    let facts = s.files.get(s.selected).and_then(|f| s.facts.get(f));
-    let (seconds, pages) = facts.map_or((0.0, 0), |f| (if f.ratio > 0.0 { f.seconds } else { 0.0 }, f.pages));
+    let (seconds, pages) = lengths(s);
     if seconds <= 0.2 && pages <= 1 {
         return 0.0;
     }
     let place = s.place();
     let (part, now, end) = if pages > 1 {
-        (place / (pages - 1) as f64, format!("{}", place as u32 + 1), format!("of {pages}"))
+        ((place / (pages - 1) as f64).min(1.0), format!("{}", place as u32 + 1), format!("of {pages}"))
     } else {
         (place / seconds, clock(place), format!("of {}", clock(seconds)))
     };
@@ -252,15 +315,27 @@ pub fn details_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect, 
     let facts = file.as_ref().and_then(|f| s.facts.get(f)).cloned();
 
     // Preview.
-    if let Some(file) = &file {
-        title(c, &file.file_name().unwrap_or_default().to_string_lossy(), y);
+    if file.is_some() {
+        title(c, &preview_name(s), y);
         y += 38.0;
         let ratio = facts.as_ref().map_or(1.5, |f| if f.ratio > 0.0 { f.ratio } else { 1.5 });
-        let r = rect(x, y, w, (w / ratio).clamp(90.0, 190.0).round());
+        let picture = s.before.as_ref().and_then(|b| b.2.as_ref()).map_or(ratio, |b| b.small.w as f32 / b.small.h.max(1) as f32);
+        let h = match s.merge_kind().filter(|_| s.merge()) {
+            // The same height for every page, so that nothing below moves while an option changes.
+            Some(Kind::Pages) => 236.0,
+            Some(Kind::Audio) => 96.0,
+            Some(Kind::Video) => (w / picture).clamp(90.0, 236.0),
+            None => (w / ratio).clamp(90.0, 190.0),
+        };
+        let r = rect(x, y, w, h.round());
         let hover = hits.add(r, Hit::Large(true));
         // The large preview covers this one.
         if !s.large {
-            shot(c, s, hits, r, false);
+            let pages = s.merge() && s.in_pages();
+            if pages {
+                c.fill(r, small_radius(c), c.t.ink(0.045));
+            }
+            shot(c, s, hits, if pages { r.inset(10.0, 10.0) } else { r }, false);
         }
         if hover {
             let spot = rect(r.x + r.w - 32.0, r.y + 6.0, 26.0, 26.0);
@@ -333,7 +408,12 @@ pub fn details_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect, 
         divider(c, y);
     }
     let result = s.show_result;
-    segmented(c, hits, x, y + 12.0, &[("Details", !result, Hit::ShowResult(false)), ("Result", result, Hit::ShowResult(true))]);
+    if s.merge() {
+        // The panel is about the new file, and the selected one comes second.
+        segmented(c, hits, x, y + 12.0, &[("Result", result, Hit::ShowResult(true)), ("Selected file", !result, Hit::ShowResult(false))]);
+    } else {
+        segmented(c, hits, x, y + 12.0, &[("Details", !result, Hit::ShowResult(false)), ("Result", result, Hit::ShowResult(true))]);
+    }
     y += 54.0;
     let facts = facts.unwrap_or_default();
     if result && s.merge() {
@@ -434,15 +514,9 @@ fn merge_rows(c: &mut Canvas, s: &State, x: f32, mut y: f32, w: f32) -> f32 {
         return y + 44.0;
     };
     let made = s.made.first().cloned().flatten();
-    let name = match &made {
-        Some(m) => m.file_name().unwrap_or_default().to_string_lossy().into_owned(),
-        None => {
-            format!("{}.{}", s.merge_name(), to.exts[0])
-        }
-    };
-    fact(c, x, w, &mut y, "New file", &name, ink, None);
+    fact(c, x, w, &mut y, "Type", &to.kind(), ink, None);
     match (s.merge_kind(), s.merged_length()) {
-        (Some(crate::engine::merge::Kind::Pages), Some(pages)) => fact(c, x, w, &mut y, "Pages", &format!("About {pages}"), ink, None),
+        (Some(Kind::Pages), Some(pages)) => fact(c, x, w, &mut y, "Pages", &format!("{pages}"), ink, None),
         (Some(_), Some(seconds)) if seconds > 0.0 => fact(c, x, w, &mut y, "Length", &clock(seconds), ink, None),
         _ => {}
     }
@@ -452,7 +526,7 @@ fn merge_rows(c: &mut Canvas, s: &State, x: f32, mut y: f32, w: f32) -> f32 {
     }
     let how = match (&made, s.merge_kind()) {
         (Some(_), _) => s.notes.first().cloned().unwrap_or_default(),
-        (None, Some(crate::engine::merge::Kind::Pages)) => "Text and pictures keep their quality. Pictures and documents become pages first".into(),
+        (None, Some(Kind::Pages)) => "Text and pictures keep their quality. Pictures and documents become pages first".into(),
         (None, _) => "Copied without loss if all files match and no option changes them. Otherwise encoded once".into(),
     };
     if !how.is_empty() {
@@ -687,13 +761,12 @@ pub fn large_preview(c: &mut Canvas, s: &mut State, hits: &mut Hits) {
     let all = rect(0.0, 0.0, c.w, c.h);
     hits.add(rect(0.0, TITLE_HEIGHT, c.w, c.h - TITLE_HEIGHT), Hit::Large(false));
     c.fill(all, 0.0, c.t.base.mix(BLACK, if c.t.dark() { 0.5 } else { 0.08 }).alpha(1.0));
-    let name = s.files.get(s.selected).and_then(|f| f.file_name()).unwrap_or_default().to_string_lossy().into_owned();
-    c.text(&name, rect(20.0, 8.0, c.w - 240.0, 28.0), Medium, 14.0, Left, c.t.ink(TEXT));
+    c.text(&preview_name(s), rect(20.0, 8.0, c.w - 240.0, 28.0), Medium, 14.0, Left, c.t.ink(TEXT));
     let edge = if s.files.len() > 1 { 48.0 } else { 24.0 };
     let w = (c.w - 48.0).min(440.0);
     let x = ((c.w - w) / 2.0).round();
-    let facts = s.files.get(s.selected).and_then(|f| s.facts.get(f));
-    let moves = facts.is_some_and(|f| f.pages > 1 || f.seconds > 0.2 && f.ratio > 0.0);
+    let (seconds, pages) = lengths(s);
+    let moves = pages > 1 || seconds > 0.2;
     let height = 12.0 + if moves { 68.0 } else { 34.0 };
     let bar = rect(x, c.h - height, w, height);
     shot(c, s, hits, rect(edge, TITLE_HEIGHT + 4.0, c.w - edge * 2.0, bar.y - TITLE_HEIGHT - 14.0), true);
