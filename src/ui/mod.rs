@@ -1,5 +1,6 @@
 //! The window: messages, mouse, keyboard and dialogs. Nothing runs while the app is idle.
 
+mod editor;
 mod gallery;
 mod gfx;
 mod loader;
@@ -23,6 +24,8 @@ use state::{
     Find,
     Choice, Draft, Drag, Edit, Leaf, Expected, Hit, Knob, Last, MAX_LENS, Mark, MenuKind, Phase, Setup, State, Status, Task, parse_number, quality_at,
 };
+use crate::engine::ink::Kind;
+use editor::{InkTool, Press};
 use std::cell::RefCell;
 use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
@@ -32,7 +35,10 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::DwmDefWindowProc;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Com::*;
+use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+use windows::Win32::System::Ole::CF_UNICODETEXT;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -601,15 +607,21 @@ impl Ui {
             let sharp = std::mem::take(&mut s.sharp_wants);
             s.sharp.retain(|p, _| sharp.iter().any(|w| w.0 == *p));
             // The first picture after a change also tells the new sizes. Then the others follow, one at a time.
-            let missing = wants.iter().find(|p| s.leaves.get(p).is_none_or(|l| l.id < from));
+            let old = |p: &&u32| s.leaves.get(p).is_none_or(|l| l.id < from);
+            // First the document, then its sharp pages, then the files and the small pages.
+            let mut missing = s.leaf_wants[0].iter().find(old).copied();
+            let few = |w: &&(u32, u32)| s.sharp.get(&w.0).is_none_or(|l| l.id < from || l.limit < w.1);
+            let few = sharp.iter().find(few).filter(|_| missing.is_none()).copied();
+            if missing.is_none() && few.is_none() {
+                missing = s.leaf_wants[1].iter().find(old).copied();
+            }
             let known = s.draft.is_some() && s.leaves.values().any(|l| l.id >= from);
             match missing {
                 None => {
-                    let few = |w: &&(u32, u32)| s.sharp.get(&w.0).is_none_or(|l| l.id < from || l.limit < w.1);
-                    let Some((page, side)) = sharp.iter().find(few) else { return };
-                    (at, limit) = (At::Place(*page as f64), *side);
+                    let Some((page, side)) = few else { return };
+                    (at, limit) = (At::Place(page as f64), side);
                 }
-                Some(p) if known || s.chosen_place.is_some() => at = At::Place(*p as f64),
+                Some(p) if known || s.chosen_place.is_some() => at = At::Place(p as f64),
                 Some(_) => at = At::File(s.selected),
             }
             // A page that left the memory comes again.
@@ -652,7 +664,8 @@ impl Ui {
                     Drawing::Picture(p) if d.pages > 0 => {
                         s.leaves.retain(|n, _| *n < d.pages);
                         let list = if d.limit == loader::LEAF { &mut s.leaves } else { &mut s.sharp };
-                        list.insert(d.place as u32, Leaf { id, limit: d.limit, picture: p });
+                        let small = if d.limit == loader::LEAF { loader::smaller(&p, loader::TINY) } else { Backdrop { w: 0, h: 0, pixels: vec![] } };
+                        list.insert(d.place as u32, Leaf { id, limit: d.limit, picture: p, small });
                         (vec![], None)
                     }
                     Drawing::Picture(p) => (vec![], Some(Shot::new(p))),
@@ -669,6 +682,7 @@ impl Ui {
                     sizes: d.sizes,
                     cells: d.cells,
                     content: d.content,
+                    puts: d.puts,
                     loud,
                     problem: None,
                 });
@@ -754,6 +768,7 @@ impl Ui {
         if !s.large {
             s.lens.zoom = 1.0;
             s.sharp.clear();
+            s.pick_tool(InkTool::Hand);
             s.full = [None, None];
             s.need_full = false;
             self.full_request = usize::MAX;
@@ -1340,7 +1355,7 @@ impl Ui {
             Knob::Place if s.in_pages() => (s.place() + 1.0).to_string(),
             Knob::Place => panel::precise(s.place()),
             Knob::Zoom => (s.lens.zoom * 100.0).round().to_string(),
-            Knob::Split | Knob::Pan | Knob::Edge(_) => return,
+            Knob::Split | Knob::Pan | Knob::Ink | Knob::Edge(_) => return,
         };
         s.edit = Some(Edit { knob, end, text, fresh: true });
         s.caret = true;
@@ -1418,7 +1433,7 @@ impl Ui {
             Knob::Place if pages => s.chosen_place = Some(whole.clamp(1.0, last) - 1.0),
             Knob::Place => s.chosen_place = Some(value.clamp(first, (last - 0.1).max(0.0))),
             Knob::Zoom => s.zoom_look(value as f32 / 100.0, None),
-            Knob::Split | Knob::Pan | Knob::Edge(_) | Knob::Name | Knob::Part => {}
+            Knob::Split | Knob::Pan | Knob::Ink | Knob::Edge(_) | Knob::Name | Knob::Part => {}
         }
     }
 
@@ -1460,6 +1475,7 @@ impl Ui {
         let s = &mut self.state;
         redraw(self.main);
         match knob {
+            Knob::Ink => return s.drag_ink(x, y),
             Knob::Split => return s.lens.split = ((x - s.lens.shown.x) / s.lens.shown.w.max(1.0)).clamp(0.0, 1.0),
             Knob::Pan => {
                 let (from, center, top) = self.pan;
@@ -1519,7 +1535,7 @@ impl Ui {
             }
             Knob::Place => s.chosen_place = Some(if pages { place - 1.0 } else { place.min((last - 0.1).max(0.0)) }),
             Knob::Zoom => s.zoom_look(MAX_LENS.powf(part), None),
-            Knob::Split | Knob::Pan | Knob::Edge(_) | Knob::Name | Knob::Part => {}
+            Knob::Split | Knob::Pan | Knob::Ink | Knob::Edge(_) | Knob::Name | Knob::Part => {}
         }
     }
 
@@ -1537,10 +1553,26 @@ impl Ui {
                 self.save_settings();
                 self.number_changed(num);
             }
+            Knob::Ink => self.state.drop_ink(),
             Knob::Edge(_) => self.save_settings(),
             Knob::Option(_) if self.state.options != self.old_options => self.options_changed(),
             _ => {}
         }
+    }
+
+    /// The mouse goes down on the large preview.
+    fn press_ink(&mut self, lparam: LPARAM) -> Press {
+        let (x, y) = self.point(lparam);
+        let press = self.state.press_ink(x, y);
+        if press == Press::Held {
+            self.drag = Some((Knob::Ink, Rect::default()));
+        }
+        if self.state.editor.typing.is_some() {
+            self.state.caret = true;
+            unsafe { SetTimer(Some(self.main), CARET_TIMER, GetCaretBlinkTime().clamp(200, 2000), None) };
+        }
+        redraw(self.main);
+        press
     }
 
     fn hold_slider(&mut self, knob: Knob, lparam: LPARAM) {
@@ -1619,6 +1651,12 @@ impl Ui {
                 self.state.outdate();
             }
             Hit::Turn(_) | Hit::ResetMerge => {}
+            Hit::Ink(tool) => self.state.pick_tool(tool),
+            Hit::InkColor(color) => self.state.set_ink_color(color),
+            Hit::InkSize(size) => self.state.set_ink_size(size),
+            Hit::InkMenu => self.state.editor.menu = !self.state.editor.menu,
+            Hit::InkUndo => self.state.undo_ink(false),
+            Hit::Thumb(page) => self.state.chosen_place = Some(page as f64),
             Hit::ShowResult(on) => self.state.show_result = on,
             Hit::Fold(tool) => {
                 let flag = state::fold_flag(tool);
@@ -1847,6 +1885,30 @@ impl Ui {
             }
             return None;
         }
+        if self.state.editor.typing.is_some() {
+            if key == VK_ESCAPE {
+                self.state.finish_text();
+                redraw(self.main);
+            } else if key == VK_V && pressed.ctrl && !pressed.alt {
+                let text = clipboard_text(self.main).replace("\r\n", "\n");
+                self.state.type_text(|t| t.extend(text.chars().filter(|c| *c == '\n' || !c.is_control()).take(5000)));
+                redraw(self.main);
+            }
+            return None;
+        }
+        if self.state.edits() && self.state.menu.is_none() && self.state.page.is_none() {
+            let undo = pressed.ctrl && !pressed.alt && key == VK_Z;
+            if undo || pressed.ctrl && !pressed.alt && key == VK_Y {
+                self.state.undo_ink(!undo || pressed.shift);
+                redraw(self.main);
+                return None;
+            }
+            if key == VK_ESCAPE && (self.state.editor.tool != InkTool::Hand || self.state.editor.menu) {
+                self.state.pick_tool(InkTool::Hand);
+                redraw(self.main);
+                return None;
+            }
+        }
         let (found, row) = self.state.settings.keys.find(pressed).map_or((None, 0), |(a, row)| (Some(a), row));
         let bare = !pressed.ctrl && !pressed.alt;
         if self.state.menu.is_some() {
@@ -1907,6 +1969,11 @@ impl Ui {
                     VK_HOME => f32::MIN,
                     _ => f32::MAX,
                 });
+                self.redraw();
+            }
+            _ if bare && self.state.edits() && editor::TOOLS.iter().any(|t| t.about().2 as u16 == key.0) => {
+                let tool = editor::TOOLS.into_iter().find(|t| t.about().2 as u16 == key.0)?;
+                self.state.pick_tool(tool);
                 self.redraw();
             }
             VK_OEM_PLUS | VK_ADD if self.state.large => self.zoom_look(1),
@@ -1983,6 +2050,18 @@ impl Ui {
     }
 
     fn type_char(&mut self, c: char) {
+        if self.state.editor.typing.is_some() {
+            self.state.type_text(|t| match c {
+                '\u{8}' => drop(t.pop()),
+                // Ctrl+Backspace deletes the last word.
+                '\u{7F}' => t.truncate(t.trim_end().rfind(char::is_whitespace).map_or(0, |i| i + 1)),
+                '\r' | '\n' => t.push('\n'),
+                c if !c.is_control() => t.push(c),
+                _ => {}
+            });
+            self.state.caret = true;
+            return redraw(self.main);
+        }
         if let Some(edit) = &mut self.state.edit {
             let size = edit.knob == Knob::Option(Control::Goal) && "kKmMbB".contains(c);
             let (known, longest) = match edit.knob {
@@ -2040,6 +2119,7 @@ impl Ui {
     }
 
     fn start(&mut self) {
+        self.state.finish_text();
         let Some(plan) = self.plan().filter(|_| self.state.can_start()) else { return };
         self.guess.1.store(true, Ordering::Relaxed);
         self.guess.0 += 1;
@@ -2056,7 +2136,10 @@ impl Ui {
         state.after = None;
         state.full[1] = None;
         let before = state.batch.iter().filter_map(|i| state.sizes.get(*i)).sum();
-        let (items, name) = (state.merge_items(), state.name.clone());
+        let (mut items, name) = (state.merge_items(), state.name.clone());
+        for item in &mut items {
+            item.inks = state.editor.inks.iter().filter(|i| i.0 == item.path).map(|i| i.1.clone()).collect();
+        }
         self.drafts.stop();
         // After the merge the preview is drawn again, in case this stopped it.
         self.drafted = None;
@@ -2364,6 +2447,27 @@ fn pick(hwnd: HWND, filter: Option<(&str, Vec<&str>)>, many: bool) -> Result<Vec
     }
 }
 
+/// The text on the clipboard, or nothing.
+fn clipboard_text(hwnd: HWND) -> String {
+    unsafe {
+        if OpenClipboard(Some(hwnd)).is_err() {
+            return String::new();
+        }
+        let mut text = String::new();
+        if let Ok(data) = GetClipboardData(CF_UNICODETEXT.0 as u32) {
+            let memory = HGLOBAL(data.0);
+            let start = GlobalLock(memory) as *const u16;
+            if !start.is_null() {
+                let all = std::slice::from_raw_parts(start, GlobalSize(memory) / 2);
+                text = String::from_utf16_lossy(all.split(|c| *c == 0).next().unwrap_or(&[]));
+                let _ = GlobalUnlock(memory);
+            }
+        }
+        let _ = CloseClipboard();
+        text
+    }
+}
+
 unsafe fn dropped_files(drop: HDROP) -> Vec<PathBuf> {
     unsafe {
         let mut paths = vec![];
@@ -2478,6 +2582,16 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
             }
             WM_SETCURSOR if lparam.0 as u16 as u32 == HTCLIENT => {
                 let edge = with(|ui| matches!(ui.hover[0], Hit::Slide(Knob::Edge(_))));
+                let tool = with(|ui| ui.state.editor.tool).filter(|_| with(|ui| ui.hover[0] == Hit::Look && ui.state.edits()) == Some(true));
+                let own = match tool {
+                    Some(InkTool::Draw(Kind::Text)) => Some(IDC_IBEAM),
+                    Some(InkTool::Draw(_) | InkTool::Eraser) => Some(IDC_CROSS),
+                    _ => None,
+                };
+                if let Some(Ok(cursor)) = own.map(|c| LoadCursorW(None, c)) {
+                    SetCursor(Some(cursor));
+                    return LRESULT(1);
+                }
                 if edge == Some(true) && let Ok(cursor) = LoadCursorW(None, IDC_SIZEWE) {
                     SetCursor(Some(cursor));
                     return LRESULT(1);
@@ -2516,7 +2630,11 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                 let held = with(|ui| {
                     let knob = match hit? {
                         Hit::Slide(knob) => knob,
-                        Hit::Look => Knob::Pan,
+                        Hit::Look => match ui.press_ink(lparam) {
+                            Press::Pan => Knob::Pan,
+                            Press::Held => return Some(()),
+                            Press::Done => return None,
+                        },
                         hit => return ui.hold(hit, lparam).then_some(()),
                     };
                     ui.hold_slider(knob, lparam);
@@ -2560,6 +2678,9 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                         ui.state.find.scroll -= delta * view::FOUND * 2.0;
                     } else if ui.state.page.is_some() {
                         ui.state.page_scroll = (ui.state.page_scroll - delta * 90.0).clamp(0.0, ui.state.page_room);
+                    } else if ui.state.large && ui.state.editor.side.contains(x, y) {
+                        let e = &mut ui.state.editor;
+                        e.side_at = (e.side_at - delta * 110.0).clamp(0.0, e.side_room);
                     } else if ui.state.large {
                         // While the mouse holds the picture or the line, the wheel would move it away.
                         if ui.drag.is_none() {
@@ -2615,7 +2736,7 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
             WM_TIMER if wparam.0 == CARET_TIMER => {
                 with(|ui| {
                     ui.state.caret = !ui.state.caret;
-                    if ui.state.edit.is_some() {
+                    if ui.state.edit.is_some() || ui.state.editor.typing.is_some() {
                         redraw(hwnd);
                     } else if ui.state.menu.is_some() {
                         redraw(ui.popup);

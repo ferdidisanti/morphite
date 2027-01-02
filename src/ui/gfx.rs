@@ -1,5 +1,6 @@
 //! Drawing with Direct2D on the CPU. No GPU device is created, which keeps memory use low.
 
+use crate::engine::ink::{Matrix, Seg, moved};
 use std::collections::HashMap;
 use windows::Win32::Foundation::{COLORREF, HWND, RECT};
 use windows::Win32::Graphics::Direct2D::Common::*;
@@ -359,6 +360,50 @@ impl Canvas<'_> {
         for p in points.windows(2) {
             unsafe { self.target.DrawLine(point(p[0]), point(p[1]), self.paint(c), width, &self.gfx.round) };
         }
+    }
+
+    /// Draws an outline after `m` moved it: filled, or as a line with this width.
+    pub fn outline(&self, segs: &[Seg], m: Matrix, width: Option<f32>, c: Color) {
+        let at = |p| {
+            let (x, y) = moved(m, p);
+            Vector2 { X: x, Y: y }
+        };
+        let draw = || -> Result<()> {
+            unsafe {
+                let shape = self.gfx.d2d.CreatePathGeometry()?;
+                let sink = shape.Open()?;
+                sink.SetFillMode(D2D1_FILL_MODE_WINDING);
+                let mut open = false;
+                for seg in segs {
+                    match *seg {
+                        Seg::Move(p) => {
+                            if open {
+                                sink.EndFigure(D2D1_FIGURE_END_OPEN);
+                            }
+                            sink.BeginFigure(at(p), if width.is_none() { D2D1_FIGURE_BEGIN_FILLED } else { D2D1_FIGURE_BEGIN_HOLLOW });
+                            open = true;
+                        }
+                        Seg::Line(p) if open => sink.AddLine(at(p)),
+                        Seg::Curve(a, b, c) if open => sink.AddBezier(&D2D1_BEZIER_SEGMENT { point1: at(a), point2: at(b), point3: at(c) }),
+                        Seg::Close if open => {
+                            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                            open = false;
+                        }
+                        _ => {}
+                    }
+                }
+                if open {
+                    sink.EndFigure(D2D1_FIGURE_END_OPEN);
+                }
+                sink.Close()?;
+                match width {
+                    Some(w) => self.target.DrawGeometry(&shape, self.paint(c), w, &self.gfx.round),
+                    None => self.target.FillGeometry(&shape, self.paint(c), None),
+                }
+                Ok(())
+            }
+        };
+        let _ = draw();
     }
 
     pub fn circle(&self, x: f32, y: f32, radius: f32, c: Color) {

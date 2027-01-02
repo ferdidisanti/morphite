@@ -222,6 +222,8 @@ pub fn main_window(c: &mut Canvas, s: &mut State, maximized: bool, hits: &mut Hi
     s.leaf_wants = [vec![], vec![]];
     s.sharp_wants.clear();
     s.scroll.area = Rect::default();
+    s.editor.side = Rect::default();
+    s.editor.pages.clear();
 
     // Without room for both sides, the details stay.
     let details = s.settings.on(Flag::Panel) && c.w >= PANEL_MIN + CENTER;
@@ -309,6 +311,9 @@ pub fn tip_text(s: &State, hit: Hit) -> Option<String> {
         Hit::Forget(_) | Hit::RemoveFile(_) => ("Take off the list", None),
         Hit::Start if s.can_start() => (tool_verb(s.tool), Some(Action::Convert)),
         Hit::Turn(_) => ("Turn right", None),
+        Hit::Ink(tool) => return Some(format!("{}  ({})", tool.about().0, tool.about().2)),
+        Hit::InkMenu => ("Color and size", None),
+        Hit::InkUndo => return Some("Undo  (Ctrl+Z)".into()),
         Hit::Stop => ("Cancel", Some(Action::Cancel)),
         _ => return None,
     };

@@ -5,6 +5,7 @@ use super::loader::{Shot, Want};
 use super::view::{ROW, list_area};
 use crate::engine::options::{self, Axis, Control, Options, Sizes};
 use crate::engine::parts::Part;
+use super::editor::{Editor, InkTool};
 use crate::engine::preview::{Facts, Pixels};
 use crate::engine::merge::{self, Kind};
 use crate::engine::{media, pages};
@@ -72,6 +73,14 @@ pub enum Hit {
     Record(Action),
     /// The picture in the large preview.
     Look,
+    /// A tool, a color and a size for the drawings, and what opens the colors.
+    Ink(InkTool),
+    InkColor(u32),
+    InkSize(usize),
+    InkMenu,
+    InkUndo,
+    /// A small page at the side of the large preview.
+    Thumb(usize),
     /// Changes the zoom of the large preview. 0 shows the whole picture.
     LookZoom(i32),
     /// Opens or closes the large preview.
@@ -118,6 +127,8 @@ pub enum Knob {
     Split,
     /// The place of the enlarged picture.
     Pan,
+    /// The drawing that the mouse makes.
+    Ink,
     /// The name of the merged file. This one and the next are text, not sliders.
     Name,
     /// The pages or the time that Merge takes from the selected file.
@@ -313,6 +324,8 @@ pub struct Draft {
     pub sizes: Vec<(f32, f32)>,
     pub cells: Vec<Vec<[f32; 4]>>,
     pub content: usize,
+    /// The pages of the files on each new page.
+    pub puts: Vec<Vec<pages::Put>>,
     /// The loudness over time, for a sound.
     pub loud: Vec<f32>,
     pub problem: Option<String>,
@@ -323,6 +336,8 @@ pub struct Leaf {
     pub id: usize,
     pub limit: u32,
     pub picture: Pixels,
+    /// The same for the small pages at the side.
+    pub small: Pixels,
 }
 
 /// The merged PDF in the details panel or in the large preview, as a document that scrolls.
@@ -365,10 +380,7 @@ pub const MERGE_NUMS: [Num; 16] = [
     Num::MergeFade,
     Num::MergeSound,
 ];
-pub const MERGE_FLAGS: [Flag; 7] = [
-    Flag::MergeBookmarks,
-    Flag::MergeContents,
-    Flag::MergeEven,
+pub const MERGE_FLAGS: [Flag; 4] = [
     Flag::MergeChapters,
     Flag::MergeLevel,
     Flag::MergeMute,
@@ -489,6 +501,8 @@ pub struct State {
     /// The pages that need more pixels, with the longest side.
     pub sharp_wants: Vec<(u32, u32)>,
     pub scroll: Scroll,
+    /// The drawings on the merged PDF and their tools.
+    pub editor: Editor,
     pub options: Options,
     /// The file that the right sidebar shows, as a position in `files`.
     pub selected: usize,
@@ -752,6 +766,7 @@ impl State {
             leaves: HashMap::new(),
             leaf_wants: [vec![], vec![]],
             sharp: HashMap::new(),
+            editor: Editor::default(),
             sharp_wants: vec![],
             scroll: Scroll::default(),
             options: Options::default(),
@@ -987,7 +1002,7 @@ impl State {
 
     /// The files of the merge with the wishes of the user.
     pub fn merge_items(&self) -> Vec<merge::Item> {
-        let item = |(i, f): (usize, &PathBuf)| merge::Item { path: f.clone(), part: self.part(i).0.into(), turn: self.part(i).1 };
+        let item = |(i, f): (usize, &PathBuf)| merge::Item { path: f.clone(), part: self.part(i).0.into(), turn: self.part(i).1, inks: vec![] };
         self.files.iter().enumerate().map(item).collect()
     }
 
@@ -1092,12 +1107,7 @@ impl State {
             let count = |(i, f): (usize, &&Facts)| pages::pick(self.part(i).0, f.pages.max(1) as usize).map_or(0, |p| p.len());
             let counts: Vec<usize> = facts.iter().enumerate().map(count).collect();
             let layout = pages::Layout { sheet: self.sheet(), ..pages::Layout::new(set) };
-            if !layout.even {
-                return Some(counts.iter().sum::<usize>().div_ceil(layout.sheet) as f64 + layout.contents as u8 as f64);
-            }
-            let sheets: Vec<usize> = counts.iter().map(|n| n.div_ceil(layout.sheet)).collect();
-            let backs: usize = sheets.iter().take(sheets.len() - 1).map(|n| n % 2).sum();
-            return Some((sheets.iter().sum::<usize>() + backs + if layout.contents { 2 } else { 0 }) as f64);
+            return Some(counts.iter().sum::<usize>().div_ceil(layout.sheet) as f64);
         }
         let length = |(i, f): (usize, &&Facts)| media::time_part(self.part(i).0, f.seconds).map_or(0.0, |(a, b)| b - a);
         let sum: f64 = facts.iter().enumerate().map(length).sum();
@@ -1248,6 +1258,9 @@ impl State {
         self.guess_reached = None;
         self.facts.retain(|p, _| self.files.contains(p));
         self.parts.retain(|p, _| self.files.contains(p));
+        self.finish_text();
+        self.editor.inks.retain(|i| self.files.contains(&i.0));
+        self.editor.forget();
         if self.files.is_empty() {
             self.name.clear();
         }

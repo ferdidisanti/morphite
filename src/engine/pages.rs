@@ -1,6 +1,7 @@
-//! Joins the pages of several PDFs under one page tree: which pages, on what paper, with bookmarks and numbers.
+//! Joins the pages of several PDFs under one page tree: which pages, on what paper, with numbers and drawings.
 
-use crate::settings::{Flag, Num, Settings};
+use super::ink::{self, Ink, Matrix, both};
+use crate::settings::{Num, Settings};
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream};
 use std::collections::{HashMap, HashSet};
 
@@ -26,10 +27,6 @@ pub struct Layout {
     /// 0 has no page numbers, then left, middle and right at the bottom, the same at the top,
     /// and then halfway up at the left and the right side.
     pub numbers: usize,
-    pub bookmarks: bool,
-    pub contents: bool,
-    /// Every file starts on the front of a sheet.
-    pub even: bool,
 }
 
 /// The number of pages on a sheet for a wish. An odd number leaves a hole, so it becomes the next even one.
@@ -81,9 +78,6 @@ impl Layout {
             margin: s.num(Num::MergeMargin) as f64 * MM,
             sheet: full_sheet(num(Num::MergeSheet)),
             numbers: num(Num::MergeNumbers),
-            bookmarks: s.on(Flag::MergeBookmarks),
-            contents: s.on(Flag::MergeContents),
-            even: s.on(Flag::MergeEven),
         }
     }
 
@@ -134,12 +128,14 @@ impl Layout {
 
 pub struct Source {
     pub doc: Document,
-    /// The name of the file without its ending, for the bookmarks.
+    /// The name of the file without its ending, for messages.
     pub name: String,
     /// The pages to use, such as "1-3, 8". Empty uses all.
     pub part: String,
     /// Quarter turns to the right.
     pub turn: i32,
+    /// What the user drew on the pages.
+    pub inks: Vec<Ink>,
 }
 
 /// Reads a choice of pages such as "1-3, 8, 12-". Returns places from 0. "5-1" goes backwards.
@@ -172,13 +168,25 @@ pub fn pick(text: &str, count: usize) -> Result<Vec<usize>, String> {
 struct Page {
     id: ObjectId,
     file: usize,
-    blank: bool,
 }
 
 struct Mark {
     level: usize,
     title: Object,
     dest: Vec<Object>,
+}
+
+/// Where a page of a file is on a page of the new file.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Put {
+    pub file: usize,
+    /// The page of the file, from 0.
+    pub page: usize,
+    /// From points on the page of the file, before the user turned it, to points on the new page.
+    /// Both count from the upper left corner.
+    pub m: Matrix,
+    /// The width and the height of the page of the file.
+    pub size: (f32, f32),
 }
 
 pub struct Joined {
@@ -191,6 +199,8 @@ pub struct Joined {
     /// With several pages on a sheet: where the pages of each file are on the sheet where it starts,
     /// as left, top, width and height from 0 to 1.
     pub cells: Vec<Vec<[f32; 4]>>,
+    /// The pages of the files on each new page.
+    pub puts: Vec<Vec<Put>>,
     /// The pages before they share sheets.
     pub content: usize,
 }
@@ -200,8 +210,9 @@ pub fn join(sources: Vec<Source>, layout: &Layout) -> Result<Joined, String> {
     let mut out = Document::with_version("1.7");
     let mut lists: Vec<Vec<ObjectId>> = vec![];
     let mut old: HashSet<ObjectId> = HashSet::new();
-    let mut names = vec![];
     let mut marks: Vec<Vec<Mark>> = vec![];
+    // The place of each chosen page in its file, the turn of the file, and its drawings.
+    let mut own: Vec<(Vec<usize>, i32, Vec<Ink>)> = vec![];
     let failed = |name: &str| {
         let name = name.to_string();
         move |e: lopdf::Error| format!("Cannot join the pages of {name}: {e}")
@@ -214,9 +225,7 @@ pub fn join(sources: Vec<Source>, layout: &Layout) -> Result<Joined, String> {
         let named = named(&src.doc);
         fix_links(&mut src.doc, &ids, &named);
         let mut found = vec![];
-        if layout.bookmarks {
-            outline(&src.doc, &named, &mut found);
-        }
+        outline(&src.doc, &named, &mut found);
         out.max_id = out.max_id.max(src.doc.max_id);
         for (id, object) in src.doc.objects {
             // The old catalogs and page trees are replaced. Outlines point into them.
@@ -226,11 +235,11 @@ pub fn join(sources: Vec<Source>, layout: &Layout) -> Result<Joined, String> {
         }
         lists.push(picked.iter().map(|i| ids[*i]).collect());
         old.extend(ids);
-        names.push(src.name);
+        own.push((picked, src.turn, src.inks));
         marks.push(found);
     }
 
-    let mut pages: Vec<Page> = lists.iter().enumerate().flat_map(|(file, l)| l.iter().map(move |id| Page { id: *id, file, blank: false })).collect();
+    let mut pages: Vec<Page> = lists.iter().enumerate().flat_map(|(file, l)| l.iter().map(move |id| Page { id: *id, file })).collect();
     let began: Vec<Option<ObjectId>> = lists.iter().map(|l| l.first().copied()).collect();
     let broken = |e: lopdf::Error| format!("Cannot join the pages: {e}");
     // A page can appear twice. The second one needs its own object.
@@ -244,6 +253,16 @@ pub fn join(sources: Vec<Source>, layout: &Layout) -> Result<Joined, String> {
     for id in old.difference(&used) {
         out.objects.remove(id);
     }
+
+    // The way from each page of a file to the page as it is stored.
+    let from: Vec<(ObjectId, usize, usize, Matrix, (f64, f64))> = pages
+        .iter()
+        .zip(own.iter().flat_map(|o| o.0.iter().copied()))
+        .map(|(p, page)| {
+            let (m, size) = stored(&out, p.id, own[p.file].1);
+            (p.id, p.file, page, m, size)
+        })
+        .collect();
 
     let mut moves: HashMap<ObjectId, Move> = HashMap::new();
     let mut cells: Vec<Cell> = vec![];
@@ -259,31 +278,34 @@ pub fn join(sources: Vec<Source>, layout: &Layout) -> Result<Joined, String> {
         }
     }
 
-    // Blank backs, so that every file starts on the front of a sheet.
-    let mut starts: Vec<Option<ObjectId>> = vec![None; names.len()];
-    let mut last = usize::MAX;
-    let mut spaced: Vec<Page> = vec![];
-    for page in pages {
-        if layout.even && page.file != last && spaced.len() % 2 == 1 {
-            let (w, h) = shown(&out, spaced[spaced.len() - 1].id);
-            let id = out.add_object(new_page(w, h));
-            spaced.push(Page { id, file: last, blank: true });
+    let mut puts: Vec<Vec<Put>> = vec![vec![]; pages.len()];
+    let places: HashMap<ObjectId, usize> = pages.iter().enumerate().map(|(i, p)| (p.id, i)).collect();
+    let mut drawn: HashMap<ObjectId, String> = HashMap::new();
+    for (id, file, page, m, size) in from {
+        let go = moves.get(&id);
+        let to = go.and_then(|g| g.to).unwrap_or(id);
+        let m = go.map_or(m, |g| both(m, g.m));
+        for ink in own[file].2.iter().filter(|i| i.page == page) {
+            *drawn.entry(to).or_default() += &ink.commands(m);
         }
-        last = page.file;
-        starts[page.file].get_or_insert(page.id);
-        spaced.push(page);
+        if let Some(i) = places.get(&to) {
+            puts[*i].push(Put { file, page, m: both(m, seen(&out, to)), size: (size.0 as f32, size.1 as f32) });
+        }
     }
-    let mut pages = spaced;
+    if !drawn.is_empty() {
+        let mut look = Dictionary::new();
+        look.set("Type", "ExtGState");
+        look.set("CA", 0.4);
+        let look = out.add_object(look);
+        for (id, commands) in drawn {
+            wrap(&mut out, id, "q\n".into(), format!("\nQ\n{commands}")).map_err(broken)?;
+            add_resource(&mut out, id, b"ExtGState", "MorphiteMarker", look).map_err(broken)?;
+        }
+    }
 
-    if layout.contents {
-        let size = layout.fixed(false).unwrap_or(layout.facing(PAPERS[0]));
-        let mut front = contents(&mut out, &names, &starts, &pages, size, layout.even);
-        front.append(&mut pages);
-        pages = front;
-    }
     if layout.numbers > 0 {
         let font = font(&mut out);
-        for (i, page) in pages.iter().enumerate().filter(|(_, p)| !p.blank) {
+        for (i, page) in pages.iter().enumerate() {
             number(&mut out, page.id, i + 1, layout, font).map_err(broken)?;
         }
     }
@@ -304,21 +326,11 @@ pub fn join(sources: Vec<Source>, layout: &Layout) -> Result<Joined, String> {
     let mut root = Dictionary::new();
     root.set("Type", "Catalog");
     root.set("Pages", tree);
-    if layout.bookmarks {
-        let mut all = vec![];
-        for ((name, start), own) in names.iter().zip(&starts).zip(marks) {
-            let Some(start) = *start else { continue };
-            all.push(Mark { level: 0, title: text(name), dest: top_of(&out, start) });
-            for mut mark in own {
-                if mend(&mut mark.dest, &alive, &moves) {
-                    mark.level += 1;
-                    all.push(mark);
-                }
-            }
-        }
-        if let Some(id) = write_outline(&mut out, all) {
-            root.set("Outlines", id);
-        }
+    // The bookmarks of the files stay, as long as their pages do.
+    let mut all: Vec<Mark> = marks.into_iter().flatten().collect();
+    all.retain_mut(|m| mend(&mut m.dest, &alive, &moves));
+    if let Some(id) = write_outline(&mut out, all) {
+        root.set("Outlines", id);
     }
     let catalog = out.add_object(root);
     out.trailer.set("Root", catalog);
@@ -331,9 +343,9 @@ pub fn join(sources: Vec<Source>, layout: &Layout) -> Result<Joined, String> {
         pages.iter().position(|p| p.id == id)
     };
     let starts: Vec<usize> = began.iter().map(|id| start(id).unwrap_or(0)).collect();
-    let own = |(file, start): (usize, &usize)| cells.iter().filter(|c| c.file == file && c.sheet == pages[*start].id).map(|c| c.place).collect();
-    let cells = starts.iter().enumerate().map(own).collect();
-    Ok(Joined { doc: out, pages: pages.len(), starts, sizes, cells, content })
+    let on_sheet = |(file, start): (usize, &usize)| cells.iter().filter(|c| c.file == file && c.sheet == pages[*start].id).map(|c| c.place).collect();
+    let cells = starts.iter().enumerate().map(on_sheet).collect();
+    Ok(Joined { doc: out, pages: pages.len(), starts, sizes, cells, puts, content })
 }
 
 // One page alone, for the preview.
@@ -534,6 +546,36 @@ struct Move {
     k: f64,
     x: f64,
     y: f64,
+    /// The whole way, also with a turn.
+    m: Matrix,
+}
+
+/// The way from a point on a page of a file, before the user turned it, to the page as it is stored.
+/// Also gives the size of that page.
+fn stored(doc: &Document, id: ObjectId, turn: i32) -> (Matrix, (f64, f64)) {
+    let (box_, turns, unit) = shape(doc, id);
+    let turns = (turns - turn as i64).rem_euclid(4);
+    let (w, h) = if turns % 2 == 1 { (box_.3, box_.2) } else { (box_.2, box_.3) };
+    // The upright page counts from its lower left corner.
+    let up = [1.0 / unit, 0.0, 0.0, -1.0 / unit, 0.0, h];
+    (both(up, ink::inverse(upright(box_, turns))), (w * unit, h * unit))
+}
+
+/// The way from a page as it is stored to the page as a reader shows it, from its upper left corner.
+fn seen(doc: &Document, id: ObjectId) -> Matrix {
+    let (box_, turns, unit) = shape(doc, id);
+    let h = if turns % 2 == 1 { box_.2 } else { box_.3 };
+    both(upright(box_, turns), [unit, 0.0, 0.0, -unit, 0.0, h * unit])
+}
+
+/// Gives a page one more resource, such as a font.
+fn add_resource(doc: &mut Document, id: ObjectId, kind: &[u8], name: &str, object: ObjectId) -> Res<()> {
+    let mut resources = own_dictionary(doc, id, b"Resources");
+    let mut list = resources.get_deref(kind, doc).ok().and_then(|o| o.as_dict().ok().cloned()).unwrap_or_default();
+    list.set(name, object);
+    resources.set(kind, list);
+    doc.get_dictionary_mut(id)?.set("Resources", resources);
+    Ok(())
 }
 
 /// Puts a page on its paper. The page keeps its text, its links and its turn.
@@ -552,7 +594,7 @@ fn place(doc: &mut Document, id: ObjectId, layout: &Layout, first: f64) -> Res<M
         page.remove(key);
     }
     page.set("MediaBox", vec![0.into(), 0.into(), pw.into(), ph.into()]);
-    let go = Move { to: None, k, x: dx, y: dy };
+    let go = Move { to: None, k, x: dx, y: dy, m: [k, 0.0, 0.0, k, dx, dy] };
     for note in annotations(doc, id) {
         let Ok(note) = doc.get_dictionary_mut(note) else { continue };
         for key in [&b"Rect"[..], b"QuadPoints", b"Vertices", b"L"] {
@@ -641,11 +683,7 @@ fn share_sheets(
     let mut sheets = vec![];
     let mut from = 0;
     while from < pages.len() {
-        let mut to = (from + layout.sheet).min(pages.len());
-        // For two-sided printing a file never shares a sheet with the next one.
-        if layout.even {
-            to = (from + 1..to).find(|i| pages[*i].file != pages[from].file).unwrap_or(to);
-        }
+        let to = (from + layout.sheet).min(pages.len());
         let group = &pages[from..to];
         from = to;
         let (vw, vh) = shown(doc, group[0].id);
@@ -683,7 +721,7 @@ fn share_sheets(
             drawn += &format!("q {:.6} {:.6} {:.6} {:.6} {:.4} {:.4} cm /P{i} Do Q\n", m[0] * k, m[1] * k, m[2] * k, m[3] * k, m[4] * k + x, m[5] * k + y);
             let form = as_form(doc, page.id, box_)?;
             forms.set(format!("P{i}"), form);
-            moves.insert(page.id, Move { to: Some(id), k: 0.0, x: 0.0, y: ph });
+            moves.insert(page.id, Move { to: Some(id), k: 0.0, x: 0.0, y: ph, m: [m[0] * k, m[1] * k, m[2] * k, m[3] * k, m[4] * k + x, m[5] * k + y] });
         }
         let content = stream(doc, drawn);
         let mut resources = Dictionary::new();
@@ -790,102 +828,10 @@ fn number(doc: &mut Document, id: ObjectId, n: usize, layout: &Layout, font: Obj
         m[0], m[1], m[2], m[3], m[4], m[5]
     );
     wrap(doc, id, "q\n".into(), after)?;
-    let mut resources = own_dictionary(doc, id, b"Resources");
-    let mut fonts = resources.get_deref(b"Font", doc).ok().and_then(|o| o.as_dict().ok().cloned()).unwrap_or_default();
-    fonts.set("MorphiteNumber", font);
-    resources.set("Font", fonts);
-    doc.get_dictionary_mut(id)?.set("Resources", resources);
-    Ok(())
-}
-
-/// Text for the bytes of a WinAnsi font. Letters that the font lacks become a question mark.
-fn ansi(text: &str) -> Vec<u8> {
-    let byte = |c: char| match c {
-        ' '..='~' | '\u{A0}'..='\u{FF}' => c as u32 as u8,
-        '\u{20AC}' => 0x80,
-        '\u{2026}' => 0x85,
-        '\u{2018}' => 0x91,
-        '\u{2019}' => 0x92,
-        '\u{201C}' => 0x93,
-        '\u{201D}' => 0x94,
-        '\u{2022}' => 0x95,
-        '\u{2013}' => 0x96,
-        '\u{2014}' => 0x97,
-        _ => b'?',
-    };
-    text.chars().map(byte).collect()
-}
-
-/// Makes the pages with the list of files. Each line is a link to its file.
-fn contents(doc: &mut Document, names: &[String], starts: &[Option<ObjectId>], pages: &[Page], (w, h): (f64, f64), even: bool) -> Vec<Page> {
-    const LINE: f64 = 24.0;
-    const SIDE: f64 = 56.0;
-    let font = font(doc);
-    let rows: Vec<(&String, ObjectId)> = names.iter().zip(starts).filter_map(|(n, s)| Some((n, (*s)?))).collect();
-    let each = (((h - 170.0) / LINE) as usize).max(1);
-    let sheets = rows.len().div_ceil(each);
-    let blank = even && sheets % 2 == 1;
-    let front = sheets + blank as usize;
-    let hex = |t: &[u8]| t.iter().map(|b| format!("{b:02X}")).collect::<String>();
-    let mut made = vec![];
-    for (s, part) in rows.chunks(each).enumerate() {
-        let mut drawn = String::from("0.1 g\n");
-        if s == 0 {
-            drawn += &format!("BT /F 22 Tf {SIDE} {:.2} Td (Contents) Tj ET\n", h - 80.0);
-        }
-        let mut links = vec![];
-        for (i, (name, start)) in part.iter().enumerate() {
-            let y = h - 120.0 - i as f64 * LINE;
-            let page = (front + pages.iter().position(|p| p.id == *start).unwrap_or(0) + 1).to_string();
-            let room = ((w - 2.0 * SIDE - 50.0) / (11.0 * 0.56)) as usize;
-            let mut title = ansi(name);
-            if title.len() > room {
-                title.truncate(room.saturating_sub(1));
-                title.push(0x85);
-            }
-            drawn += &format!("BT /F 11 Tf {SIDE} {y:.2} Td <{}> Tj ET\n", hex(&title));
-            drawn += &format!("BT /F 11 Tf {:.2} {y:.2} Td ({page}) Tj ET\n", w - SIDE - page.len() as f64 * 11.0 * 0.556);
-            drawn += &format!("0.8 G 0.5 w {SIDE} {:.2} m {:.2} {:.2} l S\n", y - 7.0, w - SIDE, y - 7.0);
-            let mut link = Dictionary::new();
-            link.set("Type", "Annot");
-            link.set("Subtype", "Link");
-            link.set("Rect", vec![SIDE.into(), (y - 7.0).into(), (w - SIDE).into(), (y + LINE - 7.0).into()]);
-            link.set("Border", vec![0.into(), 0.into(), 0.into()]);
-            link.set("Dest", top_of(doc, *start));
-            links.push(Object::Reference(doc.add_object(link)));
-        }
-        let mut fonts = Dictionary::new();
-        fonts.set("F", font);
-        let mut resources = Dictionary::new();
-        resources.set("Font", fonts);
-        let mut page = new_page(w, h);
-        page.set("Resources", resources);
-        page.set("Contents", stream(doc, drawn));
-        page.set("Annots", links);
-        made.push(Page { id: doc.add_object(page), file: usize::MAX, blank: false });
-    }
-    if blank {
-        made.push(Page { id: doc.add_object(new_page(w, h)), file: usize::MAX, blank: true });
-    }
-    made
+    add_resource(doc, id, b"Font", "MorphiteNumber", font)
 }
 
 // Links and bookmarks.
-
-/// A text in a PDF: plain if it is ASCII, otherwise UTF-16.
-fn text(t: &str) -> Object {
-    if t.is_ascii() {
-        return Object::string_literal(t);
-    }
-    let mut bytes = vec![0xFE, 0xFF];
-    bytes.extend(t.encode_utf16().flat_map(u16::to_be_bytes));
-    Object::string_literal(bytes)
-}
-
-fn top_of(doc: &Document, page: ObjectId) -> Vec<Object> {
-    let ((_, y, _, h), ..) = shape(doc, page);
-    vec![Object::Reference(page), "XYZ".into(), Object::Null, (y + h).into(), Object::Null]
-}
 
 /// The destinations that a document knows by name.
 fn named(doc: &Document) -> HashMap<Vec<u8>, Vec<Object>> {
@@ -985,7 +931,7 @@ fn mend(dest: &mut [Object], alive: &HashSet<ObjectId>, moves: &HashMap<ObjectId
 
 /// Points the links to the moved pages, and turns off the ones whose page was left out.
 fn mend_links(doc: &mut Document, pages: &[Page], alive: &HashSet<ObjectId>, moves: &HashMap<ObjectId, Move>) {
-    for page in pages.iter().filter(|p| p.file != usize::MAX) {
+    for page in pages {
         for note in annotations(doc, page.id) {
             let Ok(link) = doc.get_dictionary_mut(note) else { continue };
             let Ok(mut dest) = link.get(b"Dest").and_then(Object::as_array).cloned() else { continue };
@@ -1102,7 +1048,7 @@ mod tests {
         node.set("MediaBox", vec![0.into(), 0.into(), 100.into(), 200.into()]);
         doc.objects.insert(tree, Object::Dictionary(node));
         let end = vec![Object::Reference(ids[count - 1]), "XYZ".into(), 0.into(), 50.into(), Object::Null];
-        let mark = Mark { level: 0, title: text("Last page"), dest: end.clone() };
+        let mark = Mark { level: 0, title: Object::string_literal("Last page"), dest: end.clone() };
         let marks = write_outline(&mut doc, vec![mark]).unwrap();
         let mut dests = Dictionary::new();
         dests.set("Names", vec![Object::string_literal("end"), end.into()]);
@@ -1119,11 +1065,11 @@ mod tests {
     }
 
     fn source(count: usize, part: &str) -> Source {
-        Source { doc: sample(count), name: format!("file {count}"), part: part.into(), turn: 0 }
+        Source { doc: sample(count), name: format!("file {count}"), part: part.into(), turn: 0, inks: vec![] }
     }
 
     fn plain() -> Layout {
-        Layout { sheet: 1, bookmarks: true, ..Default::default() }
+        Layout { sheet: 1, ..Default::default() }
     }
 
     /// Joins, writes and reads again. Returns the document and the size of each page.
@@ -1165,7 +1111,7 @@ mod tests {
         let mut marks = vec![];
         outline(&doc, &HashMap::new(), &mut marks);
         let found: Vec<_> = marks.iter().map(|m| (m.level, m.dest[0].as_reference().unwrap())).collect();
-        assert_eq!(found, [(0, pages[&1]), (1, pages[&2]), (0, pages[&3]), (1, pages[&5])]);
+        assert_eq!(found, [(0, pages[&2]), (0, pages[&5])]);
     }
 
     #[test]
@@ -1207,7 +1153,7 @@ mod tests {
 
     #[test]
     fn one_page_alone() {
-        let picture = |file, turn| Source { doc: picture_page((300.0, 200.0), file), name: "p".into(), part: String::new(), turn };
+        let picture = |file, turn| Source { doc: picture_page((300.0, 200.0), file), name: "p".into(), part: String::new(), turn, inks: vec![] };
         let sources = || vec![source(3, ""), picture(1, 0), picture(2, 1)];
         let all = join(sources(), &plain()).unwrap();
         assert_eq!((all.pages, &all.starts[..]), (5, &[0, 3, 4][..]));
@@ -1230,20 +1176,39 @@ mod tests {
     }
 
     #[test]
-    fn sheets_blanks_and_contents() {
+    fn sheets_and_numbers() {
         let pair = made(vec![source(3, ""), source(2, "")], &Layout { sheet: 2, ..plain() });
         assert_eq!(pair.1.len(), 3);
         assert_eq!(pair.1[0], (210, 200));
         assert_eq!(made(vec![source(3, ""), source(2, "")], &Layout { sheet: 4, paper: 2, ..plain() }).1, [(595, 842); 2]);
-        // One page of contents and its blank back, three pages and a blank one, then two pages.
-        let layout = Layout { contents: true, even: true, numbers: 2, ..plain() };
-        let (doc, sizes) = made(vec![source(3, ""), source(2, "")], &layout);
-        assert_eq!(sizes.len(), 8);
-        let pages = doc.get_pages();
-        assert_eq!(link(&doc, 1).unwrap()[0].as_reference().unwrap(), pages[&3]);
-        let last = String::from_utf8(doc.get_page_content(pages[&8])).unwrap();
-        assert!(last.contains("(8) Tj") && last.contains("secret 1"), "{last}");
-        assert!(doc.get_page_content(pages[&6]).is_empty());
+        let (doc, _) = made(vec![source(3, ""), source(2, "")], &Layout { numbers: 2, ..plain() });
+        let last = String::from_utf8(doc.get_page_content(doc.get_pages()[&5])).unwrap();
+        assert!(last.contains("(5) Tj") && last.contains("secret 1"), "{last}");
+    }
+
+    #[test]
+    fn drawings_follow_their_page() {
+        let ink = |kind| Ink { page: 1, kind, color: 0xFF0000, size: 2.0, points: vec![(10.0, 20.0), (30.0, 40.0)], text: String::new(), letters: Default::default(), turn: 0 };
+        let sources = |turn| vec![source(1, ""), Source { turn, inks: vec![ink(ink::Kind::Pen), ink(ink::Kind::Marker)], ..source(3, "2-3") }];
+        // Page 2 of the file is 101 by 200 points and page 2 of the new file.
+        let at = |all: &Joined, page: usize, i: usize| ink::moved(all.puts[page][i].m, (10.0, 20.0));
+        let near = |a: (f32, f32), b: (f32, f32)| assert!((a.0 - b.0).abs() < 0.05 && (a.1 - b.1).abs() < 0.05, "{a:?} {b:?}");
+        let flat = join(sources(0), &plain()).unwrap();
+        assert_eq!((flat.puts.len(), flat.puts[1][0].file, flat.puts[1][0].page, flat.puts[1][0].size), (3, 1, 1, (101.0, 200.0)));
+        near(at(&flat, 1, 0), (10.0, 20.0));
+        near(at(&join(sources(0), &Layout { margin: 15.0, ..plain() }).unwrap(), 1, 0), (25.0, 35.0));
+        // Turned to the right, the upper left corner is at the upper right.
+        near(at(&join(sources(1), &plain()).unwrap(), 1, 0), (180.0, 10.0));
+        near(at(&join(sources(1), &Layout { margin: 15.0, ..plain() }).unwrap(), 1, 0), (195.0, 25.0));
+        let pair = join(sources(0), &Layout { sheet: 2, ..plain() }).unwrap();
+        assert_eq!((pair.puts[0].len(), pair.puts[0][1].file), (2, 1));
+        let cell = pair.cells[1][0];
+        let k = ink::scale_of(pair.puts[0][1].m) as f32;
+        near(at(&pair, 0, 1), (cell[0] * pair.sizes[0].0 + 10.0 * k, cell[1] * pair.sizes[0].1 + 20.0 * k));
+        // Only the page with the drawings has them.
+        let (doc, _) = made(sources(0), &plain());
+        let text = |page| String::from_utf8(doc.get_page_content(doc.get_pages()[&page])).unwrap();
+        assert!(text(2).contains("1.0000 0.0000 0.0000 RG") && text(2).contains("/MorphiteMarker gs") && !text(3).contains("RG"), "{}", text(2));
     }
 
     #[test]

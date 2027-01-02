@@ -1,9 +1,10 @@
 //! The details panel on the right: preview, options, expected result and file details. Also the large preview.
 
+use super::editor;
 use super::gfx::{Align::*, Canvas, Color, Font::*, Rect, rect};
 use super::gallery::has_picture;
 use super::loader::{FULL, LARGE, LEAF, Want};
-use super::state::{Expected, Full, Hit, Knob, Loaded, MAX_LENS, Mark, PAGE_GAP, Scroll, State, detent, file_size};
+use super::state::{Expected, Full, Hit, Knob, Loaded, Mark, PAGE_GAP, Scroll, State, detent, file_size};
 use super::view::*;
 use crate::engine::merge::Kind;
 use crate::engine::options::{Axis, Control, place_of};
@@ -109,6 +110,10 @@ fn document(c: &mut Canvas, s: &mut State, hits: &mut Hits, view: Rect, large: b
     let at = places[goal].0 + if jumped { -PAGE_GAP } else { place.fract() as f32 * places[goal].2 };
     let at = at.clamp(0.0, room);
     c.clip(view);
+    if large {
+        hits.add(view, Hit::Look);
+    }
+    let mut areas = vec![];
     let mut wants = vec![];
     // The page in the middle counts as the current one. Near the ends the line moves to the edge of the view,
     // so the first page counts at the start and the last page at the end.
@@ -135,7 +140,6 @@ fn document(c: &mut Canvas, s: &mut State, hits: &mut Hits, view: Rect, large: b
             if cut.w < 0.5 || cut.h < 0.5 {
                 continue;
             }
-            hits.add(cut, Hit::Look);
             let need = w.max(*h) * k * 0.95;
             if need > LEAF as f32 {
                 let limit = [LARGE, FULL / 2].into_iter().find(|l| *l as f32 >= need).unwrap_or(FULL);
@@ -149,8 +153,11 @@ fn document(c: &mut Canvas, s: &mut State, hits: &mut Hits, view: Rect, large: b
         } else if let Some(leaf) = leaf {
             c.rounded_picture(&leaf.picture, r, 3.0, 0);
         }
+        super::editor::inks(c, s, i, r);
+        areas.push((i, r));
         c.stroke(r, 3.0, c.t.ink(0.14));
     }
+    s.editor.pages = areas;
     // The next page is ready before it comes into view.
     wants.extend(wants.last().map(|p| p + 1).filter(|p| (*p as usize) < places.len()));
     // The large preview has the number at its slider.
@@ -303,7 +310,7 @@ fn no_picture(c: &mut Canvas, s: &State, r: Rect, large: bool) {
 }
 
 /// The slider for pages and time. Returns the used height.
-fn place_slider(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, w: f32) -> f32 {
+pub fn place_slider(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, w: f32) -> f32 {
     let (seconds, pages) = lengths(s);
     if seconds <= 0.2 && pages <= 1 {
         return 0.0;
@@ -859,39 +866,26 @@ pub fn large_preview(c: &mut Canvas, s: &mut State, hits: &mut Hits) {
     hits.add(rect(0.0, TITLE_HEIGHT, c.w, c.h - TITLE_HEIGHT), Hit::Large(false));
     c.fill(all, 0.0, c.t.base.mix(BLACK, if c.t.dark() { 0.5 } else { 0.08 }).alpha(1.0));
     c.text(&preview_name(s), rect(20.0, 8.0, c.w - 240.0, 28.0), Medium, 14.0, Left, c.t.ink(TEXT));
-    let edge = if s.files.len() > 1 { 48.0 } else { 24.0 };
-    let w = (c.w - 48.0).min(440.0);
-    let x = ((c.w - w) / 2.0).round();
-    let (seconds, pages) = lengths(s);
-    let moves = pages > 1 || seconds > 0.2;
-    let height = 12.0 + if moves { 68.0 } else { 34.0 };
-    let bar = rect(x, c.h - height, w, height);
-    let view = rect(edge, TITLE_HEIGHT + 4.0, c.w - edge * 2.0, bar.y - TITLE_HEIGHT - 14.0);
     if s.merge() && s.in_pages() {
         // Also after an error, so that the next change tries again.
         s.leaf_wants[0] = vec![0];
     }
-    if s.merge() && s.in_pages() && s.draft.as_ref().is_some_and(|d| d.problem.is_none()) {
-        document(c, s, hits, view, true);
-    } else {
-        shot(c, s, hits, view, true);
+    let height = c.h - TITLE_HEIGHT - editor::BAR;
+    if s.merge() && s.in_pages() && s.draft.as_ref().is_some_and(|d| d.problem.is_none() && d.pages > 0) {
+        // A press next to a page must not close the drawings.
+        hits.add(rect(0.0, TITLE_HEIGHT, c.w, c.h - TITLE_HEIGHT), Hit::Modal);
+        let many = s.draft.as_ref().is_some_and(|d| d.pages > 1);
+        let left = if many && c.w >= 560.0 { editor::SIDE } else { 0.0 };
+        document(c, s, hits, rect(left + 20.0, TITLE_HEIGHT, c.w - left - 32.0, height), true);
+        if left > 0.0 {
+            editor::thumbnails(c, s, hits, rect(0.0, TITLE_HEIGHT, left, height));
+        }
+        return editor::bar(c, s, hits);
     }
-    hits.add(bar, Hit::Modal);
-    let used = place_slider(c, s, hits, x, bar.y, w);
-
-    // The zoom.
-    let y = bar.y + used;
-    let zoom = s.lens.zoom;
-    let fit = rect(x + w - 44.0, y + 1.0, 44.0, 28.0);
-    let hover = hits.add(fit, Hit::LookZoom(0));
-    c.fill(fit, small_radius(c), c.t.ink(if hover { 0.14 } else { 0.07 }));
-    c.text("Fit", fit, Regular, 12.5, Center, c.t.ink(if zoom > 1.0 || hover { TEXT } else { DIM }));
-    number(c, hits, s, fit.x - 8.0, y + 3.0, &format!("{}%", (zoom * 100.0).round()), Knob::Zoom, false);
-    let plus = fit.x - 8.0 - 56.0 - 28.0;
-    icon_button(c, hits, rect(x, y + 1.0, 28.0, 28.0), glyph::LESS, 11.0, Hit::LookZoom(-1));
-    icon_button(c, hits, rect(plus, y + 1.0, 28.0, 28.0), glyph::ADD, 11.0, Hit::LookZoom(1));
-    let track = rect(x + 42.0, y + 13.0, plus - x - 56.0, 4.0);
-    slider(c, hits, s, track, &[zoom.ln() / MAX_LENS.ln()], 0, Knob::Zoom);
+    let edge = if s.files.len() > 1 { 48.0 } else { 24.0 };
+    let (seconds, pages) = lengths(s);
+    shot(c, s, hits, rect(edge, TITLE_HEIGHT + 4.0, c.w - edge * 2.0, height - 4.0), true);
+    editor::short_bar(c, s, hits, pages > 1 || seconds > 0.2);
 
     if s.files.len() > 1 {
         for (x, icon, step) in [(6.0, glyph::LEFT, -1), (c.w - 42.0, glyph::RIGHT, 1)] {

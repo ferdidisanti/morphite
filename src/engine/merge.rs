@@ -14,6 +14,8 @@ pub struct Item {
     pub part: String,
     /// Quarter turns to the right, from 0 to 3. Sounds ignore it.
     pub turn: i32,
+    /// What the user drew on the pages. The preview leaves this empty, because the window draws it.
+    pub inks: Vec<super::ink::Ink>,
 }
 
 impl Item {
@@ -180,7 +182,7 @@ fn join_pages(job: &Job, items: &[Item]) -> Res<Option<String>> {
         if doc.is_encrypted() {
             return Err(format!("{} is protected with a password", file_name(f)));
         }
-        sources.push(pages::Source { doc, name: item.name(), part: item.part.clone(), turn: item.turn });
+        sources.push(pages::Source { doc, name: item.name(), part: item.part.clone(), turn: item.turn, inks: item.inks.clone() });
         (job.progress)((i + 1) as f32 / count * 0.9);
     }
     let pages::Joined { mut doc, pages: total, .. } = pages::join(sources, &pages::Layout::new(job.settings))?;

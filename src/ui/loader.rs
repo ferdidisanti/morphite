@@ -42,6 +42,8 @@ pub const LARGE: u32 = 1600;
 pub const LEAF: u32 = 900;
 /// The longest side for the zoom. A picture of this size uses about 100 MB.
 pub const FULL: u32 = 6000;
+/// The longest side of a page among the small ones.
+pub const TINY: u32 = 256;
 const THREADS: usize = 3;
 
 #[derive(Default)]
@@ -110,7 +112,7 @@ fn load(want: &Want) -> Got {
 }
 
 /// Halves a picture until its longer side is at most `limit`.
-fn smaller(b: &Backdrop, limit: u32) -> Backdrop {
+pub fn smaller(b: &Backdrop, limit: u32) -> Backdrop {
     let mut b = Backdrop { w: b.w, h: b.h, pixels: b.pixels.clone() };
     while b.w.max(b.h) > limit && b.w > 1 && b.h > 1 {
         let (w, h) = (b.w / 2, b.h / 2);
