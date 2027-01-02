@@ -1609,6 +1609,8 @@ impl Ui {
     fn edit_ink(&mut self, what: Do) {
         let flag = match what {
             Do::Pages => Flag::EditorPages,
+            // A second click on a tool opens its options.
+            Do::Tool(tool) if tool == self.state.editor.tool && !self.state.settings.on(Flag::EditorOptions) => Flag::EditorOptions,
             Do::Options => Flag::EditorOptions,
             Do::Font => {
                 self.state.font_for_text = true;
@@ -1618,7 +1620,6 @@ impl Ui {
         };
         let on = self.state.settings.on(flag);
         self.state.settings.set_flag(flag, !on);
-        self.state.editor.open = None;
         self.save_settings();
     }
 
@@ -2039,7 +2040,6 @@ impl Ui {
         };
         match key {
             _ if way.is_some() => s.move_caret(way.unwrap_or(Move::Left), pressed.shift),
-            VK_ESCAPE if s.editor.open.is_some() => s.editor.open = None,
             VK_ESCAPE => s.finish_text(),
             VK_DELETE => s.delete_text(if ctrl { Move::WordRight } else { Move::Right }),
             VK_A if ctrl => s.choose_all_text(),
@@ -2074,7 +2074,6 @@ impl Ui {
         match key {
             VK_Z if ctrl => s.undo_ink(pressed.shift),
             VK_Y if ctrl => s.undo_ink(true),
-            VK_ESCAPE if s.editor.open.is_some() => s.editor.open = None,
             VK_ESCAPE if picked => s.editor.picked = None,
             VK_ESCAPE if s.editor.tool != InkTool::Select => s.pick_tool(InkTool::Select),
             // Without a drawing, these keys must not take a file off the list.
@@ -2473,6 +2472,7 @@ fn finish(hwnd: HWND, later: Option<Option<Later>>) {
             let now = with(|ui| {
                 let t = ui.theme();
                 match ui.state.settings.paint(paint) {
+                    AUTO if paint == Paint::Preview => ui.state.settings.paint(Paint::Background),
                     AUTO => (t.ink.0 * 255.0) as u32 * 0x010101,
                     c => c,
                 }
@@ -2833,6 +2833,9 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                     } else if ui.state.large && ui.state.editor.side.contains(x, y) {
                         let e = &mut ui.state.editor;
                         e.side_at = (e.side_at - delta * 110.0).clamp(0.0, e.side_room);
+                    } else if ui.state.large && ui.state.editor.options.contains(x, y) {
+                        let e = &mut ui.state.editor;
+                        e.options_at = (e.options_at - delta * 70.0).clamp(0.0, e.options_room);
                     } else if ui.state.large {
                         // While the mouse holds the picture or the line, the wheel would move it away.
                         if ui.drag.is_none() {

@@ -263,6 +263,27 @@ fn solid(line: &[Point], width: f32, round: f32) -> Vec<Seg> {
     all
 }
 
+/// The tip of an arrow whose ends are a bit round: from sharp to a half circle. `d` is its direction and
+/// `h` is half the width of its lines. It runs the same way as the pieces of `solid`.
+fn corner(p: Point, d: Point, h: f32, round: f32) -> Vec<Seg> {
+    let (sin, cos) = 0.5f32.sin_cos();
+    let at = |x: f32, y: f32| (p.0 + d.0 * x - d.1 * y, p.1 + d.1 * x + d.0 * y);
+    // A circle that touches both outer edges.
+    let r = h * round;
+    let x = (h - r) / sin;
+    let pull = 4.0 / 3.0 * ((std::f32::consts::FRAC_PI_2 - 0.5) / 4.0).tan() * r;
+    let (a, b) = (x + r * sin, r * cos);
+    vec![
+        Seg::Move(p),
+        Seg::Line(at(h * sin, h * cos)),
+        Seg::Line(at(a, b)),
+        Seg::Curve(at(a + pull * cos, b - pull * sin), at(x + r, pull), at(x + r, 0.0)),
+        Seg::Curve(at(x + r, -pull), at(a + pull * cos, pull * sin - b), at(a, -b)),
+        Seg::Line(at(h * sin, -h * cos)),
+        Seg::Close,
+    ]
+}
+
 impl Ink {
     /// A place in the text, for a font size of 1, as a point of the page.
     pub fn in_text(&self, (x, y): Point) -> Point {
@@ -378,9 +399,15 @@ impl Ink {
                 let head = (self.size * 4.0 + 5.0 * self.unit).min(long * 0.6);
                 let back = (first.1 - last.1).atan2(first.0 - last.0);
                 let tip = |turn: f32| (last.0 + head * (back + turn).cos(), last.1 + head * (back + turn).sin());
-                let (mut shaft, mut point) = (line(vec![first, last], false), line(vec![tip(0.5), last, tip(-0.5)], false));
+                // An end that is not a half circle reaches past its point. The shaft must not stick out of the tip.
+                let less = if self.round < 1.0 { (self.size / 2.0).min(long * 0.9) } else { 0.0 };
+                let end = (last.0 + less * back.cos(), last.1 + less * back.sin());
+                let (mut shaft, mut point) = (line(vec![first, end], false), line(vec![tip(0.5), last, tip(-0.5)], false));
                 // One part, so that a see-through arrow is not darker at its tip.
                 shaft.segs.append(&mut point.segs);
+                if self.round > 0.0 && self.round < 1.0 {
+                    shaft.segs.extend(corner(last, (-back.cos(), -back.sin()), self.size / 2.0, self.round));
+                }
                 vec![shaft]
             }
             Kind::Line | Kind::Arrow => vec![line(p.clone(), false)],
@@ -937,6 +964,16 @@ mod tests {
         assert!(t.erase((0.0, h * 0.55), (w / 2.0, h * 0.55), 3.0));
         // The hole of the other letter stays a hole.
         assert!(!t.touches((w * 0.75, h * 0.55), 0.5) && t.commands([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]).contains("f*"));
+    }
+
+    #[test]
+    fn arrows_end_in_one_tip() {
+        for round in [0.0, 0.02, 0.1, 0.5, 0.9] {
+            let a = Ink { size: 10.0, round, ..ink(Kind::Arrow, &[(0.0, 0.0), (100.0, 0.0)]) };
+            // The corners of the shaft stay inside, and the tip is there.
+            assert!(!a.touches((103.0, 4.7), 0.01) && !a.touches((103.0, -4.7), 0.01), "{round}");
+            assert!(a.touches((104.5, 0.0), 0.01) && a.touches((99.0, 4.0), 0.01), "{round}");
+        }
     }
 
     #[test]
