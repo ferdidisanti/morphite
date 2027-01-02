@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.43.1
+
+### Fixed
+
+- The handle of a slider now stays under the mouse while you drag it. Before, it was animated and arrived about 0.3 seconds late. This covers every slider with a drawing, such as Quality in Compress and Volume in the video editor.
+- In a test with 1,000 mouse moves per second, the handle of Quality was up to 85 pixels behind the mouse in 0.43.0. Now it is at most 2 pixels behind.
+- The sliders look the same as before. A typed number and a reset still move the handle smoothly.
+
+### Update from 0.43.0
+
+Your settings, your colors, your presets and your recent list stay. Close Morphite, then run the installer or replace the old `morphite.exe`.
+
+Not tested yet: real HEIC and camera RAW photos (only sample files with the same structure), PSD files from Photoshop, RAR and password-protected files.
+
 ## 0.43.0
 
 ### Faster
