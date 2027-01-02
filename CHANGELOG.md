@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.40.0
+
+### Compare
+
+A fourth tool shows two files next to each other, to see which one looks or sounds better. Open it in the sidebar or with Alt+4. It makes no file and changes nothing.
+
+- Pictures: drag the line across the picture. Both have the same size on the screen, so a different resolution is easy to see. The mouse wheel zooms up to 1600%, and dragging moves both together.
+- Videos: both play at the same time. Playback ends with the shorter one, and you choose which sound you hear.
+- PDFs: one slider goes through the pages of both files.
+- Sounds: each one shows how loud it is over time. Switch between Left and Right while they play.
+
+The details sidebar shows the size, resolution, length and codecs of both files side by side. The round button swaps the sides, and a click on a name chooses another file for that side. Both files must be of the same kind.
+
+"Show Compare" in Settings, General hides the tool. Its accent color and shortcut can be changed too.
+
+### Update from 0.39.1
+
+Your settings, your colors, your presets and your recent list stay. If you gave Alt+4 to something else, check the shortcut of Compare in Settings, Shortcuts. Close Morphite, then run the installer or replace the old `morphite.exe`.
+
+Not tested yet: real HEIC and camera RAW photos (only sample files with the same structure), PSD files from Photoshop, RAR and password-protected files.
+
 ## 0.39.1
 
 ### Fixed
