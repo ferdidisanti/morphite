@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.42.0
+
+### A new design for the whole app
+
+- Each tool has its own sign, color and start screen. The top of the window names the open tool. Without the sidebar, the signs of all tools are at the top.
+- Most sliders are drawings of what they change, such as bars that rise for the quality or a frame that grows for the size. Drag anywhere on them.
+- Many choices are cards with a picture. The tone of a sound is a curve with three points, and you drag a clip to its place in the frame.
+- Buttons and drawings move a little. "Smooth motion" in Settings, Appearance turns this off, and Morphite also follows Windows if its animations are off.
+
+### New
+
+- Merge can open one PDF, video or sound directly in its editor, from its start screen.
+- Compress shows the old and the new size of each file as a bar. The details show both sizes below each other.
+- Compare starts with the main difference in words, such as "Right is 20 times larger".
+- A sound without a cover shows its waveform.
+- The settings have a small picture of the window. Click a part to show or hide it. The backgrounds are small previews.
+
+### Changed
+
+- The editors have a "Files" button that goes back and an "Export" button.
+- "Re-encode" and "Lossy" are now "Smaller file", and "Optimize" and "Lossless" are now "Same pixels" in the methods of Compress. They work as before.
+- "Details" is now "Original", and "Metadata" is now "Hidden info".
+- One or two letters in the format search find only formats that start with them.
+- The waveform in the audio editor uses all the room until you press play.
+- The pattern in the background is off for new users. You find it in Settings, Appearance.
+
+### Update from 0.41.0
+
+Your settings, your colors, your presets and your recent list stay. Close Morphite, then run the installer or replace the old `morphite.exe`.
+
+Not tested yet: real HEIC and camera RAW photos (only sample files with the same structure), PSD files from Photoshop, RAR and password-protected files.
+
 ## 0.41.0
 
 ### New in Compare
