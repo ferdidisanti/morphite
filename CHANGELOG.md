@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.7.1
+
+### New
+
+- The details sidebar shows how busy your PC is: CPU, memory and disk. Memory and disk show the used and the total space, such as "11.8 GB / 31.7 GB". The lines stay in view while the rest of the sidebar scrolls. They replace the "Free space" line.
+
+### Changed
+
+- The convert button shows a convert icon, not a send arrow.
+
+### Update from 0.7.0
+
+Your settings stay. Close Morphite, then run the installer or replace the old `morphite.exe`.
+
+Not tested yet: real HEIC and camera RAW photos (only sample files with the same structure), PSD, RAR and password-protected files.
+
 ## 0.7.0
 
 ### New
