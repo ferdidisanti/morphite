@@ -161,7 +161,7 @@ The bar above the files chooses the format: GIF, MP4 or WebP. MP4 and WebP files
 
 All options are in the editor. "Preview and options" below the files opens it, and so does a click on the small preview. The middle shows the new GIF while you change it, with its real colors. The bar below it has the button that plays and stops, the zoom, and the switch between Result and Original. For one video, it also shows the whole film in small pictures. Pull its ends to choose the part that the new file gets, or type the times. Click or drag between the ends to go to a moment. A click on the picture plays and stops too. The mouse wheel zooms in and out, dragging moves the larger picture, and "Fit" shows all of it again. A click next to the picture, the arrow or Esc goes back to the files.
 
-The panel at the right has four tabs with cards. A double-click on a slider brings its default back.
+The panel at the right has four tabs with cards. A double-click on a slider brings its default back. A slider that goes below and above zero, such as Straighten or Contrast, rests at zero while the mouse is close to it.
 
 | Tab | Options |
 |---|---|
