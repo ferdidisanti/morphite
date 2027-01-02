@@ -8,7 +8,7 @@ use super::view::*;
 use crate::engine::options::{Control, place_of};
 use super::state::quality_place;
 use crate::engine::preview::{Pixels, clock};
-use crate::formats::{Cat, Quality, detect};
+use crate::formats::{Quality, detect};
 use crate::settings::Flag;
 
 const LINE: f32 = 23.0;
@@ -75,7 +75,11 @@ fn shot(c: &mut Canvas, s: &mut State, hits: &mut Hits, view: Rect, large: bool)
     let radius = small_radius(c);
     let parts = [rect(shown.x, shown.y, line - shown.x, shown.h), rect(line, shown.y, shown.x + shown.w - line, shown.h)];
     let mut need_full = false;
-    for (picture, cut) in pictures.into_iter().zip(parts) {
+    // An icon is a square with empty bands around the picture. The square goes past the original, so that both match.
+    let side = place.w.max(place.h);
+    let square = rect(place.x + (place.w - side) / 2.0, place.y + (place.h - side) / 2.0, side, side);
+    let padded = pictures[0].is_some() && pictures[1].is_some_and(|p| p.w == p.h);
+    for (picture, (cut, place)) in pictures.into_iter().zip(parts.into_iter().zip([place, if padded { square } else { place }])) {
         let Some(picture) = picture else { continue };
         need_full |= large && place.w * c.scale() > picture.w as f32 * 1.05;
         if cut.w >= 0.5 {
@@ -322,13 +326,14 @@ pub fn details_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect, 
     y += 9.0;
 
     // Details.
-    if let (Some(file), Some(format)) = (&file, file.as_ref().and_then(|f| detect(f))) {
+    if let Some(format) = file.as_ref().and_then(|f| detect(f)) {
         divider(c, y);
         title(c, "Details", y);
         y += 38.0;
         pair(c, &mut y, "Type", &format.kind(), ink);
         pair(c, &mut y, "Size", &file_size(s.sizes.get(s.selected).copied().unwrap_or(0)), ink);
         let facts = facts.unwrap_or_default();
+        let searched = facts.meta.is_some();
         for (label, value) in &facts.rows {
             pair(c, &mut y, label, value, ink);
         }
@@ -338,8 +343,9 @@ pub fn details_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect, 
         c.text("Remove metadata", rect(x, y + 4.0, w - 44.0, 36.0), Regular, 12.5, Left, c.t.ink(DIM + 0.15));
         toggle(c, hits, x + w, y + 12.0, strip, Hit::Toggle(Flag::Strip));
         y += 42.0;
-        if !facts.meta.is_empty() {
-            for line in &facts.meta {
+        let meta = facts.meta.unwrap_or_default();
+        if !meta.is_empty() {
+            for line in &meta {
                 let icon = if strip { glyph::REMOVE } else { glyph::INFO };
                 c.icon(icon, rect(x, y, 14.0, 20.0), 9.5, c.t.ink(FAINT));
                 let color = if strip { c.t.ink(FAINT) } else { c.t.ink(DIM + 0.1) };
@@ -347,7 +353,7 @@ pub fn details_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect, 
                 y += 20.0;
             }
             y += 8.0;
-        } else if s.facts.contains_key(file) && matches!(format.cat, Cat::Image | Cat::Video | Cat::Audio) {
+        } else if searched {
             c.text("None found in this file", rect(x, y - 6.0, w, 18.0), Regular, 12.0, Left, c.t.ink(FAINT));
             y += 20.0;
         }

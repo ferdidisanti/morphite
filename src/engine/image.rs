@@ -1,6 +1,6 @@
 //! Image conversion. Uses the `image` crate first, then the Windows codecs, then FFmpeg.
 
-use super::{Job, Res, engines, err, media, pdf, process};
+use super::{Job, Res, engines, err, media, meta, pdf, process};
 use crate::formats::Family;
 use image::codecs::{bmp, gif, hdr, ico, openexr, png, qoi, tga, tiff, webp};
 use image::metadata::Orientation;
@@ -42,6 +42,13 @@ pub fn convert(job: &Job) -> Res<Option<String>> {
     let mut note = None;
     let total = each_picture(job, job.src, kind, animated, &mut |i, total, pic| {
         let out = if total == 1 { job.out() } else { job.out_part(&number(i + 1, total)) };
+        // Windows and FFmpeg return the pixels without the EXIF block. They have turned them already.
+        if pic.exif.is_none() && matches!(job.from.id, "heic" | "avif") {
+            pic.exif = meta::heif_exif(job.src).map(|mut block| {
+                let _ = Orientation::remove_from_exif_chunk(&mut block);
+                block
+            });
+        }
         if job.settings.on(crate::settings::Flag::Strip) {
             pic.exif = None;
         }
