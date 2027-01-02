@@ -34,13 +34,10 @@ if ! grep -q "[^[:space:]]" dist/notes.md; then
   exit 1
 fi
 
-cargo build --release --locked
+pwsh -NoProfile -File scripts/package.ps1
 
 folder=target/package
-mkdir -p "$folder/morphite"
-cp target/release/morphite.exe LICENSE "$folder/morphite"
-(cd "$folder" && pwsh -NoProfile -Command "Compress-Archive morphite morphite-$version-windows-x64.zip -Force")
-files=("morphite-$version-windows-x64.zip")
+files=("morphite-$version-setup.exe" "morphite-$version-portable.zip")
 
 printf '\n## SHA-256\n\n```\n%s\n```\n' "$(cd "$folder" && sha256sum -t "${files[@]}" | sed 's/ \*/  /')" >> dist/notes.md
 

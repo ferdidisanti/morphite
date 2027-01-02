@@ -2,7 +2,8 @@
 
 use super::gfx::{Backdrop, Rect};
 use super::view::{FILE_ROW, FILE_ROWS, ROW, list_area};
-use crate::engine::engines_for;
+use crate::engine::parts::Part;
+use crate::engine::{engines, engines_for, find_engines};
 use crate::formats::{Cat, FORMATS, Fmt, Quality, can_convert, detect, quality};
 use crate::settings::{Flag, MAX_RECENT, Num, Paint, Recent, Settings, load_recent, save_recent};
 use std::path::{Path, PathBuf};
@@ -47,6 +48,21 @@ pub enum Hit {
     PickImage,
     SaveBeside,
     SaveFolder,
+    /// A folder below the drop area. 0 is the original folder.
+    Folder(usize),
+    AddFolder,
+    /// "No" in the note about a missing program.
+    SkipPart(Part),
+    InstallPart(Part),
+    StopPart(Part),
+    RemovePart(Part),
+    HideNote,
+    Uninstall,
+    /// Buttons of the installer and the uninstaller.
+    SetupToggle(usize),
+    SetupFolder,
+    SetupGo,
+    SetupStop,
     Fonts,
     ClearRecent,
     Restore,
@@ -57,6 +73,32 @@ pub enum MenuKind {
     Source,
     Target,
     Font,
+    /// The right-click menu of a folder.
+    Folder,
+}
+
+pub const FOLDER_ACTIONS: [&str; 4] = ["Open folder", "Move left", "Move right", "Delete from list"];
+
+/// What happens to FFmpeg or LibreOffice right now.
+#[derive(Default)]
+pub enum Task {
+    #[default]
+    Idle,
+    Working { step: &'static str, part: f32, cancel: Arc<AtomicBool> },
+    Failed(String),
+}
+
+impl Task {
+    pub fn working(&self) -> bool {
+        matches!(self, Task::Working { .. })
+    }
+}
+
+/// A folder that the mouse holds. `moved` is false until the mouse leaves the place of the click.
+pub struct FolderDrag {
+    pub index: usize,
+    pub from: (f32, f32),
+    pub moved: bool,
 }
 
 /// The state of one file in the list.
@@ -124,6 +166,146 @@ pub struct State {
     pub backdrop: Option<Backdrop>,
     pub fonts: Vec<String>,
     pub font_anchor: Rect,
+    /// FFmpeg and LibreOffice, in the order of `Part::ALL`.
+    pub tasks: [Task; 2],
+    pub skipped: [bool; 2],
+    /// The program whose "Remove" button waits for a second click.
+    pub confirm: Option<Part>,
+    /// The folder of the open right-click menu, as a position in `Settings::folders`.
+    pub folder_menu: usize,
+    pub folder_anchor: Rect,
+    pub folder_drag: Option<FolderDrag>,
+    pub setup: Option<Setup>,
+}
+
+pub enum Phase {
+    Choose,
+    Working(&'static str, f32),
+    Done,
+    Failed(String),
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Choice {
+    Program,
+    Folder,
+    Part(Part),
+    Office,
+    Desktop,
+    Settings,
+}
+
+/// One row of the installer or the uninstaller.
+pub struct Item {
+    pub choice: Choice,
+    pub title: &'static str,
+    pub about: String,
+    /// `None` for a row without a switch.
+    pub on: Option<bool>,
+}
+
+/// The installer or the uninstaller. It takes the place of the normal window.
+pub struct Setup {
+    pub uninstall: bool,
+    pub app: PathBuf,
+    pub items: Vec<Item>,
+    pub phase: Phase,
+    pub problems: Vec<String>,
+    pub cancel: Arc<AtomicBool>,
+}
+
+impl Setup {
+    pub fn install(app: PathBuf) -> Setup {
+        let mut s = Setup {
+            uninstall: false,
+            app,
+            items: vec![],
+            phase: Phase::Choose,
+            problems: vec![],
+            cancel: Default::default(),
+        };
+        s.find_items();
+        s
+    }
+
+    /// Lists the rows of the installer. Switches that are already there keep their position.
+    pub fn find_items(&mut self) {
+        let e = find_engines(&self.app);
+        let office = e.word || e.excel || e.powerpoint;
+        let item = |choice, title, about: String, on| Item { choice, title, about, on };
+        let part = |part: Part, found: bool, wanted: bool, note: &str| {
+            if found {
+                item(Choice::Part(part), part.name(), "Already on this PC. Morphite uses it.".into(), None)
+            } else {
+                let about = format!("{}{note} {}.", part.loss(), part.size());
+                item(Choice::Part(part), part.name(), about, Some(wanted))
+            }
+        };
+        let mut items = vec![
+            item(Choice::Folder, "Folder", self.app.display().to_string(), None),
+            part(Part::Ffmpeg, e.ffmpeg, true, ""),
+            if office && !e.libreoffice {
+                let about = "Optional, because Microsoft Office is on this PC and does the same work. ";
+                let about = format!("{about}{}.", Part::LibreOffice.size());
+                item(Choice::Part(Part::LibreOffice), "LibreOffice", about, Some(false))
+            } else {
+                part(Part::LibreOffice, e.libreoffice, true, " Unpacking takes some minutes.")
+            },
+        ];
+        items.push(if office {
+            item(Choice::Office, "Microsoft Office", "Already on this PC. Morphite can use it.".into(), None)
+        } else {
+            let about = "Not on this PC. It is a paid program, so Morphite cannot install it. LibreOffice does the same work.";
+            item(Choice::Office, "Microsoft Office", about.into(), None)
+        });
+        items.push(item(Choice::Desktop, "Desktop shortcut", "The Start menu gets one too.".into(), Some(true)));
+        for new in &mut items {
+            let old = self.items.iter().find(|i| i.choice == new.choice).and_then(|i| i.on);
+            new.on = new.on.map(|on| old.unwrap_or(on));
+        }
+        self.items = items;
+    }
+
+    pub fn uninstall(app: PathBuf) -> Setup {
+        let item = |choice, title, about: &str, on| Item { choice, title, about: about.into(), on };
+        let mut items = vec![
+            item(Choice::Program, "Morphite", "The program and its shortcuts.", Some(true)),
+            item(
+                Choice::Settings,
+                "Settings and recent list",
+                "Colors, folders, favorites and the names of recent files. Other copies of Morphite use them too.",
+                Some(true),
+            ),
+        ];
+        let e = find_engines(&app);
+        for (part, found) in Part::ALL.into_iter().zip([e.ffmpeg, e.libreoffice]) {
+            let choice = Choice::Part(part);
+            if part.ours(&app) {
+                items.push(item(choice, part.name(), "Morphite downloaded it. No other program uses this copy.", Some(true)));
+            } else if found {
+                items.push(item(choice, part.name(), "It stays on this PC, because Morphite did not install it.", None));
+            }
+        }
+        let (phase, cancel) = (Phase::Choose, Default::default());
+        Setup { uninstall: true, app, items, phase, problems: vec![], cancel }
+    }
+
+    pub fn on(&self, choice: Choice) -> bool {
+        self.items.iter().any(|i| i.choice == choice && i.on == Some(true))
+    }
+
+    pub fn parts(&self) -> Vec<Part> {
+        Part::ALL.into_iter().filter(|p| self.on(Choice::Part(*p))).collect()
+    }
+
+    pub fn ready(&self) -> bool {
+        !self.uninstall || self.items.iter().any(|i| i.on == Some(true))
+    }
+}
+
+/// The last part of a path, or the whole path of a drive.
+pub fn folder_name(path: &Path) -> String {
+    path.file_name().map_or(path.display().to_string(), |n| n.to_string_lossy().into_owned())
 }
 
 pub fn now() -> u64 {
@@ -180,6 +362,13 @@ impl State {
             backdrop: None,
             fonts: vec![],
             font_anchor: Rect::default(),
+            tasks: Default::default(),
+            skipped: [false; 2],
+            confirm: None,
+            folder_menu: 0,
+            folder_anchor: Rect::default(),
+            folder_drag: None,
+            setup: None,
         }
     }
 
@@ -220,8 +409,41 @@ impl State {
     pub fn folder_label(&self) -> String {
         match &self.settings.out_dir {
             None => "Original folder".into(),
-            Some(d) => d.file_name().map_or(d.display().to_string(), |n| n.to_string_lossy().into_owned()),
+            Some(d) => folder_name(d),
         }
+    }
+
+    /// The names of the folders in the list. Two folders with the same name show their parent too.
+    pub fn folder_names(&self) -> Vec<String> {
+        let folders = &self.settings.folders;
+        let names: Vec<String> = folders.iter().map(|f| folder_name(f)).collect();
+        let twice = |n: &String| names.iter().filter(|m| *m == n).count() > 1;
+        folders
+            .iter()
+            .zip(&names)
+            .map(|(f, n)| match f.parent() {
+                Some(p) if twice(n) => format!("{}\\{n}", folder_name(p)),
+                _ => n.clone(),
+            })
+            .collect()
+    }
+
+    /// True if conversions need this program and nothing on the PC does its work.
+    pub fn missing(&self, part: Part) -> bool {
+        let e = engines();
+        match part {
+            Part::Ffmpeg => !e.ffmpeg,
+            Part::LibreOffice => !(e.libreoffice || e.word || e.excel || e.powerpoint),
+        }
+    }
+
+    /// The programs that the note in the corner shows.
+    pub fn noted(&self) -> Vec<Part> {
+        let shown = |p: &Part| {
+            let i = *p as usize;
+            self.tasks[i].working() || (self.settings.on(Flag::ProgramsNote) && !self.skipped[i] && self.missing(*p))
+        };
+        Part::ALL.into_iter().filter(shown).collect()
     }
 
     pub fn can_start(&self) -> bool {
@@ -334,6 +556,7 @@ impl State {
                 &[Paint::Background],
             ),
             3 => (&[], &[Num::TextSize, Num::Weight, Num::Zoom], &[]),
+            5 => (&[Flag::ProgramsNote], &[], &[]),
             _ => (&[Flag::Strip, Flag::Lossless, Flag::Quiet], &[Num::Office], &[]),
         };
         flags.iter().for_each(|f| self.settings.set_flag(*f, first.on(*f)));
@@ -384,7 +607,7 @@ impl State {
                 let lossy = quality(self.source(), fmt).0 == Quality::Lossy;
                 self.fits(fmt) && !(self.settings.on(Flag::Lossless) && lossy)
             }
-            MenuKind::Font => false,
+            MenuKind::Font | MenuKind::Folder => false,
         }
     }
 
@@ -422,6 +645,10 @@ impl State {
         let mut menu = Menu { kind, tab: 0, query: String::new(), selected: 0, scroll: 0.0 };
         let chosen = if kind == MenuKind::Source { self.source() } else { self.target };
         self.caret = true;
+        if kind == MenuKind::Folder {
+            self.menu = Some(menu);
+            return;
+        }
         if kind == MenuKind::Font {
             menu.selected = self.fonts.iter().position(|f| *f == self.settings.font).unwrap_or(0);
             self.menu = Some(menu);
@@ -445,7 +672,11 @@ impl State {
     pub fn edit_menu(&mut self, change: impl FnOnce(&mut Menu)) {
         let Some(mut menu) = self.menu.take() else { return };
         change(&mut menu);
-        let count = if menu.kind == MenuKind::Font { self.font_rows(&menu).len() } else { self.rows(&menu).len() };
+        let count = match menu.kind {
+            MenuKind::Font => self.font_rows(&menu).len(),
+            MenuKind::Folder => FOLDER_ACTIONS.len(),
+            _ => self.rows(&menu).len(),
+        };
         menu.selected = menu.selected.min(count.saturating_sub(1));
         menu.scroll = menu.scroll.clamp(0.0, (count as f32 * ROW - list_area(menu.kind).h).max(0.0));
         self.menu = Some(menu);
@@ -543,6 +774,13 @@ mod tests {
         s.settings.set_num(Num::Radius, 3);
         s.restore(1);
         assert_eq!((s.settings.num(Num::Zoom), s.settings.num(Num::Radius)), (125, 12));
+    }
+
+    #[test]
+    fn equal_folder_names_show_their_parent() {
+        let mut s = with(&[]);
+        s.settings.folders = [r"C:\a\out", r"C:\b\out", r"D:\"].map(PathBuf::from).to_vec();
+        assert_eq!(s.folder_names(), [r"a\out", r"b\out", r"D:\"]);
     }
 
     #[test]

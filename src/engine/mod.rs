@@ -5,15 +5,17 @@ mod data;
 mod image;
 mod media;
 mod office;
+pub mod parts;
 mod pdf;
 mod process;
+pub mod setup;
 mod web;
 
 use crate::formats::{self, Engines, Family, Fmt};
 use crate::settings::{Num, Settings};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, RwLock};
 
 pub type Res<T> = Result<T, String>;
 
@@ -71,16 +73,31 @@ pub fn err<E: std::fmt::Display>(what: &str) -> impl Fn(E) -> String + '_ {
     move |e| format!("{what}: {e}")
 }
 
-pub fn engines() -> &'static Engines {
-    static E: OnceLock<Engines> = OnceLock::new();
-    E.get_or_init(|| Engines {
-        ffmpeg: process::ffmpeg().is_some(),
+static FOUND: RwLock<Option<Engines>> = RwLock::new(None);
+
+/// The programs on this PC, from the last search.
+pub fn engines() -> Engines {
+    let found = *FOUND.read().unwrap_or_else(|e| e.into_inner());
+    found.unwrap_or_else(refresh_engines)
+}
+
+/// Searches again. Programs can come and go while the app is open.
+pub fn refresh_engines() -> Engines {
+    let found = find_engines(&process::app_dir());
+    *FOUND.write().unwrap_or_else(|e| e.into_inner()) = Some(found);
+    found
+}
+
+/// The programs that a Morphite in the folder `app` can use.
+pub fn find_engines(app: &Path) -> Engines {
+    Engines {
+        ffmpeg: process::find_ffmpeg(app).is_some(),
         word: office::installed("Word.Application"),
         excel: office::installed("Excel.Application"),
         powerpoint: office::installed("PowerPoint.Application"),
-        libreoffice: process::libreoffice().is_some(),
+        libreoffice: process::find_libreoffice(app).is_some(),
         edge: process::edge().is_some(),
-    })
+    }
 }
 
 /// The programs to use, with the user's choice between LibreOffice and Microsoft Office.
