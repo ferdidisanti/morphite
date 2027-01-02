@@ -41,6 +41,10 @@ pub fn text(path: &Path) -> Option<String> {
 pub struct Facts {
     /// Width divided by height, or 0 if the file has no picture.
     pub ratio: f32,
+    /// Width and height in pixels, or 0.
+    pub size: (u32, u32),
+    /// Frames per second, or 0.
+    pub fps: f64,
     /// The length of video and audio.
     pub seconds: f64,
     /// The number of pages of a PDF.
@@ -65,6 +69,7 @@ pub fn facts(path: &Path) -> Facts {
         Cat::Image => {
             if let Some((w, h, bits, exif)) = image::header(path) {
                 f.ratio = w as f32 / h.max(1) as f32;
+                f.size = (w, h);
                 f.rows.push(size(w, h));
                 if bits > 0 {
                     f.rows.push(("Color", format!("{bits} bits per channel")));
@@ -75,8 +80,10 @@ pub fn facts(path: &Path) -> Facts {
         Cat::Video | Cat::Audio => {
             if let Some(m) = media::facts(path) {
                 f.seconds = m.seconds;
+                f.fps = m.fps;
                 if let Some((w, h)) = m.size {
                     f.ratio = w as f32 / h.max(1) as f32;
+                    f.size = (w, h);
                     f.rows.push(size(w, h));
                 }
                 f.rows.push(("Length", clock(m.seconds)));
@@ -153,6 +160,8 @@ pub struct Guess {
     pub bytes: u64,
     /// The first file as it will look, for images.
     pub after: Option<Pixels>,
+    /// The automatic quality of the first file.
+    pub how: Option<String>,
 }
 
 /// Converts a few samples in the temporary folder and computes the size of the whole result from them.
@@ -162,9 +171,9 @@ pub fn guess(files: &[PathBuf], plan: &Plan, look: u32, cancel: &AtomicBool) -> 
     let all: u64 = sizes.iter().sum();
     // Large batches are estimated from three files.
     let step = files.len().div_ceil(3).max(1);
-    let (mut seen, mut made, mut after) = (0u64, 0f64, None);
+    let (mut seen, mut made, mut after, mut how) = (0u64, 0f64, None, None);
     for (i, file) in files.iter().enumerate().step_by(step) {
-        let (bytes, picture) = sample(file, plan, if i == 0 { look } else { 0 }, cancel)?;
+        let (bytes, picture) = sample(file, plan, if i == 0 { look } else { 0 }, cancel, &mut how)?;
         seen += sizes[i];
         made += bytes;
         after = after.or(picture);
@@ -174,15 +183,15 @@ pub fn guess(files: &[PathBuf], plan: &Plan, look: u32, cancel: &AtomicBool) -> 
     if limit > 0.0 {
         bytes = bytes.min(limit * files.len() as f64);
     }
-    Some(Guess { bytes: bytes as u64, after })
+    Some(Guess { bytes: bytes as u64, after, how })
 }
 
 fn media_or_pages(file: &Path, from: Fmt) -> Option<f64> {
     if from.family == Family::Pdf { pdf::size(file).map(|f| f.0 as f64) } else { media::length(file) }
 }
 
-/// The size of one converted file, and how it looks.
-fn sample(file: &Path, plan: &Plan, look: u32, cancel: &AtomicBool) -> Option<(f64, Option<Pixels>)> {
+/// The size of one converted file, and how it looks. Sets `how` once, if the quality was chosen here.
+fn sample(file: &Path, plan: &Plan, look: u32, cancel: &AtomicBool, how: &mut Option<String>) -> Option<(f64, Option<Pixels>)> {
     let from = detect(file)?;
     let size = file.metadata().ok()?.len() as f64;
     if from == plan.to {
@@ -191,8 +200,11 @@ fn sample(file: &Path, plan: &Plan, look: u32, cancel: &AtomicBool) -> Option<(f
     let work = make_work_dir(&std::env::temp_dir()).ok()?;
     let mut plan = plan.clone();
     plan.settings.out_dir = Some(work.0.clone());
-    let run = |plan: &Plan| -> Option<(f64, Vec<PathBuf>)> {
-        let made = convert(file, plan, cancel, &|_| {}).ok()?.files;
+    let mut run = |plan: &Plan| -> Option<(f64, Vec<PathBuf>)> {
+        let super::Outcome { files: made, note } = convert(file, plan, cancel, &|_| {}).ok()?;
+        if how.is_none() && plan.to.family == Family::Image {
+            *how = note.filter(|n| n == "Lossless" || n.starts_with("Quality "));
+        }
         Some((made.iter().filter_map(|f| f.metadata().ok()).map(|m| m.len() as f64).sum(), made))
     };
     match (from.family, plan.to.family) {

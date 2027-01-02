@@ -99,6 +99,18 @@ pub enum Knob {
     Split,
     /// The place of the enlarged picture.
     Pan,
+    /// The inner edge of a sidebar. True for the right one.
+    Edge(bool),
+}
+
+/// Where a quality is on its slider. Automatic (0) has a place of its own at the right end.
+pub fn quality_place(quality: u32) -> f32 {
+    if quality == 0 { 1.0 } else { (quality.clamp(10, 100) - 10) as f32 / 90.0 * 0.92 }
+}
+
+/// The quality at a place on the slider.
+pub fn quality_at(part: f32) -> u32 {
+    if part > 0.96 { 0 } else { (10 + (part / 0.92 * 90.0).round() as u32).min(100) }
 }
 
 /// A number that the user types next to a slider.
@@ -192,7 +204,7 @@ pub enum Expected {
     About(u64),
 }
 
-/// A picture in the right panel with its file and its place. `None` means that it cannot be read.
+/// A picture in the right sidebar with its file and its place. `None` means that it cannot be read.
 pub type Loaded = (PathBuf, f64, Option<Shot>);
 
 /// The same picture with all its pixels, for the zoom.
@@ -306,7 +318,7 @@ pub struct State {
     pub folder_anchor: Rect,
     pub folder_drag: Option<Drag>,
     pub options: Options,
-    /// The file that the right panel shows, as a position in `files`.
+    /// The file that the right sidebar shows, as a position in `files`.
     pub selected: usize,
     /// Set to scroll to the selected file.
     pub show_selected: bool,
@@ -346,6 +358,10 @@ pub struct State {
     pub side_room: f32,
     /// The sidebar and the details panel as they are on screen. A narrow window has no room for both.
     pub side_w: f32,
+    /// The width of the details panel.
+    pub panel_w: f32,
+    /// The automatic quality from the last estimate.
+    pub how: Option<String>,
     pub details_shown: bool,
     pub expected: Expected,
     /// The first new file of each file in `files`.
@@ -570,6 +586,8 @@ impl State {
             side_scroll: 0.0,
             side_room: 0.0,
             side_w: 0.0,
+            panel_w: 0.0,
+            how: None,
             details_shown: false,
             expected: Expected::Unknown,
             made: vec![],
@@ -713,7 +731,7 @@ impl State {
         }
     }
 
-    /// The options that the right panel shows.
+    /// The options that the right sidebar shows.
     pub fn controls(&self) -> Vec<Control> {
         let Some(to) = self.target.filter(|_| !self.files.is_empty()) else { return vec![] };
         let from = self.files.first().and_then(|f| detect(f));
@@ -777,6 +795,34 @@ impl State {
         waits && self.expected != Expected::Unknown || done.is_some_and(|f| f.cat != Cat::Audio && super::gallery::has_picture(f))
     }
 
+    /// True if the size option means the longest side. For video it means the shortest one.
+    pub fn by_longest(&self) -> bool {
+        let image = |f: Option<Fmt>| f.is_some_and(|f| f.family == Family::Image);
+        image(self.target) && (image(self.source()) || self.target.is_some_and(|t| t.id != "gif"))
+    }
+
+    /// The size or the frame rate of the selected file, or 0 if it is not known.
+    fn full(&self, control: Control) -> u32 {
+        let Some(f) = self.files.get(self.selected).and_then(|f| self.facts.get(f)) else { return 0 };
+        match control {
+            Control::Side if self.by_longest() => f.size.0.max(f.size.1),
+            Control::Side => f.size.0.min(f.size.1),
+            Control::Fps => f.fps.ceil() as u32,
+            _ => 0,
+        }
+    }
+
+    /// The stops of an option for the selected file.
+    pub fn stops(&self, control: Control) -> Vec<u32> {
+        self.target.map_or(vec![], |to| control.stops_below(to, self.by_longest(), self.full(control)))
+    }
+
+    /// The value of an option for the selected file. A file never gets larger than it is.
+    pub fn value(&self, control: Control) -> u32 {
+        let (v, full) = (self.options.get(control), self.full(control));
+        if full > 0 && v >= full { 0 } else { v }
+    }
+
     /// The effect on quality, with the options of the user.
     pub fn verdict(&self) -> Option<(Quality, String)> {
         let to = self.target?;
@@ -784,9 +830,19 @@ impl State {
         let (mut level, how) = quality(self.source(), to);
         let mut how = how.to_string();
         let mut parts = vec![];
-        if o.quality < 100 {
+        let keeps_all = matches!(to.id, "webp" | "avif");
+        match (o.quality, &self.how) {
+            (0, Some(how_much)) if how_much == "Lossless" => (level, how) = (Quality::Lossless, "8 bits per channel".into()),
+            (0, Some(how_much)) => (level, how) = (Quality::Lossy, format!("{how_much}, automatic")),
+            (100, _) if keeps_all => (level, how) = (Quality::Lossless, "8 bits per channel".into()),
+            (100, _) if to.id == "jpg" => how = "Quality 100, full color".into(),
+            _ => {}
+        }
+        if (1..100).contains(&o.quality) {
             parts.push(format!("Quality {}", o.quality));
         }
+        let o = Options { side: self.value(Control::Side), fps: self.value(Control::Fps), ..o };
+        let o = options::only(&o, &self.controls());
         if o.side > 0 {
             parts.push(format!("{} px", o.side));
         }
@@ -806,6 +862,9 @@ impl State {
             how = format!("One image per page, {} DPI", o.dpi);
         }
         if !parts.is_empty() {
+            if let Some(quality) = self.how.as_ref().filter(|h| o.quality == 0 && h.starts_with("Quality")) {
+                parts.insert(0, quality.clone());
+            }
             level = Quality::Lossy;
             how = parts.join(", ");
         }
@@ -851,7 +910,7 @@ impl State {
         let (flags, nums, paints): (&[Flag], &[Num], &[Paint]) = match page {
             0 => (
                 &[Flag::Sidebar, Flag::Panel, Flag::AskTarget, Flag::AutoStart, Flag::OpenWhenDone, Flag::Sound, Flag::Remember],
-                &[],
+                &[Num::SideWidth],
                 &[],
             ),
             1 => (
@@ -1112,6 +1171,12 @@ mod tests {
         assert_eq!(file_size(0), "0 bytes");
         assert_eq!(file_size(1536), "1.5 KB");
         assert_eq!(file_size(217 << 30), "217 GB");
+    }
+
+    #[test]
+    fn quality_slider_ends_with_automatic() {
+        assert_eq!((quality_at(0.0), quality_at(0.94), quality_at(1.0)), (10, 100, 0));
+        assert!((10..=100).all(|q| quality_at(quality_place(q)) == q));
     }
 
     #[test]

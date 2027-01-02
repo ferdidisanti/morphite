@@ -6,6 +6,7 @@ use super::loader::{LARGE, Want};
 use super::state::{Expected, Full, Hit, Knob, Loaded, MAX_LENS, State, detent, file_size};
 use super::view::*;
 use crate::engine::options::{Control, place_of};
+use super::state::quality_place;
 use crate::engine::preview::{Pixels, clock};
 use crate::formats::{Cat, Quality, detect};
 use crate::settings::Flag;
@@ -392,13 +393,13 @@ fn option(c: &mut Canvas, s: &State, hits: &mut Hits, control: Control, x: f32, 
         slider(c, hits, s, track, &[part(a), part(b)], steps, knob);
         return 64.0;
     }
-    let now = o.get(control);
+    let now = s.value(control);
     let (name, zero) = match control {
-        Control::Quality => ("Quality", ""),
-        Control::Side if to.cat == Cat::Image && to.id != "gif" => ("Longest side", "Original"),
+        Control::Quality => ("Quality", "Automatic"),
+        Control::Side if s.by_longest() => ("Longest side", "Original"),
         Control::Side => ("Size", "Original"),
         Control::Fps => ("Frames per second", "Original"),
-        Control::Kbps => ("Bit rate", "Highest"),
+        Control::Kbps => ("Bit rate", "Automatic"),
         Control::Dpi => ("Pixels per inch", ""),
         _ => ("Keep each file under", "Off"),
     };
@@ -414,12 +415,12 @@ fn option(c: &mut Canvas, s: &State, hits: &mut Hits, control: Control, x: f32, 
         _ => now.to_string(),
     };
     number(c, hits, s, x + w, y + 1.0, &text, knob, false);
-    let stops = control.stops(to);
+    let stops = s.stops(control);
     if stops.is_empty() {
-        slider(c, hits, s, track, &[(now.max(10) - 10) as f32 / 90.0], 0, knob);
+        slider(c, hits, s, track, &[quality_place(now)], 0, knob);
         return 62.0;
     }
-    slider(c, hits, s, track, &[place_of(stops, now)], stops.len() as i32 - 1, knob);
+    slider(c, hits, s, track, &[place_of(&stops, now)], stops.len() as i32 - 1, knob);
     70.0
 }
 
