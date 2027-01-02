@@ -426,8 +426,8 @@ const PAD_EVEN: &str = "pad=ceil(iw/2)*2:ceil(ih/2)*2";
 /// How much data the encoder may use.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Rate {
-    /// 10 to 100. At 100 there is no visible difference.
-    Quality(u32),
+    /// Up to 100, where there is no visible difference. The lowest of Compress is below 0.
+    Quality(i32),
     /// Bits per second.
     Bits(u64),
 }
@@ -447,7 +447,7 @@ fn rate_options(encoder: &str, rate: Rate) -> Vec<String> {
             return v;
         }
     };
-    let scaled = |option: &str, first: f32, step: f32| vec![option.to_string(), format!("{:.0}", first + q * step)];
+    let scaled = |option: &str, first: f32, step: f32| vec![option.to_string(), format!("{:.0}", (first + q * step).min(63.0))];
     match encoder {
         "libvpx-vp9" => [scaled("-crf", 12.0, 0.4), strings(&["-b", "0"])].concat(),
         "libaom-av1" => [scaled("-crf", 14.0, 0.45), strings(&["-b", "0"])].concat(),
@@ -536,6 +536,22 @@ fn audio_encoder(container: &str, codec: &str, kbps: u32) -> Vec<String> {
 /// The encoder for a sound of this many channels and samples per second. Vorbis stops at a bit rate that does not fit them.
 fn fitting_encoder(container: &str, codec: &str, kbps: u32, rate: u32, channels: u32) -> Vec<String> {
     let mut v = audio_encoder(container, codec, kbps);
+    // So few bits sound better without the highest tones, and Vorbis and MP3 allow them only then.
+    let low = (1..=32).contains(&kbps) && rate > 22_050 && matches!(v[0].as_str(), "libmp3lame" | "aac" | "libvorbis" | "wmav2");
+    let rate = if low { 22_050 } else { rate };
+    if low {
+        v.extend(strings(&["-ar", "22050"]));
+    }
+    if (1..=32).contains(&kbps) && v[0] == "libopus" {
+        v.extend(strings(&["-vbr", "constrained"]));
+    }
+    // One channel gets all the bits when they are too few for two.
+    let channels = if (1..=24).contains(&kbps) && channels > 1 {
+        v.extend(strings(&["-ac", "1"]));
+        1
+    } else {
+        channels
+    };
     if kbps > 0 && v[0] == "libvorbis"
         && let Some(at) = v.iter().position(|o| o == "-b")
     {
@@ -654,7 +670,8 @@ impl Wish {
             _ if !job.shrinks() || !sounds().any(large) => 0,
             _ if sounds().any(|s| s.line.contains("5.1") || s.line.contains("7.1")) => 384,
             50.. => 160,
-            _ => 96,
+            25.. => 96,
+            _ => 64,
         };
         let pick = if job.shrinks() { job.settings.num(crate::settings::Num::VideoCodec) as u32 } else { 0 };
         Wish { rate, filter, kbps, sound, shrinks: job.shrinks(), pick, inside: job.options.range.is_some_and(|r| r.0 > 0.0) }
@@ -678,8 +695,8 @@ impl Wish {
     /// Divides the size limit between picture and sound. `factor` makes room after a file that was too large.
     fn fit(&mut self, job: &Job, seconds: f64, size: (u32, u32), fps: f64, sounds: usize, factor: f64) {
         let total = job.options.limit_bytes() as f64 * 8.0 * 0.96 * factor / seconds.max(0.1);
-        let most = if self.sound { self.kbps.max(32) as f64 } else { 192.0 };
-        self.kbps = if sounds == 0 { 0 } else { (total * 0.15 / sounds as f64 / 1000.0).clamp(32.0, most) as u32 };
+        let most = if self.sound { self.kbps.max(24) as f64 } else { 192.0 };
+        self.kbps = if sounds == 0 { 0 } else { (total * 0.15 / sounds as f64 / 1000.0).clamp(24.0, most) as u32 };
         // More than this is only wasted on short videos.
         let bits = (total - (self.kbps as usize * sounds) as f64 * 1000.0).clamp(20_000.0, 100_000_000.0);
         self.rate = Rate::Bits(bits as u64);
@@ -721,7 +738,7 @@ fn bit_rate_text(bits: u64) -> String {
 fn quality_rate(job: &Job, quality: u32) -> Rate {
     // The quality of these old formats falls much faster.
     let old = matches!(job.to.id, "wmv" | "mpg" | "ogv");
-    Rate::Quality(if job.shrinks() && !old { smaller(quality) } else { quality })
+    Rate::Quality(if job.shrinks() && !old { smaller(quality) } else { quality as i32 })
 }
 
 fn video(job: &Job, p: &Probe) -> Res<Option<String>> {
@@ -900,7 +917,8 @@ fn holds(to: &str, from: &str) -> bool {
 }
 
 /// The encoder of a sound file with its options, or `copy`.
-fn audio_plan(job: &Job, p: &Probe, s: &Stream) -> Res<Vec<String>> {
+/// The codec of a sound. `factor` makes room after a file that was too large.
+fn audio_plan(job: &Job, p: &Probe, s: &Stream, factor: f64) -> Res<Vec<String>> {
     let to = job.to.id;
     let from = s.codec.as_str();
     let o = job.options;
@@ -910,11 +928,12 @@ fn audio_plan(job: &Job, p: &Probe, s: &Stream) -> Res<Vec<String>> {
     let copy = holds(to, from) && kbps == 0;
     // A copied stream is never larger than the file it comes from.
     let size = std::fs::metadata(job.src).map_or(0, |m| m.len()) as f64 * seconds / p.seconds.max(0.1);
-    let copy = copy && (o.limit_bytes() == 0 || size <= o.limit_bytes() as f64);
+    let copy = copy && (o.limit_bytes() == 0 || size <= o.limit_bytes() as f64 * factor);
     if o.limit_bytes() > 0 && !copy {
-        let most = (o.limit_bytes() as f64 * 8.0 * 0.96 / seconds / 1000.0) as u32;
-        let steps = [320, 256, 224, 192, 160, 128, 112, 96, 80, 64, 48, 40, 32];
-        let fits = *steps.iter().find(|s| **s <= most).ok_or_else(|| too_long(job))?;
+        let most = (o.limit_bytes() as f64 * 8.0 * 0.96 * factor / seconds / 1000.0) as u32;
+        let steps = [320, 256, 224, 192, 160, 128, 112, 96, 80, 64, 48, 40, 32, 24, 16];
+        // WMA has nothing below 24.
+        let fits = *steps.iter().find(|s| **s <= most && (to != "wma" || **s >= 24)).ok_or_else(|| too_long(job))?;
         if fits < 320 && (kbps == 0 || fits < kbps) {
             kbps = fits;
         }
@@ -938,19 +957,32 @@ fn audio_plan(job: &Job, p: &Probe, s: &Stream) -> Res<Vec<String>> {
         _ => vec![],
     };
     let mut codec = if codec.is_empty() { sound_encoder(to, s, kbps) } else { strings(&codec) };
-    if to == "wma" && !copy && sample_rate(&s.line) > 48000 {
+    if to == "wma" && !copy && sample_rate(&s.line) > 48000 && !codec.iter().any(|o| o == "-ar") {
         codec.extend(strings(&["-ar", "48000"]));
     }
     Ok(codec)
 }
 
 fn audio(job: &Job, p: &Probe) -> Res<Option<String>> {
+    if job.options.limit_bytes() == 0 {
+        return audio_at(job, p, 1.0);
+    }
+    // An encoder can use more bits than it was asked to.
+    let mut note = None;
+    fit(job, &mut |factor| {
+        note = audio_at(job, p, factor)?;
+        Ok(String::new())
+    })?;
+    Ok(note)
+}
+
+fn audio_at(job: &Job, p: &Probe, factor: f64) -> Res<Option<String>> {
     let to = job.to.id;
     let s = p.streams.iter().find(|s| s.kind == Kind::Audio).ok_or("The file has no audio")?;
     let tracks = p.streams.iter().filter(|s| s.kind == Kind::Audio).count();
     let (from, o, seconds) = (s.codec.as_str(), job.options, p.part(job).1);
     let float_pcm = matches!(from, "pcm_f32le" | "pcm_f64le" | "pcm_f32be" | "pcm_f64be");
-    let codec = audio_plan(job, p, s)?;
+    let codec = audio_plan(job, p, s, factor)?;
     let copy = codec[0] == "copy";
     let mut a = part_input(job, p);
     a.extend(["-map".into(), format!("0:{}", s.index)]);
@@ -988,7 +1020,7 @@ pub fn animation(job: &Job) -> Res<Option<String>> {
     let quality = match job.options {
         // With a size limit, fewer details are better than a tiny picture.
         o if job.shrinks() && o.limit_bytes() > 0 => 60,
-        _ if job.shrinks() && job.to.id == "avif" => smaller(job.quality()),
+        _ if job.shrinks() && job.to.id == "avif" => smaller_avif(job.quality()),
         _ => job.quality(),
     };
     let write = |side: u32| {
@@ -1033,8 +1065,13 @@ pub fn animation(job: &Job) -> Res<Option<String>> {
 }
 
 /// The quality for a file that has to get smaller. The encoders keep more detail than the number says.
-pub fn smaller(quality: u32) -> u32 {
-    (quality * 27 / 25).saturating_sub(28).max(5)
+fn smaller(quality: u32) -> i32 {
+    (quality * 27 / 25) as i32 - 28
+}
+
+/// The same for AVIF, whose encoder has no step below 0.
+pub fn smaller_avif(quality: u32) -> u32 {
+    smaller(quality).max(quality as i32 / 10) as u32
 }
 
 /// How many colors a PNG or GIF keeps: 16 at quality 10, 256 from quality 95.
@@ -2012,7 +2049,7 @@ fn makers(path: &Path, p: &Probe, plan: &super::Plan, reached: Option<u32>, star
     };
     if to.family == Family::Audio {
         let Some(s) = first(Kind::Audio) else { return Ok([None, None]) };
-        let codec = audio_plan(&job, p, s)?;
+        let codec = audio_plan(&job, p, s, 1.0)?;
         let same = codec[0] == "copy" || codec[0].starts_with("pcm_") || matches!(codec[0].as_str(), "flac" | "alac");
         return Ok([None, (!same).then(|| args(codec, s.index, SOUND_PIPE))]);
     }
@@ -2494,6 +2531,8 @@ fn joins(job: &Job, items: &[Item], probes: &[Probe], clips: &[Clip]) -> Joins {
     let round = |(w, h): (u32, u32)| (w + w % 2, h + h % 2);
     let plain = items[..items.len() - 1].iter().all(|i| i.join.is_none())
         && s.num(Num::MergeFade) == 0
+        // A quality for one video is the only reason to make it again.
+        && (items.len() > 1 || s.num(Num::MergeQuality) == Settings::default().num(Num::MergeQuality))
         && (!s.on(Flag::MergeLevel) || s.on(Flag::MergeMute))
         && merged_fps(&all, s.num(Num::MergeFps)) == merged_fps(&all, 0)
         && frame_size(&sizes, s.num(Num::MergeFrame), s.num(Num::MergeShape)) == round(sizes[0])
@@ -2658,7 +2697,7 @@ pub fn merge_video(job: &Job, mut items: &[Item], only: Option<(usize, f64)>) ->
     let quality = s.num(Num::MergeQuality) as u32;
     // MPEG-2 knows only some frame rates, and the encoder reads the rate from this line.
     let line = v0.line.replace(&format!(" {own_fps} fps"), &format!(" {fps} fps"));
-    push_codec(&mut a, 0, &video_encoder(to, &line, Rate::Quality(quality), v0.codec == "hevc", 0));
+    push_codec(&mut a, 0, &video_encoder(to, &line, Rate::Quality(quality as i32), v0.codec == "hevc", 0));
     if any_audio {
         a.extend(["-map".into(), label("a")]);
         push_codec(&mut a, 1, &merged_sound(to, 0, 48000, 2));

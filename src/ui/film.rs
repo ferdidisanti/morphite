@@ -416,6 +416,7 @@ impl State {
         let film = &self.editor.film;
         let timed = self.timed();
         !self.editor.inks.is_empty() || !timed && (!(self.editor.papers.is_empty() && self.editor.turns.is_empty()) || self.pdf() && self.new_pdf()) || timed && self.cuts().iter().any(clip) || timed && film.cuts.len() > self.files.len()
+            || timed && self.target.is_some_and(|t| crate::engine::merge::changes(&self.settings, t.family))
     }
 
     /// Goes to a second of the new video.

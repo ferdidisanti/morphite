@@ -60,9 +60,9 @@ Compress in the sidebar makes files smaller and keeps their format. It works wit
 
 The slider is in the bar above the files. "Preview and options" below the files opens the large preview with all options at its right side: Quality or Max file size, Method, Picture and Sound. "Send" is below them.
 
-Quality 75 is the first value. Lower numbers make smaller files. Max file size keeps each file under a limit such as 500 KB or 8 MB. Its slider fits your files: it ends at the size of the largest one and starts at about 5% of it, or 10% for video and sound. The start is higher for a video that would get less than 300 kbps. The first value is about half of the largest file. You can type any other size, with its unit after the number: 300k, 2m or 1.5g.
+Quality 75 is the first value. Lower numbers make smaller files. A JPG that was already compressed hard loses its finest details instead of getting encoded again, so it still gets smaller. Max file size keeps each file under a limit such as 500 KB or 8 MB. Its slider fits your files: it ends at the size of the largest one and starts at about 5% of it, or 10% for video and sound. The start is higher for a video that would get less than 300 kbps. The first value is about half of the largest file. You can type any other size, with its unit after the number: 300k, 2m or 1.5g.
 
-The Sound card sets the bit rate of the sound in a video, from 32 to 256 kbps. Auto keeps sound with up to 200 kbps as it is, and encodes larger sound at 160 kbps, at 96 kbps below quality 50, or at 384 kbps for surround sound. Sound that already has fewer bits than you choose stays as it is.
+The Sound card sets the bit rate of the sound in a video, from 32 to 256 kbps. Auto keeps sound with up to 200 kbps as it is, and encodes larger sound at 160 kbps, at 96 kbps below quality 50, at 64 kbps below quality 25, or at 384 kbps for surround sound. Sound that already has fewer bits than you choose stays as it is.
 
 The Method card sets how each kind of file gets smaller. It shows the kinds that you added. Settings, Compress sets the same choices.
 

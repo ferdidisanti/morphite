@@ -1254,12 +1254,20 @@ impl State {
         true
     }
 
-    /// Forgets the result of a merge, because the files or the options are not the same anymore.
-    pub fn outdate(&mut self) {
-        if self.last.take().is_some() {
+    /// Forgets how the last job ended. A file that stayed as it is and a job that failed count too, because their text
+    /// is in the place of the expected size.
+    pub fn forget_result(&mut self) {
+        if self.last.take().is_some() || matches!(self.status, Status::Done(_) | Status::Failed(_)) {
+            self.marks.fill(Mark::Waiting);
+            self.made.fill(None);
             self.results.clear();
             self.status = Status::Idle;
         }
+    }
+
+    /// Forgets the result of a merge, because the files or the options are not the same anymore.
+    pub fn outdate(&mut self) {
+        self.forget_result();
         self.marks.fill(Mark::Waiting);
         self.made.fill(None);
         self.new_sizes.fill(0);
@@ -2607,6 +2615,26 @@ mod tests {
     fn durations_are_short_texts() {
         let text = |seconds: f64| duration(std::time::Duration::from_secs_f64(seconds));
         assert_eq!([0.01, 1.24, 59.94, 59.96, 90.0, 3599.7, 3840.0].map(text), ["0.1 s", "1.2 s", "59.9 s", "1 min", "1 min 30 s", "1 h", "1 h 4 min"]);
+    }
+
+    #[test]
+    fn a_change_shows_the_expected_size_again() {
+        // A file that stayed as it is makes no new file.
+        for status in [Status::Done("Already small".into()), Status::Failed("Cancelled".into())] {
+            let mut s = with(&["a.jpg"]);
+            (s.status, s.marks[0]) = (status, Mark::Kept);
+            s.forget_result();
+            assert!(matches!(s.status, Status::Idle) && s.marks[0] == Mark::Waiting);
+        }
+    }
+
+    #[test]
+    fn an_option_changes_even_one_file() {
+        let mut s = with(&["a.mp4"]);
+        s.set_tool(Tool::Video);
+        assert!(!s.can_start());
+        s.settings.set_num(Num::MergeShape, Settings::default().num(Num::MergeShape) + 1);
+        assert!(s.can_start());
     }
 
     #[test]

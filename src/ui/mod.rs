@@ -1326,12 +1326,7 @@ impl Ui {
             s.note_photo();
         }
         // The options belong to the next conversion, so the last result goes away.
-        if s.last.take().is_some() {
-            s.marks.fill(Mark::Waiting);
-            s.made.fill(None);
-            s.results.clear();
-            s.status = Status::Idle;
-        }
+        s.forget_result();
         // The old estimate stays visible until the new one is ready.
         s.full[1] = None;
         s.how = None;
@@ -2943,7 +2938,9 @@ impl Ui {
                 if self.state.studio() && own && self.state.running.is_none() {
                     self.options_changed();
                 }
-                if matches!(flag, Flag::Strip | Flag::Panel) && self.state.last.is_none() {
+                if flag == Flag::Strip && !self.state.merge() && self.state.running.is_none() {
+                    self.options_changed();
+                } else if matches!(flag, Flag::Strip | Flag::Panel) && self.state.last.is_none() {
                     self.guess_soon();
                 }
             }

@@ -593,7 +593,7 @@ pub fn start(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect) {
             Some(to) => (format!("Drop files to make them {}", to.name), "The new files go next to the original ones"),
             None => ("Drop files to convert them".into(), "Pictures, videos, sounds, documents, data and archives"),
         },
-        Tool::Compress => ("Drop files to make them smaller".into(), "Pictures, videos, sounds and PDFs. They keep their format"),
+        Tool::Compress => ("Drop files to make them smaller".into(), "Pictures, videos and sounds. They keep their format"),
         Tool::Gif => ("Drop videos or pictures to make GIFs".into(), "With 69 effects, 8 filters, clear backgrounds and a live preview"),
         Tool::Ascii => ("Drop files to draw them with letters".into(), "Letters, dots, tiles or particles, with 20 presets and a live preview"),
         Tool::Photo => ("Drop pictures to edit them".into(), "Crop, turn, change light and colors, and put on a filter. The original stays as it is"),

@@ -3,6 +3,7 @@
 
 use crate::jpeg::{Block, write_blocks, write_rows};
 use crate::jpegread::{Coded, Decoder};
+use rayon::prelude::*;
 use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -11,13 +12,31 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// `strip` drops Exif, XMP, IPTC and comments. The turn of the picture stays in any case.
 pub fn optimize(data: &[u8], strip: bool) -> Option<Vec<u8>> {
     // A progressive file may already be as small as it gets, or have a form that is too rare to read.
-    let kept = pack(data, strip, true);
-    let new = pack(data, strip, false);
+    let kept = pack(data, strip, true, None);
+    let new = pack(data, strip, false, None);
     kept.into_iter().chain(new).min_by_key(Vec::len)
 }
 
+/// The same without the finest details. A lower quality leaves out more of them, and quality 100 keeps every pixel.
+/// The values that stay do not change, so a file that was already made small still gets smaller. A new encoding would
+/// only round its values again.
+pub fn thin(data: &[u8], strip: bool, quality: u32) -> Option<Vec<u8>> {
+    let low = (100 - quality.clamp(10, 100)) as f32 / 90.0;
+    // Up to this size, a value goes away. The eye misses the last ones of a block least.
+    let least: Block = std::array::from_fn(|k| (low.powf(1.7) * (12.0 * k as f32 / 63.0 + 0.5) + 0.5) as i16);
+    if least[63] == 0 { optimize(data, strip) } else { pack(data, strip, false, Some(&least)) }
+}
+
+fn leave_out(blocks: &mut [Block], least: &Block) {
+    for block in blocks {
+        for (v, least) in block.iter_mut().zip(least).skip(1) {
+            *v = if v.unsigned_abs() <= *least as u16 { 0 } else { *v };
+        }
+    }
+}
+
 /// With `stay`, the scans of a progressive file stay as they are, and all other files are left alone.
-fn pack(data: &[u8], strip: bool, stay: bool) -> Option<Vec<u8>> {
+fn pack(data: &[u8], strip: bool, stay: bool, least: Option<&Block>) -> Option<Vec<u8>> {
     if data.get(..2)? != [0xFF, 0xD8] {
         return None;
     }
@@ -48,11 +67,14 @@ fn pack(data: &[u8], strip: bool, stay: bool) -> Option<Vec<u8>> {
                 out.extend([0xFF, 0xD9]);
                 return Some(out);
             }
-            0xD9 if !progressive => return write(out, &frame?, &scans),
+            0xD9 if !progressive => return write(out, &frame?, &scans, least),
             0xD9 => {
                 // Every part of the picture must have come.
                 blocks.iter().all(|b| !b.is_empty()).then_some(())?;
                 known.as_flattened().iter().all(|k| *k == 0).then_some(())?;
+                if let Some(least) = least {
+                    blocks.par_iter_mut().for_each(|b| b.par_chunks_mut(1 << 12).for_each(|b| leave_out(b, least)));
+                }
                 write_blocks(&mut out, &frame?.components.iter().map(|c| c.id).zip(blocks).collect::<Vec<_>>());
                 return Some(out);
             }
@@ -437,13 +459,17 @@ fn whole(frame: &Frame, scans: &[Coded]) -> bool {
 }
 
 /// Writes the values of these scans as a progressive file.
-fn write(mut out: Vec<u8>, frame: &Frame, scans: &[Coded]) -> Option<Vec<u8>> {
+fn write(mut out: Vec<u8>, frame: &Frame, scans: &[Coded], least: Option<&Block>) -> Option<Vec<u8>> {
     whole(frame, scans).then_some(())?;
     let parts: Vec<_> = frame.components.iter().map(|c| (c.id, blocks_of(c, frame))).map(|(id, size)| (id, size.0 * size.1)).collect();
     let damaged = AtomicBool::new(false);
     write_rows(&mut out, &parts, frame.units().1, |rows, out| {
+        let old: Vec<usize> = out.iter().map(Vec::len).collect();
         if scans.iter().any(|s| s.fill(rows.clone(), out).is_none()) {
             damaged.store(true, Ordering::Relaxed);
+        }
+        if let Some(least) = least {
+            out.iter_mut().zip(old).for_each(|(blocks, old)| leave_out(&mut blocks[old..], least));
         }
     });
     (!damaged.into_inner()).then_some(out)
@@ -751,12 +777,22 @@ mod tests {
     fn progressive_files_keep_their_pixels() {
         for (w, h, sampling, restart) in [(80, 60, SamplingFactor::F_2_2, 0), (203, 117, SamplingFactor::F_2_1, 5), (9, 300, SamplingFactor::F_1_1, 0)] {
             let before = jpeg(w, h, true, sampling, restart);
-            let kept = pack(&before, false, true).unwrap();
-            let after = pack(&before, false, false).unwrap();
+            let kept = pack(&before, false, true, None).unwrap();
+            let after = pack(&before, false, false, None).unwrap();
             assert!(after.len() < kept.len() && kept.len() < before.len(), "{} {}", after.len(), kept.len());
             assert_eq!(pixels(&after), pixels(&before));
             // The own files, which also add bits one by one, read the same again.
-            assert!(pack(&after, false, false).unwrap() == after);
+            assert!(pack(&after, false, false, None).unwrap() == after);
+        }
+    }
+
+    #[test]
+    fn a_lower_quality_is_always_smaller() {
+        for progressive in [false, true] {
+            let before = jpeg(203, 117, progressive, SamplingFactor::F_2_2, 0);
+            assert_eq!(pixels(&thin(&before, false, 100).unwrap()), pixels(&before));
+            let sizes = [100, 80, 60, 40, 10].map(|q| thin(&before, false, q).unwrap().len());
+            assert!(sizes.windows(2).all(|s| s[1] < s[0]), "{sizes:?}");
         }
     }
 

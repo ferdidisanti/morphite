@@ -296,7 +296,11 @@ fn convert(file: &Path, plan: &Plan, cancel: &AtomicBool, progress: &(dyn Fn(f32
     let note = if job.shrinks() && from.id == "jpg" && options.quality == 100 && options.side == 0 && lossless_method(settings, from) {
         image::optimize_jpeg(&job)?
     } else {
-        dispatch(&job)?
+        let note = dispatch(&job)?;
+        if job.shrinks() && from.id == "jpg" && limit_free(options) {
+            image::thinner_jpeg(&job)?;
+        }
+        note
     };
     job.check()?;
 
@@ -315,7 +319,11 @@ fn convert(file: &Path, plan: &Plan, cancel: &AtomicBool, progress: &(dyn Fn(f32
     Ok(Outcome { files, note })
 }
 
-/// True if Compress keeps every pixel of this format.
+/// True if the picture keeps its size in pixels and may have any size in bytes.
+fn limit_free(options: &Options) -> bool {
+    options.side == 0 && options.limit_bytes() == 0
+}
+
 /// The quality or the bit rate that a size limit led to, read from the note of a result, such as "62" or "2.1 Mbps".
 pub fn reached(note: &str) -> Option<String> {
     if let Some(rest) = note.strip_prefix("Quality ") {
@@ -325,6 +333,7 @@ pub fn reached(note: &str) -> Option<String> {
     note.contains("video at ").then(|| "below 10".to_string())
 }
 
+/// True if Compress keeps every pixel of this format.
 pub fn lossless_method(settings: &Settings, from: Fmt) -> bool {
     let num = match from.id {
         "jpg" => Num::JpgMethod,

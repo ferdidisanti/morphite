@@ -3,6 +3,7 @@
 use super::effects::{Chosen, EFFECTS};
 use super::{Job, Outcome, Plan, Res, err, make_work_dir, media, pages, pdf, place};
 use crate::formats::{self, Engines, Family, Fmt};
+use crate::settings::{Flag, Num, Settings};
 use lopdf::Document;
 use rayon::prelude::*;
 use std::path::{Path, PathBuf};
@@ -353,6 +354,17 @@ fn merge_here(items: &[Item], name: &str, plan: &Plan, cancel: &AtomicBool, prog
     })
 }
 
+/// True if an option for the whole video or sound changes even a single file. Transitions need two.
+pub fn changes(s: &Settings, to: Family) -> bool {
+    let first = Settings::default();
+    let (nums, flags): (&[Num], &[Flag]) = match to {
+        Family::Video => (&[Num::MergeFrame, Num::MergeShape, Num::MergeFps, Num::MergeQuality, Num::MergeFade], &[Flag::MergeLevel, Flag::MergeMute]),
+        Family::Audio => (&[Num::MergeSound, Num::MergeFade], &[Flag::MergeLevel, Flag::MergeTrim]),
+        _ => (&[], &[]),
+    };
+    nums.iter().any(|n| s.num(*n) != first.num(*n)) || flags.iter().any(|f| s.on(*f) != first.on(*f))
+}
+
 /// Checks the files and calls `work` with a job that has a folder for temporary files in `dir`.
 fn prepared<T>(
     items: &[Item],
@@ -366,7 +378,7 @@ fn prepared<T>(
     let to = plan.to.ok_or("Choose the format of the new file")?;
     // One file is enough if the user changed something on it.
     // A single picture or document still becomes a PDF.
-    if items.is_empty() || to.id != "pdf" && items.len() == 1 && items[0] == (Item { path: items[0].path.clone(), ..Default::default() }) {
+    if items.is_empty() || to.id != "pdf" && items.len() == 1 && items[0] == (Item { path: items[0].path.clone(), ..Default::default() }) && !changes(&plan.settings, to.family) {
         return Err("Add at least two files".into());
     }
     let whole = |i: &Item| Ok(Item { path: std::path::absolute(&i.path).map_err(err("Bad path"))?, ..i.clone() });

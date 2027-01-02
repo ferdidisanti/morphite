@@ -430,6 +430,18 @@ pub fn optimize_jpeg(job: &Job) -> Res<Option<String>> {
     Ok(Some("Same pixels, packed better".into()))
 }
 
+/// Puts a JPG without the finest details in place of the new one if it is smaller. It is, if the original was already small.
+pub fn thinner_jpeg(job: &Job) -> Res<()> {
+    let data = std::fs::read(job.src).map_err(err("Cannot open the file"))?;
+    let strip = job.settings.on(crate::settings::Flag::Strip);
+    let small = super::pool(job.settings).install(|| super::jpegopt::thin(&data, strip, job.quality()));
+    let now = std::fs::metadata(job.out()).map_or(u64::MAX, |m| m.len());
+    match small.filter(|s| (s.len() as u64) < now) {
+        Some(bytes) => std::fs::write(job.out(), bytes).map_err(err("Cannot write the image")),
+        None => Ok(()),
+    }
+}
+
 /// Writes one picture with the size and the limit from the options.
 /// Returns the quality that a size limit led to, for formats that have one.
 pub fn save_fitted(job: &Job, pic: &mut Pic, out: &Path) -> Res<Option<u32>> {
@@ -568,7 +580,7 @@ fn save_as(job: &Job, pic: &mut Pic, out: &Path, quality: u32) -> Res<()> {
             return finish_webp(out, pic, size, has_alpha).map_err(err("Cannot write the image"));
         }
         drop(img);
-        let quality = if job.shrinks() { media::smaller(quality) } else { quality };
+        let quality = if job.shrinks() { media::smaller_avif(quality) } else { quality };
         return media::still_avif(job, input, has_alpha, quality, size.0 as usize * size.1 as usize, out);
     }
 
