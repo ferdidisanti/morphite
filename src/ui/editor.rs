@@ -2025,7 +2025,13 @@ pub fn zoom(c: &mut Canvas, s: &State, hits: &mut Hits, right: f32, y: f32) {
     let w = panel::number_width(c, s, &text, Knob::Zoom, false);
     let x = right - ZOOM / 2.0 - w / 2.0;
     let b = |x: f32| rect(x, y + 5.0, SIDE, SIDE);
-    icon_button(c, hits, b(x - SIDE), glyph::LESS, 10.0, Hit::LookZoom(-1));
+    if s.scrolls() || s.lens.zoom > 1.0 {
+        icon_button(c, hits, b(x - SIDE), glyph::LESS, 10.0, Hit::LookZoom(-1));
+    } else {
+        // Only a document can get smaller than the window.
+        hits.add(b(x - SIDE), Hit::Modal);
+        c.icon(glyph::LESS, b(x - SIDE), 10.0, c.t.ink(0.2));
+    }
     panel::number(c, hits, s, x + w, y + 5.0, &text, Knob::Zoom, false);
     icon_button(c, hits, b(x + w), glyph::ADD, 10.0, Hit::LookZoom(1));
 }
