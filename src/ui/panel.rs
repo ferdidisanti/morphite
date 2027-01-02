@@ -56,6 +56,9 @@ pub fn want_pictures(s: &mut State) {
         }
     }
     s.wants.splice(0..0, wants);
+    if let Some(want) = s.want_differences() {
+        s.wants.push(want);
+    }
 }
 
 /// True if the loaded picture has fewer pixels than its file.
@@ -68,7 +71,7 @@ fn loaded(full: &Option<Full>, path: &std::path::Path, place: f64) -> bool {
 }
 
 /// The sharpest picture that is here. `i` is 0 for before and 1 for after.
-fn sharpest(s: &State, i: usize, large: bool) -> Option<&Pixels> {
+pub fn sharpest(s: &State, i: usize, large: bool) -> Option<&Pixels> {
     let b = [&s.before, &s.after][i].as_ref()?;
     let shot = b.2.as_ref()?;
     let full = s.full[i].as_ref().filter(|f| large && f.0 == b.0 && f.1 == b.1).and_then(|f| f.2.as_ref());
@@ -257,6 +260,9 @@ pub fn shot(c: &mut Canvas, s: &mut State, hits: &mut Hits, view: Rect, large: b
             return wave(c, s, hits, view, &d.loud, d.seconds);
         }
     }
+    if pair {
+        s.paint_differences(c.t.accent);
+    }
     let mut lens = std::mem::take(&mut s.lens);
     if !large {
         lens.zoom = 1.0;
@@ -289,12 +295,11 @@ pub fn shot(c: &mut Canvas, s: &mut State, hits: &mut Hits, view: Rect, large: b
     let padded = !pair && pictures[0].is_some() && pictures[1].is_some_and(|p| p.w == p.h);
     let mut second = if padded { square } else { place };
     if pair && let [Some(a), Some(b)] = pictures {
-        // A picture of another shape keeps it, inside the place of the first one.
-        let (first, own) = (a.w as f32 / a.h.max(1) as f32, b.w as f32 / b.h.max(1) as f32);
-        if (own / first - 1.0).abs() > 0.012 {
-            let w = place.w.min(place.h * own);
-            second = rect(place.x + (place.w - w) / 2.0, place.y + (place.h - w / own) / 2.0, w, w / own);
-        }
+        second = compare::second(a, b, place);
+    }
+    if pair && compare::differences(c, s, hits, &lens, large) {
+        s.lens = lens;
+        return;
     }
     // The picture with fewer pixels stays soft until the other one is enlarged too. Squares would look worse than it is.
     let most = pictures.iter().flatten().map(|p| p.w).max().unwrap_or(1);
@@ -376,8 +381,12 @@ pub fn shot(c: &mut Canvas, s: &mut State, hits: &mut Hits, view: Rect, large: b
             c.lines(&[(tip - side * a, y - a), (tip, y), (tip - side * a, y + a)], 1.5, BLACK.alpha(0.8));
         }
     }
+    if pair {
+        compare::mark(c, s, hits, &lens);
+    }
     s.lens = lens;
-    s.need_full = need_full;
+    // A chosen point needs the real pixels.
+    s.need_full = need_full || pair && s.eye.spot.is_some();
 }
 
 fn no_picture(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect, large: bool) {
@@ -554,6 +563,12 @@ pub fn details_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect, 
     };
     if s.compare() {
         y = compare::table(c, s, x, y + 6.0, w) + 8.0;
+        if s.paired() && !s.sounds() {
+            for part in [compare::colors, compare::measured] {
+                divider(c, y);
+                y = part(c, s, hits, x, y + 8.0, w) + 10.0;
+            }
+        }
         return finish_panel(c, s, hits, area, top, y);
     }
     let ink = c.t.ink(TEXT);

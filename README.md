@@ -68,9 +68,9 @@ The same timeline for sounds. Split, trim, fade and reverse them, take out the p
 
 ### Compare
 
-Two pictures, videos, PDFs or sounds next to each other. Drag the line across the picture and zoom in to see which one looks better. The resolution, the size and the other facts of both files stand side by side.
+Two pictures, videos, PDFs or sounds next to each other. Drag the line across the picture and zoom in to see which one looks better. A color picker reads the same point in both files, and a second view shows only what differs. It finds changes that the eye misses, such as the ones between a JPG and an AVIF.
 
-![Compare with two copies of a landscape in different resolutions, and the line between them](assets/compare.png)
+![Compare with a landscape as JPG and as AVIF, the line between them and the color of a point](assets/compare.png)
 
 If a file can stay lossless, it does. If it cannot, Morphite tells you before you start.
 
