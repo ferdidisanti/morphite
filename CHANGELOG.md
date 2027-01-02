@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.39.1
+
+### Fixed
+
+- A transition in a video could still show one picture that you had cut away, such as a logo at the end. This happened if a clip started between two pictures of its file.
+- A transition between two sounds no longer plays what you cut away. The two sounds now overlap, so the new file gets shorter by the length of the transition. The parts of a split sound keep their length.
+- The preview of a video now fades correctly if you press play inside a transition. Before, it jumped to the second clip.
+
+### Update from 0.39.0
+
+Your settings, your colors, your presets and your recent list stay. Close Morphite, then run the installer or replace the old `morphite.exe`.
+
+Not tested yet: real HEIC and camera RAW photos (only sample files with the same structure), PSD files from Photoshop, RAR and password-protected files.
+
 ## 0.39.0
 
 ### Effects for a part of a clip
