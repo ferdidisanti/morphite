@@ -5,7 +5,7 @@ use super::panel;
 use super::state::{Group, Hit, Knob, State};
 use super::view::*;
 use crate::engine::media;
-use super::editor::{SPOT, dot, mix_spot, own_spot, spot, spot_ring};
+use super::editor::{color_boxes, color_spot, mix_spot, own_spot};
 use crate::engine::merge::Kind;
 use crate::engine::pages::PAPERS;
 use crate::formats::{Family, detect};
@@ -399,37 +399,27 @@ pub fn part(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, w: f32) 
     y + 44.0
 }
 
-/// Spots for a color: the ones that the row offers, the ones of the user, and the plus. `auto` is a first spot
-/// that gives the color up again. Returns the height.
+/// Boxes for a color: the ones that the row offers, the ones of the user, and the plus. Returns the height.
 #[allow(clippy::too_many_arguments)]
-pub fn swatches(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, w: f32, colors: &[u32], auto: Option<Hit>, now: Option<u32>, hit: impl Fn(u32) -> Hit, mix: Hit) -> f32 {
-    let mut n = 0;
-    let mut next = || {
-        n += 1;
-        spot(x, y, w, n - 1)
-    };
-    if let Some(hit) = auto {
-        let at = next();
-        spot_ring(c, hits, at, now.is_none(), hit);
-        c.circle(at.0, at.1, 10.5, c.t.ink(0.14));
-        c.text("A", rect(at.0 - 10.0, at.1 - 9.0, 20.0, 18.0), Medium, 11.0, Center, c.t.ink(TEXT));
-    }
-    for color in colors {
-        let at = next();
-        spot_ring(c, hits, at, Some(*color) == now, hit(*color));
-        dot(c, at.0, at.1, 9.5, *color);
-    }
-    for color in &s.settings.backdrops {
-        own_spot(c, hits, next(), *color, Some(*color) == now, hit(*color), true);
-    }
+pub fn swatches(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, w: f32, colors: &[u32], now: u32, hit: impl Fn(u32) -> Hit, mix: Hit) -> f32 {
+    let own = &s.settings.backdrops;
     // A color from a preset or from an older version may be in neither list.
-    if let Some(now) = now.filter(|n| !colors.contains(n) && !s.settings.backdrops.contains(n)) {
-        let at = next();
-        spot_ring(c, hits, at, true, hit(now));
-        dot(c, at.0, at.1, 9.5, now);
+    let other = !colors.contains(&now) && !own.contains(&now);
+    let (all, high) = color_boxes(c, x, y, w, colors.len() + own.len() + other as usize + 1);
+    let mut all = all.into_iter();
+    for (color, r) in colors.iter().zip(&mut all) {
+        color_spot(c, hits, r, *color, *color == now, hit(*color));
     }
-    mix_spot(c, hits, next(), mix);
-    n.div_ceil(5) as f32 * SPOT
+    for (color, r) in own.iter().zip(&mut all) {
+        own_spot(c, hits, r, *color, *color == now, hit(*color), true);
+    }
+    if other && let Some(r) = all.next() {
+        color_spot(c, hits, r, now, true, hit(now));
+    }
+    if let Some(r) = all.next() {
+        mix_spot(c, hits, r, mix);
+    }
+    high
 }
 
 /// The value of a slider in words.
@@ -462,7 +452,7 @@ pub fn row(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, mut y: f32, w: f3
         Row::Color(name, paint, colors) => {
             label(c, name, y);
             y += 27.0;
-            y += swatches(c, s, hits, x, y, w, colors, None, Some(s.settings.paint(paint)), |color| Hit::Paint(paint, color), Hit::PickPaint(paint)) + 12.0;
+            y += swatches(c, s, hits, x, y, w, colors, s.settings.paint(paint), |color| Hit::Paint(paint, color), Hit::PickPaint(paint)) + 12.0;
         }
         Row::Cards(name, num, names) => {
             label(c, name, y);

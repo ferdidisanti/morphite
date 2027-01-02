@@ -2024,7 +2024,7 @@ impl Ui {
             Do::Options => Flag::EditorOptions,
             Do::Bar => Flag::EditorTop,
             Do::Snap => Flag::EditorSnap,
-            Do::Unmix(..) | Do::AllPages => {
+            Do::Unmix(..) => {
                 self.state.act_ink(what);
                 return self.save_settings();
             }
