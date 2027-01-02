@@ -284,8 +284,10 @@ fn aim(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect) {
         Ok(now) => now,
         Err(reason) => return c.text(&reason, rect(x, r.y, right - x, r.h), Regular, 12.5, Left, c.t.ink(FAINT + 0.06)),
     };
-    let used = panel::number(c, hits, s, right, r.y + 8.0, &text, knob, false);
-    let room = rect(x, r.y, (right - used.max(44.0) - 10.0 - x).max(40.0), r.h);
+    // The words of the number end where the row ends, and its ground goes a little further.
+    let used = panel::number(c, hits, s, right + 6.0, r.y + 8.0, &text, knob, false) - 6.0;
+    // The same room for all numbers, so that the slider keeps its width.
+    let room = rect(x, r.y, (right - used.max(if size { 52.0 } else { 34.0 }) - 12.0 - x).max(40.0), r.h);
     art::drawn(c, hits, s, room, part, steps, knob);
 }
 

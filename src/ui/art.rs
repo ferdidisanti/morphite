@@ -6,6 +6,7 @@ use super::editor::Dial;
 use super::panel;
 use super::state::{Hit, Knob, State, detent, file_size};
 use super::view::*;
+use crate::engine::options::Control;
 use crate::formats::{Cat, Fmt};
 use crate::settings::{Num, Paint, Tool};
 use std::f32::consts::{PI, TAU};
@@ -459,10 +460,13 @@ enum Look {
     Hue,
     /// From clear to solid.
     Clear,
+    /// Bars that rise, for the quality and the size that new files aim at.
+    Rise,
 }
 
 fn look_of(knob: Knob) -> Look {
     match knob {
+        Knob::Option(Control::Quality | Control::Goal) | Knob::Num(Num::Quality | Num::MergeQuality) => Look::Rise,
         Knob::Num(num) => match num {
             Num::PhotoVibrance | Num::PhotoSaturation | Num::AsciiBoost => Look::Vivid,
             Num::PhotoWarmth | Num::AsciiFilmWarmth => Look::Warm,
@@ -483,6 +487,8 @@ fn look_of(knob: Knob) -> Look {
 
 /// The height of a slider.
 pub const SLIDER: f32 = 24.0;
+/// The height of one with bars.
+const RISE: f32 = 34.0;
 /// The space between the ends of a slider and the ends of the way that its handle goes.
 pub const END: f32 = 8.5;
 
@@ -492,8 +498,9 @@ pub fn named(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, w: f32,
     // The words of the number end where the slider ends, and its ground goes a little further.
     let used = panel::number(c, hits, s, x + w + 6.0, y, text, knob, false);
     super::cards::label(c, name, x, y, w - used);
-    drawn(c, hits, s, rect(x, y + 24.0, w, SLIDER), part, steps, knob);
-    24.0 + SLIDER + 14.0
+    let high = if look_of(knob) == Look::Rise { RISE } else { SLIDER };
+    drawn(c, hits, s, rect(x, y + 24.0, w, high), part, steps, knob);
+    24.0 + high + 14.0
 }
 
 /// A line with a round handle. `r` has the width of the option. The mouse can go anywhere on it.
@@ -519,6 +526,9 @@ pub fn drawn(c: &Canvas, hits: &mut Hits, s: &State, r: Rect, part: f32, steps: 
     let (at, mid) = (track.x + track.w * part, r.y + r.h / 2.0);
     let line = rect(r.x, mid - 2.0, r.w, 4.0);
     let look = look_of(knob);
+    if look == Look::Rise {
+        return rise(c, rect(r.x, mid - RISE.min(r.h) / 2.0, r.w, RISE.min(r.h)), at, warm);
+    }
     if look == Look::Plain {
         c.fill(line, 2.0, c.t.ink(0.17 + 0.05 * warm));
         let from = zero.map_or(r.x, |z| track.x + track.w * z);
@@ -532,6 +542,43 @@ pub fn drawn(c: &Canvas, hits: &mut Hits, s: &State, r: Rect, part: f32, steps: 
     knob_at(c, at, mid, warm);
 }
 
+/// A row of bars that grows to the right. The ones next to the handle stand up while the mouse is on it.
+fn rise(c: &Canvas, r: Rect, at: f32, warm: f32) {
+    const WIDE: f32 = 3.0;
+    let low = r.y + r.h - 4.0;
+    let high = r.h - 12.0;
+    let accent = c.t.accent.alpha(1.0);
+    if warm > 0.01 {
+        c.glow(at, r.y + r.h / 2.0, 30.0, r.h * 0.6, accent.alpha(0.30 * warm));
+    }
+    let n = ((r.w - WIDE) / 6.5).round().max(8.0) as usize;
+    for i in 0..=n {
+        let t = i as f32 / n as f32;
+        let x = ((r.x + (r.w - WIDE) * t) * c.scale()).round() / c.scale();
+        let far = x + WIDE / 2.0 - at;
+        // The handle has its own room between the bars.
+        if far.abs() < 7.5 {
+            continue;
+        }
+        let near = (-(far / 26.0).powi(2)).exp();
+        let h = WIDE + (high - WIDE) * (0.15 * t + 0.85 * t * t) + 9.0 * near * warm;
+        let h = h.min(r.h - 7.0);
+        let color = if far < 0.0 {
+            // The color gets stronger on its way to the handle.
+            accent.alpha(0.50 + 0.50 * ((x - r.x) / (at - r.x).max(1.0)).clamp(0.0, 1.0).powi(2))
+        } else {
+            c.t.ink(0.17 + 0.05 * warm).mix(accent, 0.45 * near * warm)
+        };
+        c.fill(rect(x, low - h, WIDE, h), WIDE / 2.0, color);
+    }
+    // The same handle as on a line, as high as the bars.
+    let (top, tall) = (r.y + 2.0, r.h - 4.0);
+    c.fill(rect(at - 6.5, top + 0.5, 13.0, tall + 1.0), 6.5, BLACK.alpha(0.22));
+    c.fill(rect(at - 5.5, top, 11.0, tall), 5.5, if c.t.dark() { c.t.base.mix(c.t.ink, 0.27).alpha(1.0) } else { WHITE });
+    let core = 2.0 + 0.5 * warm;
+    c.fill(rect(at - core, top + 5.0 - warm, core * 2.0, tall - 10.0 + 2.0 * warm), core, accent);
+}
+
 /// A line that shows what the slider does to the colors.
 fn rainbow(c: &Canvas, r: Rect, look: Look) {
     let hue = |t: f32| {
@@ -540,7 +587,7 @@ fn rainbow(c: &Canvas, r: Rect, look: Look) {
     };
     let grey = |v: f32| Color(v, v, v, 1.0);
     let color = |t: f32| match look {
-        Look::Plain => c.t.ink(0.2),
+        Look::Plain | Look::Rise => c.t.ink(0.2),
         Look::Clear => c.t.accent.alpha(0.12 + 0.88 * t),
         Look::Light => grey(0.16 + 0.80 * t),
         Look::Vivid => grey(0.5).mix(hue(t * 1.4), t),
