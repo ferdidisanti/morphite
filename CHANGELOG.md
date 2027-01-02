@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.47.1
+
+### Changed
+
+- Buttons with text have round ends, like the tags of the formats in Convert. Tabs, menus and text fields keep their small corners.
+- The folder buttons after "Save to" are lower, with the same height as "Add files" and "Clear list".
+- "Save to" and the start button line up with the row above them.
+- The two rows at the bottom have more space above and below.
+
+### Update from 0.47.0
+
+Your settings, your colors, your presets and your recent list stay. Close Morphite, then run the installer or replace the old `morphite.exe`.
+
+Not tested yet: real HEIC and camera RAW photos (only sample files with the same structure), PSD files from Photoshop, RAR and password-protected files.
+
 ## 0.47.0
 
 ### Changed
