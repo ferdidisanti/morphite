@@ -1,6 +1,6 @@
 //! The details panel on the right: preview, options, expected result and file details. Also the large preview.
 
-use super::art;
+use super::{art, cards};
 use super::editor::{self, Do};
 use super::gfx::{Align::*, Canvas, Color, Font::*, Rect, rect};
 use super::gallery::has_picture;
@@ -578,8 +578,9 @@ pub fn number(c: &mut Canvas, hits: &mut Hits, s: &State, right: f32, y: f32, te
     }
     let r = rect(right - w, y, w, 24.0);
     let hover = hits.add(r, Hit::Edit(knob, end));
-    c.fill(r, 5.0, c.t.ink(if hover { 0.13 } else { 0.055 }));
-    c.text(text, r, Regular, 12.5, Center, c.t.ink(if hover { TEXT } else { DIM + 0.1 }));
+    // Only the mouse shows that it is a field.
+    c.fill(r, 5.0, c.t.ink(if hover { 0.12 } else { 0.0 }));
+    c.text(text, r, Regular, 12.5, Center, c.t.ink(if hover { TEXT } else { DIM + 0.14 }));
     w
 }
 
@@ -703,8 +704,8 @@ pub fn details_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect, 
     }
 
     let meta = facts.as_ref().and_then(|f| f.meta.clone());
-    if file.is_some() && head(c, s, hits, x, &mut y, w, Group::File, "Hidden info", &metadata_note(s, meta.as_ref())) {
-        y = metadata(c, s, hits, x, y, w, meta.as_ref(), "This file has none");
+    if file.is_some() {
+        y = hidden_card(c, s, hits, rect(x, y, w, 0.0), meta.as_ref(), &metadata_note(s, meta.as_ref()), "This file has none");
     }
 
     // The selected file as it is, or as it becomes.
@@ -718,13 +719,10 @@ pub fn details_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect, 
         y += 63.0;
         return finish_panel(c, s, hits, area, top, y);
     };
-    if y > top {
-        divider(c, y);
-    }
     let result = s.show_result;
     let selected = if s.merge() { "Selected file" } else { "Original" };
-    choices(c, hits, x, y + 12.0, w, &[(selected, !result, Hit::ShowResult(false)), ("Result", result, Hit::ShowResult(true))]);
-    y += 54.0;
+    choices(c, hits, x, y + 6.0, w, &[(selected, !result, Hit::ShowResult(false)), ("Result", result, Hit::ShowResult(true))]);
+    y += 50.0;
     let facts = facts.unwrap_or_default();
     if result && s.merge() {
         y = merge_rows(c, s, x, y, w);
@@ -759,15 +757,10 @@ fn no_file(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, w: f32) -
         c.stroke(r, small_radius(c), c.t.accent.alpha(1.0));
     }
     y += r.h + 12.0;
-    let line = |c: &Canvas, y: f32| c.fill(rect(x - 15.0, y, w + 31.0, 1.0), 0.0, c.t.ink(0.08));
-    line(c, y);
-    c.text("Hidden info", rect(x, y + 8.0, w - 20.0, 26.0), Medium, 13.5, Left, pale);
-    c.icon(glyph::RIGHT, rect(x + w - 12.0, y + 8.0, 12.0, 26.0), 9.0, c.t.ink(FAINT));
-    y += 42.0;
-    line(c, y);
+    y = hidden_card(c, s, hits, rect(x, y, w, 0.0), None, "", "");
     let result = s.show_result;
-    choices(c, hits, x, y + 12.0, w, &[(if s.merge_tool() { "Selected file" } else { "Original" }, !result, Hit::ShowResult(false)), ("Result", result, Hit::ShowResult(true))]);
-    y += 54.0;
+    choices(c, hits, x, y + 6.0, w, &[(if s.merge_tool() { "Selected file" } else { "Original" }, !result, Hit::ShowResult(false)), ("Result", result, Hit::ShowResult(true))]);
+    y += 50.0;
     if result && !s.merge_tool() {
         y += art::sizes(c, x, y, w, 0, None, false);
     } else {
@@ -781,27 +774,10 @@ fn no_file(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, w: f32) -
     y + 4.0
 }
 
-/// The line and the title of a section. A closed one says what is inside. Returns true if it is open.
-#[allow(clippy::too_many_arguments)]
-pub fn head(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: &mut f32, w: f32, group: Group, title: &str, inside: &str) -> bool {
-    let open = s.open(group);
-    c.fill(rect(x - 15.0, *y, w + 31.0, 1.0), 0.0, c.t.ink(0.08));
-    let hover = hits.add(rect(x - 8.0, *y + 4.0, w + 16.0, 34.0), Hit::Group(group));
-    let ink = c.t.ink(if hover { TEXT } else { DIM });
-    c.text(title, rect(x, *y + 8.0, w - 20.0, 26.0), Medium, 13.5, Left, c.t.ink(TEXT));
-    c.icon(if open { glyph::CHEVRON } else { glyph::RIGHT }, rect(x + w - 12.0, *y + 8.0, 12.0, 26.0), 9.0, ink);
-    if !open {
-        let from = c.measure(title, Medium, 13.5) + 14.0;
-        c.text(inside, rect(x + from, *y + 8.0, (w - from - 20.0).max(0.0), 26.0), Regular, 12.0, Right, c.t.ink(FAINT + 0.06));
-    }
-    *y += if open { 40.0 } else { 42.0 };
-    open
-}
-
 /// The switch that removes the metadata, and the metadata of the selected file. What goes away is crossed out.
 pub fn metadata(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, mut y: f32, w: f32, meta: Option<&Vec<String>>, none: &str) -> f32 {
     let strip = s.settings.on(Flag::Strip);
-    y += art::switch(c, hits, x, y, w, super::merge::sign(Flag::Strip), "Remove hidden info", "Place, camera, author and tags", strip, Hit::Toggle(Flag::Strip)) + 10.0;
+    y += art::switch(c, hits, x, y, w, super::merge::sign(Flag::Strip), "Remove hidden info", "Place, camera, author and tags", strip, Hit::Toggle(Flag::Strip)) + 12.0;
     let gone = c.ease_on("gone", strip);
     let mut at = x;
     for line in meta.into_iter().flatten() {
@@ -823,18 +799,20 @@ pub fn metadata(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, mut y: f32, 
     y + 34.0
 }
 
-/// The section for the hidden info in the options of every tool, the same as in the details. Returns the end.
-pub fn hidden_info(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, mut y: f32, w: f32) -> f32 {
+/// The card for the hidden info in the options of every tool, the same as in the details. Returns the end.
+pub fn hidden_info(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, w: f32) -> f32 {
     let many = s.files.len() > 1;
-    let all = if many { all_metadata(c, s, w) } else { s.files.first().and_then(|f| s.facts.get(f)?.meta.clone()) };
+    let all = if many { all_metadata(c, s, w - 28.0) } else { s.files.first().and_then(|f| s.facts.get(f)?.meta.clone()) };
     let inside = match &all {
         Some(list) if many && !list.is_empty() && !s.settings.on(Flag::Strip) => format!("In {} of {} files", list.len(), s.files.len()),
         _ => metadata_note(s, all.as_ref()),
     };
-    if head(c, s, hits, x, &mut y, w, Group::File, "Hidden info", &inside) {
-        y = metadata(c, s, hits, x, y, w, all.as_ref(), if many { "These files have none" } else { "This file has none" });
-    }
-    y
+    hidden_card(c, s, hits, rect(x, y, w, 0.0), all.as_ref(), &inside, if many { "These files have none" } else { "This file has none" })
+}
+
+fn hidden_card(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect, meta: Option<&Vec<String>>, inside: &str, none: &str) -> f32 {
+    let head = cards::about(s, Group::File, "Hidden info", inside);
+    cards::card(c, hits, r.x, r.y, r.w, head, |c, hits, x, y, w| metadata(c, s, hits, x, y, w, meta, none))
 }
 
 /// The files that have hidden info, each with the number of its entries, such as "photo.jpg (3)". Long names lose their middle.
@@ -880,7 +858,7 @@ pub fn finish_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect, 
     let content = (y - top).round();
     s.panel_room = (content - area.h).max(0.0);
     let scroll = s.panel_scroll.min(s.panel_room);
-    s.panel_changed = scroll != s.panel_scroll;
+    s.panel_changed = scroll != s.panel_scroll || hits.again;
     s.panel_scroll = scroll;
     scroll_bar(c, area, content, scroll);
 }

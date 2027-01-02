@@ -7,7 +7,6 @@ use super::panel;
 use super::state::{Hit, Knob, State, detent, file_size};
 use super::view::*;
 use crate::formats::{Cat, Fmt};
-use crate::engine::options::Control;
 use crate::settings::{Num, Paint, Tool};
 use std::f32::consts::{PI, TAU};
 
@@ -446,119 +445,60 @@ pub fn format_tile(c: &mut Canvas, r: Rect, f: Fmt) {
     c.text(&name, r, Medium, size, Center, c.t.status(color.mix(WHITE, 0.15)));
 }
 
-/// What the drawing of a slider shows.
+/// The colors along the line of a slider, for the numbers that change light or color.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Look {
-    /// Bars that rise, for a quality, a volume or a size of the file.
-    Rise,
-    /// A plain line with a round handle, for every number that needs no drawing.
-    Soft,
-    /// A wave with coarse or fine steps, for a bit rate.
-    Sound,
-    /// A hill made of large or small pixels.
-    Pixels,
-    /// A sound that gets louder at its start and quieter at its end.
-    Fade,
-    /// The same for only the start or only the end. The handle of the end comes from the right.
-    FadeIn,
-    FadeOut,
-    /// Two pieces with more or less of something between them.
-    Gap,
-    /// Two pieces that share more or less of their ends.
-    Cross,
-    /// A line that gets thicker.
-    Wedge,
+enum Look {
+    Plain,
+    /// From dark to light, and from grey to colorful.
+    Light,
+    Vivid,
+    /// From blue to yellow, and from green to pink.
+    Warm,
+    Tint,
+    /// All colors.
+    Hue,
     /// From clear to solid.
     Clear,
-    /// From sharp to soft.
-    Blur,
-    /// Bars that grow from the middle to both sides, for a number below and above zero.
-    Both,
-    /// From dark to light, from flat to hard, and from grey to colorful.
-    Light,
-    Contrast,
-    Vivid,
-    /// Noise that goes away.
-    Noise,
-    /// Loud and quiet parts that become equal.
-    Even,
-    /// A piece of time.
-    Block,
 }
 
-/// The drawing for a slider.
-pub fn look_of(s: &State, knob: Knob) -> Look {
+fn look_of(knob: Knob) -> Look {
     match knob {
-        Knob::Option(control) => match control {
-            Control::Side | Control::Fps => Look::Soft,
-            Control::Kbps => Look::Sound,
-            Control::Dpi => Look::Pixels,
-            _ => Look::Rise,
-        },
         Knob::Num(num) => match num {
-            Num::MergeFrame | Num::MergeQuality | Num::MergeFps | Num::PdfMargin | Num::PdfSheet | Num::Radius => Look::Soft,
-            Num::MergeFade => Look::Fade,
-            Num::MergeSoundCross if s.settings.num(Num::MergeSoundJoin) == 1 => Look::Cross,
-            Num::MergeSoundCross => Look::Gap,
-            Num::PreviewOpacity | Num::Tint | Num::ImageDim | Num::PanelOpacity | Num::PatternStrength => Look::Clear,
-            Num::PreviewBlur => Look::Blur,
-            Num::Zoom => Look::Wedge,
-            // The tools with many options have plain lines.
-            _ if num as usize >= Num::GifShape as usize => Look::Soft,
-            _ => Look::Rise,
+            Num::PhotoVibrance | Num::PhotoSaturation | Num::AsciiBoost => Look::Vivid,
+            Num::PhotoWarmth | Num::AsciiFilmWarmth => Look::Warm,
+            Num::PhotoTint => Look::Tint,
+            Num::PhotoHue => Look::Hue,
+            Num::PreviewOpacity | Num::Tint | Num::ImageDim | Num::PanelOpacity | Num::PatternStrength | Num::AsciiOpacity | Num::AsciiVisible => Look::Clear,
+            _ => Look::Plain,
         },
         Knob::Dial(dial) => match dial {
-            Dial::Size => Look::Wedge,
-            Dial::Round | Dial::Speed | Dial::Zoom | Dial::Tune(_) | Dial::Look(_) => Look::Soft,
             Dial::Alpha => Look::Clear,
             Dial::Light => Look::Light,
-            Dial::Contrast => Look::Contrast,
             Dial::Vivid => Look::Vivid,
-            Dial::X | Dial::Y | Dial::Side | Dial::Pitch | Dial::Bass | Dial::Middle | Dial::Treble => Look::Both,
-            Dial::Rise => Look::FadeIn,
-            Dial::Fall => Look::FadeOut,
-            Dial::Fade => Look::Fade,
-            Dial::Clean => Look::Noise,
-            Dial::Even => Look::Even,
-            Dial::Cross => Look::Cross,
-            Dial::Long | Dial::Span | Dial::From | Dial::To => Look::Block,
-            Dial::Loud => Look::Rise,
+            _ => Look::Plain,
         },
-        _ => Look::Rise,
+        _ => Look::Plain,
     }
 }
 
-/// The height of such a drawing in the options, and of a lower one where many are below each other.
-pub const DRAWN: f32 = 48.0;
-pub const LOW: f32 = 36.0;
-/// The height of a plain line.
-pub const SOFT: f32 = 22.0;
-
+/// The height of a slider.
+pub const SLIDER: f32 = 24.0;
 /// The space between the ends of a slider and the ends of the way that its handle goes.
-pub fn end(look: Look) -> f32 {
-    if look == Look::Soft { 5.0 } else { 10.0 }
-}
+pub const END: f32 = 8.5;
 
-/// The height of the slider for a number: `high` for a drawing, and less for a plain line.
-pub fn tall(s: &State, knob: Knob, high: f32) -> f32 {
-    if look_of(s, knob) == Look::Soft { SOFT } else { high }
-}
-
-/// The name of an option, its number and its drawing. Returns the height with the space below.
+/// The name of an option, its number and its slider. Returns the height with the space below.
 #[allow(clippy::too_many_arguments)]
-pub fn named(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, w: f32, name: &str, text: &str, part: f32, steps: i32, high: f32, knob: Knob) -> f32 {
-    let used = panel::number(c, hits, s, x + w, y, text, knob, false);
-    c.text(name, rect(x, y, w - used - 6.0, 24.0), Regular, 12.5, Left, c.t.ink(DIM + 0.15));
-    let high = tall(s, knob, high);
-    drawn(c, hits, s, rect(x, y + 29.0, w, high), look_of(s, knob), part, steps, knob);
-    29.0 + high + 13.0
+pub fn named(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, w: f32, name: &str, text: &str, part: f32, steps: i32, knob: Knob) -> f32 {
+    // The words of the number end where the slider ends, and its ground goes a little further.
+    let used = panel::number(c, hits, s, x + w + 6.0, y, text, knob, false);
+    super::cards::label(c, name, x, y, w - used);
+    drawn(c, hits, s, rect(x, y + 24.0, w, SLIDER), part, steps, knob);
+    24.0 + SLIDER + 14.0
 }
 
-/// A drawing that works as a slider. Everything up to the handle has the color of the tool. `r` has the width of the
-/// option. The mouse can go anywhere on it.
-#[allow(clippy::too_many_arguments)]
-pub fn drawn(c: &Canvas, hits: &mut Hits, s: &State, r: Rect, look: Look, part: f32, steps: i32, knob: Knob) {
-    let track = r.inset(end(look), 0.0);
+/// A line with a round handle. `r` has the width of the option. The mouse can go anywhere on it.
+pub fn drawn(c: &Canvas, hits: &mut Hits, s: &State, r: Rect, part: f32, steps: i32, knob: Knob) {
+    let track = r.inset(END, 0.0);
     // The mouse finds its place on the track, which is 8 smaller than the area on both sides.
     let hover = hits.add(rect(track.x - 8.0, r.y, track.w + 16.0, r.h), Hit::Slide(knob));
     let held = s.held.filter(|h| h.0 == knob);
@@ -570,182 +510,55 @@ pub fn drawn(c: &Canvas, hits: &mut Hits, s: &State, r: Rect, look: Look, part: 
     // The handle stays under the mouse. A typed number and a reset move it smoothly to its new place.
     let part = part.clamp(0.0, 1.0);
     let part = if held.is_some() { part } else { c.ease((knob, "part"), part) };
-    if look == Look::Soft {
-        // A number that goes both ways has its zero inside of the line.
-        let zero = match knob {
-            Knob::Num(num) if super::studio::owns(num) && num.range().min < 0 => Some(num.range()),
-            _ => None,
-        };
-        return soft(c, r, track.x + track.w * part, zero.map(|z| track.x + track.w * -z.min as f32 / (z.max - z.min) as f32), warm);
-    }
-    c.fill(r, small_radius(c), c.t.ink(0.045 + 0.025 * warm));
-    let at = track.x + track.w * if look == Look::FadeOut { 1.0 - part } else { part };
-    let accent = c.t.accent.alpha(1.0);
-    let rest = c.t.ink(0.15 + 0.05 * warm);
-    let ink = |x: f32| if x <= at + 0.5 { accent.alpha(0.55 + 0.45 * ((x - r.x) / (at - r.x).max(1.0)).clamp(0.0, 1.0)) } else { rest };
-    let edge = (r.h * 0.15).min(7.0);
-    let (top, low) = (r.y + edge, r.y + r.h - edge);
-    let (high, mid) = (low - top, r.y + r.h / 2.0);
-    // A row of bars. `f` gives the height of each one, from 0 to 1, and its color.
-    let bars = |step: f32, wide: f32, base: bool, f: &dyn Fn(f32, f32) -> (f32, Color)| {
-        let n = (track.w / step).floor().max(8.0) as usize;
-        for i in 0..=n {
-            let t = i as f32 / n as f32;
-            let x = track.x + track.w * t;
-            let (h, color) = f(t, x);
-            let h = (h * high).max(2.0);
-            c.fill(rect(x - wide / 2.0, if base { low - h } else { mid - h / 2.0 }, wide, h), wide / 2.0, color);
-        }
+    // A number that goes both ways has its zero inside of the line.
+    let zero = match knob {
+        Knob::Num(num) if num.range().min < 0 => Some(-num.range().min as f32 / (num.range().max - num.range().min) as f32),
+        Knob::Dial(Dial::Light | Dial::Contrast | Dial::Vivid | Dial::Side | Dial::Pitch) => Some(0.5),
+        _ => None,
     };
-    let wave = |t: f32| ((t * 31.0).sin() * 0.3).abs() + 0.62;
-    match look {
-        Look::Soft => {}
-        Look::Rise => bars(7.0, 4.0, true, &|t, x| (0.16 + 0.84 * (0.12 * t + 0.88 * t * t), ink(x))),
-        Look::Sound | Look::Pixels => {
-            let sound = look == Look::Sound;
-            let cell = 13.0 - 10.8 * part.sqrt();
-            let n = (track.w / cell).ceil() as usize;
-            for i in 0..n {
-                let x = track.x + i as f32 * cell;
-                let t = (i as f32 + 0.5) * cell / track.w;
-                let wide = (cell - 0.9).min(track.x + track.w - x).max(0.9);
-                if sound {
-                    let loud = ((t * 13.0).sin() * 0.55 + (t * 29.0).sin() * 0.25).abs() + 0.16;
-                    let h = (high * loud).min(high);
-                    c.fill(rect(x, mid - h / 2.0, wide, h), 1.0, ink(x));
-                } else {
-                    let h = high * (0.45 + 0.42 * (t * 7.0 - 0.6).sin());
-                    let h = ((h / cell).round() * cell).max(cell).min(high);
-                    c.fill(rect(x, low - h, wide, h), 0.0, ink(x));
-                }
-            }
-        }
-        Look::Fade => {
-            // The longest fade takes nearly half of the drawing at each end.
-            let k = |t: f32| if part > 0.0 { (t.min(1.0 - t) / (part * 0.45)).min(1.0) } else { 1.0 };
-            bars(5.0, 3.0, false, &|t, _| (wave(t) * k(t), if k(t) < 1.0 { accent.alpha(0.5 + 0.5 * k(t)) } else { c.t.ink(0.24 + 0.05 * warm) }));
-        }
-        Look::FadeIn | Look::FadeOut => {
-            let near = |t: f32| if look == Look::FadeOut { 1.0 - t } else { t };
-            let k = |t: f32| if part > 0.0 { (near(t) / part).min(1.0) } else { 1.0 };
-            bars(5.0, 3.0, false, &|t, _| (wave(t) * k(t), if k(t) < 1.0 { accent.alpha(0.5 + 0.5 * k(t)) } else { c.t.ink(0.24 + 0.05 * warm) }));
-        }
-        Look::Gap => {
-            let gap = 5.0 + (track.w * 0.6 - 5.0) * part;
-            let middle = track.x + track.w / 2.0;
-            for (x, w) in [(track.x, middle - gap / 2.0 - track.x), (middle + gap / 2.0, track.x + track.w - middle - gap / 2.0)] {
-                c.fill(rect(x, top + 3.0, w, high - 6.0), 5.0, c.t.ink(0.22 + 0.05 * warm));
-            }
-            c.fill(rect(middle - gap / 2.0 + 2.0, mid - 1.0, (gap - 4.0).max(1.0), 2.0), 1.0, accent);
-        }
-        Look::Cross => {
-            let half = (4.0 + (track.w * 0.72 - 4.0) * part) / 2.0;
-            let (a, b) = (track.x + track.w / 2.0 - half, track.x + track.w / 2.0 + half);
-            let (t, l) = (top + 2.0, low - 2.0);
-            c.solid(0.0, 0.0, &[(track.x, t), (a, t), (b, l), (track.x, l)], accent.alpha(0.55));
-            c.solid(0.0, 0.0, &[(track.x + track.w, t), (b, t), (a, l), (track.x + track.w, l)], c.t.ink(0.32 + 0.06 * warm));
-        }
-        Look::Wedge => {
-            let line = |to: f32, color: Color| {
-                let k = |x: f32| 1.0 + (high / 2.0 - 1.0) * ((x - track.x) / track.w).clamp(0.0, 1.0);
-                c.solid(0.0, 0.0, &[(track.x, mid - 1.0), (to, mid - k(to)), (to, mid + k(to)), (track.x, mid + 1.0)], color);
-            };
-            line(track.x + track.w, rest);
-            line(at.max(track.x + 0.5), accent.alpha(0.9));
-        }
-        Look::Clear => {
-            let cell = high / 2.0;
-            for i in 0..(track.w / cell).ceil() as usize {
-                let x = track.x + i as f32 * cell;
-                c.fill(rect(x, top + (i % 2) as f32 * cell, cell.min(track.x + track.w - x), cell), 0.0, c.t.ink(0.09));
-            }
-            bars(4.0, 4.4, true, &|t, x| (1.0, if x <= at + 0.5 { accent.alpha(t) } else { c.t.ink(t * 0.22) }));
-        }
-        Look::Blur => {
-            let n = (track.w / 40.0).floor().max(3.0) as usize;
-            let step = track.w / n as f32;
-            for i in 0..n {
-                let x = track.x + step * (i as f32 + 0.5);
-                let soft = i as f32 / (n - 1) as f32;
-                let core = high * 0.36 * (1.0 - soft * 0.8);
-                let color = ink(x);
-                c.glow(x, mid, core + high * 0.42 * soft + 1.0, core + high * 0.42 * soft + 1.0, color);
-                c.circle(x, mid, core, color.alpha(color.3 * (1.0 - soft)));
-            }
-        }
-        Look::Both => {
-            let zero = track.x + track.w / 2.0;
-            let (from, to) = (zero.min(at), zero.max(at));
-            bars(7.0, 4.0, false, &|t, x| {
-                let far = (t - 0.5).abs() * 2.0;
-                (0.14 + 0.86 * far, if x >= from - 0.5 && x <= to + 0.5 { accent.alpha(0.6 + 0.4 * far) } else { rest })
-            });
-        }
-        Look::Light | Look::Contrast | Look::Vivid => {
-            let n = (track.w / 7.0).floor() as usize;
-            let step = track.w / n as f32;
-            for i in 0..n {
-                let t = (i as f32 + 0.5) / n as f32;
-                let x = track.x + i as f32 * step;
-                let grey = |v: f32| Color(v, v, v, 1.0);
-                let color = match look {
-                    Look::Light => grey(0.06 + 0.92 * t),
-                    Look::Vivid => {
-                        let hue = |shift: f32| 0.5 + 0.42 * (TAU * (t * 1.6 + shift)).cos();
-                        grey(0.52).mix(Color(hue(0.0), hue(0.67), hue(0.33), 1.0), t)
-                    }
-                    _ => grey(0.5 + 0.47 * t),
-                };
-                let h = if look == Look::Contrast { high / 2.0 } else { high };
-                c.fill(rect(x, top, step + 0.5, h), 0.0, color);
-                if look == Look::Contrast {
-                    c.fill(rect(x, mid, step + 0.5, h), 0.0, grey(0.5 - 0.45 * t));
-                }
-            }
-            c.fill(rect(at, r.y, r.x + r.w - at, r.h), 0.0, c.t.base.alpha(0.45));
-        }
-        Look::Noise => bars(4.0, 2.0, false, &|t, x| {
-            let rough = ((x * 12.99).sin() * 437.58).fract().abs();
-            (0.12 + (1.0 - t) * rough * 0.85, ink(x))
-        }),
-        Look::Even => bars(6.0, 3.5, false, &|t, x| {
-            let own = 0.2 + 0.8 * (t * 17.0).sin().abs();
-            (own + (0.62 - own) * part, ink(x))
-        }),
-        Look::Block => {
-            for i in 0..=(track.w / 14.0) as usize {
-                let x = track.x + i as f32 * 14.0;
-                c.fill(rect(x, low - if i % 5 == 0 { 9.0 } else { 5.0 }, 1.0, if i % 5 == 0 { 9.0 } else { 5.0 }), 0.0, c.t.ink(0.24));
-            }
-            c.fill(rect(r.x + 5.0, top, (at - r.x - 5.0).max(3.0), high), 4.0, accent.alpha(0.45));
-        }
+    let (at, mid) = (track.x + track.w * part, r.y + r.h / 2.0);
+    let line = rect(r.x, mid - 2.0, r.w, 4.0);
+    let look = look_of(knob);
+    if look == Look::Plain {
+        c.fill(line, 2.0, c.t.ink(0.17 + 0.05 * warm));
+        let from = zero.map_or(r.x, |z| track.x + track.w * z);
+        c.fill(rect(from.min(at), line.y, (at - from).abs(), line.h), 2.0, c.t.accent.alpha(1.0));
+    } else {
+        rainbow(c, line, look);
     }
-    // The handle.
-    let grip = 1.5 + 0.8 * warm;
-    if matches!(look, Look::Light | Look::Contrast | Look::Vivid) {
-        c.fill(rect(at - grip - 1.0, r.y + 2.0, grip * 2.0 + 2.0, r.h - 4.0), grip + 1.0, BLACK.alpha(0.6));
+    if let Some(z) = zero {
+        c.circle(track.x + track.w * z, mid + 8.0, 1.2, c.t.ink(0.35));
     }
-    c.fill(rect(at - grip, r.y + 3.0, grip * 2.0, r.h - 6.0), grip, if look == Look::Light { WHITE } else { c.t.ink.alpha(1.0) });
+    knob_at(c, at, mid, warm);
 }
 
-/// A line with a handle at `at` and a small space on both sides of it. The color starts at `zero`, or at the left end.
-fn soft(c: &Canvas, r: Rect, at: f32, zero: Option<f32>, warm: f32) {
-    let mid = r.y + r.h / 2.0;
-    let line = rect(r.x, mid - 4.0, r.w, 8.0);
-    let half = 5.0 + 0.5 * warm;
-    let gap = half + 3.0;
-    let (on, off) = (c.t.accent.alpha(1.0), c.t.ink(0.13 + 0.05 * warm));
-    let left = zero.map_or(r.x, |z| z.min(at - gap));
-    let right = zero.map_or(at + gap, |z| z.max(at + gap));
-    for (from, to, color) in [(r.x, left, off), (left, at - gap, on), (at + gap, right, on), (right, r.x + r.w, off)] {
-        if to - from > 0.5 {
-            // The line is round at its own ends and straight next to the handle.
-            c.clip(rect(from, line.y, to - from, line.h));
-            c.fill(line, 4.0, color);
-            c.unclip();
-        }
+/// A line that shows what the slider does to the colors.
+fn rainbow(c: &Canvas, r: Rect, look: Look) {
+    let hue = |t: f32| {
+        let wave = |shift: f32| 0.56 + 0.40 * (TAU * (t + shift)).cos();
+        Color(wave(0.0), wave(0.67), wave(0.33), 1.0)
+    };
+    let grey = |v: f32| Color(v, v, v, 1.0);
+    let color = |t: f32| match look {
+        Look::Plain => c.t.ink(0.2),
+        Look::Clear => c.t.accent.alpha(0.12 + 0.88 * t),
+        Look::Light => grey(0.16 + 0.80 * t),
+        Look::Vivid => grey(0.5).mix(hue(t * 1.4), t),
+        Look::Warm => Color::rgb(0x3B82F6).mix(Color::rgb(0xF5A524), t),
+        Look::Tint => Color::rgb(0x22C55E).mix(Color::rgb(0xE04AC0), t),
+        Look::Hue => hue(t),
+    };
+    let n = (r.w / 5.0).ceil().max(2.0) as usize;
+    let step = r.w / n as f32;
+    let end = r.h / 2.0;
+    c.circle(r.x + end, r.y + end, end, color(0.0));
+    c.circle(r.x + r.w - end, r.y + end, end, color(1.0));
+    for i in 0..n {
+        // The parts end between two pixels of the screen, so that no seam shows.
+        let place = |i: usize| ((r.x + (i as f32 * step).clamp(end, r.w - end)) * c.scale()).round() / c.scale();
+        let (from, to) = (place(i), place(i + 1));
+        c.fill(rect(from, r.y, to - from, r.h), 0.0, color((i as f32 + 0.5) / n as f32));
     }
-    c.fill(rect(at - half, mid - 9.0 - 0.5 * warm, half * 2.0, 18.0 + warm), half, c.t.ink.alpha(1.0));
 }
 
 /// The part of a file between two handles: the pages, or the time with its sound. `parts` are from 0 to 1.
@@ -900,49 +713,31 @@ fn choice(c: &mut Canvas, num: Num, i: usize, r: Rect, ink: Color, accent: Color
     }
 }
 
-/// Cards next to each other, each with a drawing of what it does. Returns the height. `items` have the number of the
-/// drawing, the name, whether the card is on, and what a click does.
+/// Tiles with a drawing of what each choice does. Returns the height. `items` have the number of the drawing, the name,
+/// whether the tile is on, and what a click does.
 pub fn cards(c: &mut Canvas, hits: &mut Hits, x: f32, y: f32, w: f32, num: Num, items: &[(usize, &str, bool, Hit)]) -> f32 {
-    const HIGH: f32 = 72.0;
-    const GAP: f32 = 7.0;
-    let widest = items.iter().map(|i| c.measure(i.1, Regular, 11.5) + 10.0).fold(46.0f32, f32::max);
-    let columns = (((w + GAP) / (widest + GAP)).floor() as usize).clamp(1, items.len().max(1));
-    // Five cards look better as three and two than as four and one.
-    let columns = if columns < items.len() { items.len().div_ceil(items.len().div_ceil(columns)) } else { columns };
-    let wide = (w + GAP) / columns as f32 - GAP;
-    let radius = small_radius(c);
-    let accent = c.t.accent.alpha(1.0);
-    for (i, (kind, name, on, hit)) in items.iter().enumerate() {
-        let r = rect(x + (i % columns) as f32 * (wide + GAP), y + (i / columns) as f32 * (HIGH + GAP), wide, HIGH);
-        let hover = hits.add(r, *hit);
-        let (warm, lit) = (c.ease_on((hit, "warm"), hover), c.ease_on((hit, "on"), *on));
-        c.fill(r, radius, c.t.ink(0.05 + 0.05 * warm).blend(accent.alpha(0.18), lit));
-        c.stroke(r, radius, c.t.ink(0.08 + 0.08 * warm).blend(accent, lit));
-        let ink = c.t.ink(DIM + (TEXT - DIM) * warm.max(lit));
-        let drawing = rect(r.x, r.y + 4.0 - 1.5 * warm, r.w, HIGH - 27.0);
-        choice(c, num, *kind, drawing, ink, c.t.ink(0.5 + 0.2 * warm).blend(accent, lit));
-        c.text(name, rect(r.x + 2.0, r.y + HIGH - 24.0, r.w - 4.0, 19.0), if *on { Medium } else { Regular }, 11.5, Center, ink);
-    }
-    items.len().div_ceil(columns) as f32 * (HIGH + GAP) - GAP
+    let list: Vec<_> = items.iter().map(|i| (i.1, i.2, i.3)).collect();
+    super::cards::tiles(c, hits, x, y, w, 62.0, &list, |c, i, r, ink, on| {
+        let accent = if on { c.t.accent.alpha(1.0) } else { c.t.base.mix(c.t.ink, 0.55).alpha(1.0) };
+        choice(c, num, items[i].0, r, ink, accent);
+    })
 }
 
 /// A switch over the whole width, with its sign. The mouse can click anywhere on it. Returns the height.
 #[allow(clippy::too_many_arguments)]
 pub fn switch(c: &mut Canvas, hits: &mut Hits, x: f32, y: f32, w: f32, icon: char, name: &str, about: &str, on: bool, hit: Hit) -> f32 {
-    let high = if about.is_empty() { 40.0 } else { 54.0 };
-    let r = rect(x, y, w, high);
-    let hover = hits.add(r, hit);
-    let (warm, lit) = (c.ease_on((hit, "warm"), hover), c.ease_on((hit, "on"), on));
-    let accent = c.t.accent.alpha(1.0);
-    c.fill(r, small_radius(c), c.t.ink(0.05 + 0.04 * warm).blend(accent.alpha(0.14), lit));
-    c.icon(icon, rect(x + 8.0, y, 26.0, high), 14.0, c.t.ink(DIM).blend(accent.mix(c.t.ink, 0.25), lit));
-    let room = w - 40.0 - 54.0;
-    let top = if about.is_empty() { y } else { y + 7.0 };
-    c.text(name, rect(x + 42.0, top, room, if about.is_empty() { high } else { 21.0 }), Regular, 12.5, Left, c.t.ink(TEXT));
+    let high = if about.is_empty() { 34.0 } else { 44.0 };
+    let hover = hits.add(rect(x - 6.0, y, w + 12.0, high), hit);
+    let warm = c.ease_on((hit, "warm"), hover);
+    c.fill(rect(x - 6.0, y, w + 12.0, high), small_radius(c), c.t.ink(0.045 * warm));
+    c.icon(icon, rect(x - 2.0, y, 20.0, high), 14.0, c.t.ink(DIM + 0.1));
+    let room = w - 28.0 - 46.0;
+    let top = if about.is_empty() { y } else { y + 3.0 };
+    c.text(name, rect(x + 28.0, top, room, if about.is_empty() { high } else { 20.0 }), Regular, 12.5, Left, c.t.ink(TEXT - 0.05));
     if !about.is_empty() {
-        c.text(about, rect(x + 42.0, y + 27.0, room, 18.0), Regular, 11.0, Left, c.t.ink(FAINT + 0.08));
+        c.text(about, rect(x + 28.0, y + 21.0, room, 18.0), Regular, 11.5, Left, c.t.ink(FAINT + 0.1));
     }
-    toggle(c, hits, x + w - 10.0, y + (high - 20.0) / 2.0, on, hit);
+    toggle(c, hits, x + w, y + (high - 20.0) / 2.0, on, hit);
     high
 }
 
@@ -980,8 +775,7 @@ pub fn tones(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, w: f32)
     c.lines(&line, 2.0, accent);
     for (i, (dial, name)) in dials.into_iter().enumerate() {
         let t = tone_place(i);
-        c.circle(x + w * t, high(t), 6.5 + warm, c.t.ink.alpha(1.0));
-        c.circle(x + w * t, high(t), 3.0, accent);
+        knob_at(c, x + w * t, high(t), warm);
         let middle = x + w * t;
         c.text(name, rect(middle - 40.0, y + TONES + 5.0, 80.0, 18.0), Regular, 12.0, Center, c.t.ink(DIM + 0.1));
         let text = super::editor::dial_text(s, dial);
@@ -1019,11 +813,11 @@ pub fn spot(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, w: f32) 
     c.fill(rect(r.x + r.w / 2.0 - 0.5, r.y, 1.0, r.h), 0.0, c.t.ink(0.16));
     c.fill(rect(r.x, r.y + r.h / 2.0 - 0.5, r.w, 1.0), 0.0, c.t.ink(0.16));
     c.stroke(r, 4.0, c.t.ink(0.3));
-    c.circle(mx, my, 6.0 + warm, c.t.ink.alpha(1.0));
+    knob_at(c, mx, my, warm);
     for (i, (name, dial)) in [("Left and right", Dial::X), ("Up and down", Dial::Y)].into_iter().enumerate() {
         let y = y + high + 9.0 + i as f32 * 28.0;
         c.text(name, rect(x, y, w, 24.0), Regular, 12.5, Left, c.t.ink(DIM + 0.15));
-        panel::number(c, hits, s, x + w, y, &super::editor::dial_text(s, dial), Knob::Dial(dial), false);
+        panel::number(c, hits, s, x + w + 6.0, y, &super::editor::dial_text(s, dial), Knob::Dial(dial), false);
     }
     high + 76.0
 }
@@ -1116,13 +910,11 @@ pub fn two_way(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, w: f3
     };
     let (px, py) = (part(c, nums[0].1), part(c, nums[1].1));
     let (mx, my) = (x + PAD_EDGE + (w - 2.0 * PAD_EDGE) * px, y + HIGH - PAD_EDGE - (HIGH - 2.0 * PAD_EDGE) * py);
-    c.circle(mx, my + 1.0, 10.0 + warm, BLACK.alpha(0.35));
-    c.circle(mx, my, 9.0 + warm, WHITE);
-    c.circle(mx, my, 5.0, c.t.accent.alpha(1.0));
+    knob_at(c, mx, my, warm);
     for (i, (name, num)) in nums.into_iter().enumerate() {
         let y = y + HIGH + 9.0 + i as f32 * 28.0;
         c.text(name, rect(x, y, w, 24.0), Regular, 12.5, Left, c.t.ink(DIM + 0.15));
-        panel::number(c, hits, s, x + w, y, &super::studio::shown(num, s.settings.num(num)), Knob::Num(num), false);
+        panel::number(c, hits, s, x + w + 6.0, y, &super::studio::shown(num, s.settings.num(num)), Knob::Num(num), false);
     }
     HIGH + 68.0
 }
@@ -1138,7 +930,7 @@ pub fn light_curve(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, w
     let wide = w / 5.0;
     // The ground goes from dark to bright, like the parts of the picture.
     for i in 0..5 {
-        c.fill(rect(x + wide * i as f32 + 2.0, y + HIGH - 7.0, wide - 4.0, 4.0), 2.0, c.t.ink(0.06 + 0.17 * i as f32));
+        c.fill(rect(x + wide * i as f32 + 2.0, y + HIGH - 7.0, wide - 4.0, 4.0), 2.0, WHITE.mix(BLACK, 0.88 - 0.2 * i as f32).alpha(1.0));
     }
     let zero = y + HIGH / 2.0;
     let mut points = [(0.0f32, 0.0f32); 5];
@@ -1173,8 +965,7 @@ pub fn light_curve(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, w
     c.lines(&line, 2.0, accent);
     for (i, (name, num)) in nums.into_iter().enumerate() {
         let (px, py) = points[i];
-        c.circle(px, py, 7.0 + warms[i], c.t.ink.alpha(1.0));
-        c.circle(px, py, 3.2, accent);
+        knob_at(c, px, py, warms[i]);
         // In a narrow panel the longest name gets smaller.
         let size = 10.5 * ((wide - 3.0) / c.measure(name, Regular, 10.5)).min(1.0);
         c.text(name, rect(px - wide / 2.0 - 6.0, y + HIGH + 4.0, wide + 12.0, 18.0), Regular, size, Center, c.t.ink(DIM + 0.1 + 0.2 * warms[i]));
@@ -1334,7 +1125,8 @@ pub fn ruler(c: &Canvas, s: &State, hits: &mut Hits, r: Rect, num: Num) {
 
 /// The round handle of a slider: the color of the tool in a ring.
 pub fn knob_at(c: &Canvas, x: f32, y: f32, warm: f32) {
-    c.circle(x, y, 8.5, c.t.base.mix(c.t.ink, 0.24).alpha(1.0));
+    c.circle(x, y + 0.5, 9.5, BLACK.alpha(0.22));
+    c.circle(x, y, 8.5, if c.t.dark() { c.t.base.mix(c.t.ink, 0.27).alpha(1.0) } else { WHITE });
     c.circle(x, y, 4.6 + 1.2 * warm, c.t.accent.alpha(1.0));
 }
 

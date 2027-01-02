@@ -3,9 +3,10 @@
 
 use super::gfx::{Align::*, Canvas, Color, Font::*, Rect, rect};
 use super::merge::{field, swatches};
-use super::panel::{self, head, number, precise};
+use super::cards::{self, title};
+use super::panel::{self, number, precise};
 use super::photo::PhotoDo;
-use super::state::{Group, Hit, Knob, State};
+use super::state::{Group, Hit, Items, Knob, State};
 use super::view::*;
 use super::{art, home};
 use super::loader::Want;
@@ -97,9 +98,9 @@ impl State {
     /// The names of the tabs in the options, and the open one.
     pub fn studio_tabs(&self) -> (&'static [&'static str], usize) {
         match self.tool {
-            Tool::Gif => (&["Effects", "Filters", "Motion", "Picture", "File"], self.studio.tabs[0]),
-            Tool::Ascii => (&["Presets", "Style", "Color", "Light", "Effects", "File"], self.studio.tabs[1]),
-            _ => (&["Crop", "Light", "Color", "Filters", "Effects", "File"], self.studio.tabs[2]),
+            Tool::Gif => (&["Effects", "Filters", "Adjust", "File"], self.studio.tabs[0]),
+            Tool::Ascii => (&["Presets", "Style", "Adjust", "File"], self.studio.tabs[1]),
+            _ => (&["Crop", "Adjust", "Filters", "File"], self.studio.tabs[2]),
         }
     }
 
@@ -231,7 +232,7 @@ impl State {
             && match self.tool {
                 Tool::Gif => tab < 2,
                 Tool::Ascii => tab == 0,
-                _ => tab == 3,
+                _ => tab == 2,
             }
     }
 
@@ -612,8 +613,8 @@ const GROUND_COLORS: &[u32] = &[0x0D0D12, 0x14213D, 0x3B0A2A, 0x0B3D2E, 0xFFFFFF
 /// The styles in the order of `Style::ALL`.
 const STYLES: [&str; 14] = ["Classic", "Detailed", "Shades", "Letter tiles", "Sparse", "Binary", "Braille", "Dots", "Dither", "Bricks", "Particles", "Film", "Drift", "Custom"];
 
-/// The options that few people need. They are closed at first, and the text next to the title says what is inside.
-type Section = (Group, &'static str, String, Vec<Row>);
+/// A card with options. The text next to the title says what is inside.
+pub type Section = (Group, &'static str, String, Vec<Row>);
 
 /// The options of the open tab.
 fn page(s: &State) -> (Vec<Row>, Vec<Section>) {
@@ -621,8 +622,31 @@ fn page(s: &State) -> (Vec<Row>, Vec<Section>) {
     match s.tool {
         Tool::Gif => gif_page(s, tab),
         Tool::Ascii => ascii_page(s, tab),
-        _ => (super::photo::rows(s, tab), vec![]),
+        _ => super::photo::rows(s, tab),
     }
+}
+
+/// The options in a card that a click can set back.
+pub fn items(s: &State, group: Group) -> Items {
+    let mut to = Items::default();
+    for row in page(s).1.into_iter().filter(|p| p.0 == group).flat_map(|p| p.3) {
+        match row {
+            Row::Slide(_, num) | Row::Pick(_, num, _) | Row::Cards(_, num, _) => to.nums.push(num),
+            Row::Palettes => to.nums.push(Num::AsciiPalette),
+            Row::Pad(two) => to.nums.extend(two.map(|n| n.1)),
+            Row::Curve => to.nums.extend(super::photo::CURVE.map(|n| n.1)),
+            Row::Extras(list) => to.nums.extend(list.iter().map(|n| n.1)),
+            Row::Color(_, paint, _) => to.paints.push(paint),
+            Row::Switch(flag, ..) => to.flags.push(flag),
+            _ => {}
+        }
+    }
+    to
+}
+
+/// The names of the effects that are on, for a closed card.
+pub fn extras_on(s: &State, list: &[(&str, Num, i32)]) -> String {
+    list.iter().filter(|e| s.settings.num(e.1) != 0).map(|e| e.0).collect::<Vec<_>>().join(", ")
 }
 
 fn gif_page(s: &State, tab: usize) -> (Vec<Row>, Vec<Section>) {
@@ -634,13 +658,21 @@ fn gif_page(s: &State, tab: usize) -> (Vec<Row>, Vec<Section>) {
         0 => rows.extend([Kinds, Slide("Strength", Num::GifStrength), Samples]),
         1 => rows.extend([Slide("Strength", Num::GifFilterPart), Samples]),
         2 => {
-            if s.moves() {
-                rows.push(Slide("Speed", Num::GifSpeed));
-                rows.push(Cards("Direction", Num::GifMotion, &["Forward", "Backward", "Both ways"]));
+            let mut motion = if s.moves() {
+                vec![Slide("Speed", Num::GifSpeed), Cards("Direction", Num::GifMotion, &["Forward", "Backward", "Both ways"])]
             } else {
-                rows.push(Slide("Length", Num::StillLength));
+                vec![Slide("Length", Num::StillLength)]
+            };
+            motion.push(Slide("Frames per second", Num::GifFps));
+            let inside = if s.moves() { Num::GifSpeed } else { Num::StillLength };
+            more.push((Group::Motion, "Motion", shown(inside, num(inside)), motion));
+            const SHAPES: &[&str] = &["Original", "Square", "Portrait", "Landscape"];
+            let mut frame = vec![Cards("Shape", Num::GifShape, SHAPES)];
+            if num(Num::GifShape) > 0 {
+                frame.push(Slide("Position of the part", Num::GifShift));
             }
-            rows.push(Slide("Frames per second", Num::GifFps));
+            frame.push(Slide("Width", Num::GifWidth));
+            more.push((Group::Frame, "Shape and size", format!("{}, {}", SHAPES[num(Num::GifShape) as usize], shown(Num::GifWidth, num(Num::GifWidth))), frame));
             if to != "mp4" {
                 const LOOPS: &[&str] = &["Forever", "Once", "Several times"];
                 let mut repeat = vec![Pick("", Num::GifLoop, LOOPS)];
@@ -649,13 +681,6 @@ fn gif_page(s: &State, tab: usize) -> (Vec<Row>, Vec<Section>) {
                 }
                 more.push((Group::Repeat, "Repeat", LOOPS[num(Num::GifLoop) as usize].into(), repeat));
             }
-        }
-        3 => {
-            rows.push(Cards("Shape", Num::GifShape, &["Original", "Square", "Portrait", "Landscape"]));
-            if num(Num::GifShape) > 0 {
-                rows.push(Slide("Position of the part", Num::GifShift));
-            }
-            rows.push(Slide("Width", Num::GifWidth));
             const KEYS: &[&str] = &["Off", "Green", "Blue", "Magenta", "White"];
             let mut key = vec![Pick("Color that becomes clear", Num::GifKey, KEYS)];
             if num(Num::GifKey) > 0 {
@@ -667,12 +692,15 @@ fn gif_page(s: &State, tab: usize) -> (Vec<Row>, Vec<Section>) {
             more.push((Group::Key, "Clear background", KEYS[num(Num::GifKey) as usize].into(), key));
         }
         _ => {
-            rows.push(Pick("Format", Num::GifFormat, &["GIF", "MP4", "WebP"]));
+            let mut save = vec![Pick("Format", Num::GifFormat, &["GIF", "MP4", "WebP"])];
             if to == "mp4" && s.moves() {
-                rows.push(Switch(Flag::KeepSound, glyph::VOLUME, "Keep the sound", "Forward, and up to 4x"));
+                save.push(Switch(Flag::KeepSound, glyph::VOLUME, "Keep the sound", "Forward, and up to 4x"));
             }
             if to == "gif" {
-                rows.push(Slide("Colors", Num::GifColors));
+                save.push(Slide("Colors", Num::GifColors));
+            }
+            more.push((Group::Save, "New file", String::new(), save));
+            if to == "gif" {
                 more.push((Group::Colors, "How colors mix", String::new(), vec![
                     Pick("Choose the colors for", Num::GifPalette, &["Whole GIF", "Each frame", "Fixed"]),
                     Pick("Dots between colors", Num::GifDither, &["Fine", "Soft", "Pattern", "None"]),
@@ -761,42 +789,35 @@ fn ascii_page(s: &State, tab: usize) -> (Vec<Row>, Vec<Section>) {
             }
         }
         2 => {
+            let mut color = vec![];
             if style != Style::Film {
-                rows.push(Pick("Letters", Num::AsciiColor, &["One color", "Original", "Palette"]));
+                color.push(Pick("Letters", Num::AsciiColor, &["One color", "Original", "Palette"]));
                 match num(Num::AsciiColor) {
-                    0 => rows.push(Color("Color", Paint::AsciiInk, INK_COLORS)),
-                    2 => rows.push(Palettes),
+                    0 => color.push(Color("Color", Paint::AsciiInk, INK_COLORS)),
+                    2 => color.push(Palettes),
                     _ => {}
                 }
             }
-            rows.push(Slide("Stronger colors", Num::AsciiBoost));
-            rows.push(Pick("Background", Num::AsciiBack, &["Dark", "Black", "Paper", "Own color", "Clear"]));
+            color.push(Slide("Stronger colors", Num::AsciiBoost));
+            color.push(Pick("Background", Num::AsciiBack, &["Dark", "Black", "Paper", "Own color", "Clear"]));
             if num(Num::AsciiBack) == 3 {
-                rows.push(Color("Background color", Paint::AsciiBack, GROUND_COLORS));
+                color.push(Color("Background color", Paint::AsciiBack, GROUND_COLORS));
             }
-            if style != Style::Film {
-                let mut keep = vec![Switch(Flag::AsciiKeep, '\u{E8B9}', "Keep the picture below", "")];
-                if set.on(Flag::AsciiKeep) {
-                    keep.push(Slide("Picture", Num::AsciiVisible));
-                    keep.push(Pick("Mix", Num::AsciiBlend, &["Normal", "Overlay", "Soft light", "Screen", "Multiply"]));
-                }
-                keep.extend([Slide("Letters", Num::AsciiOpacity), Slide("Fade in shadows", Num::AsciiFade)]);
-                more.push((Group::Below, "On the picture", if set.on(Flag::AsciiKeep) { "On" } else { "Off" }.into(), keep));
-            }
-        }
-        3 => {
-            rows.push(Pad([("Brightness", Num::AsciiBright), ("Contrast", Num::AsciiContrast)]));
-            rows.push(Switch(Flag::AsciiLevels, '\u{E9E9}', "Auto levels", "Uses the full range of light"));
-            rows.push(Switch(Flag::AsciiInvert, '\u{E793}', "Invert", ""));
-            let mut tone = vec![Slide("Gamma", Num::AsciiGamma), Slide("Hide shadows", Num::AsciiShadows)];
+            more.push((Group::Letters, "Color", String::new(), color));
+            let mut light = vec![
+                Pad([("Brightness", Num::AsciiBright), ("Contrast", Num::AsciiContrast)]),
+                Switch(Flag::AsciiLevels, '\u{E9E9}', "Auto levels", "Uses the full range of light"),
+                Switch(Flag::AsciiInvert, '\u{E793}', "Invert", ""),
+                Slide("Gamma", Num::AsciiGamma),
+                Slide("Hide shadows", Num::AsciiShadows),
+            ];
             if style.cells() {
-                tone.push(Slide("Irregular", Num::AsciiRough));
+                light.push(Slide("Irregular", Num::AsciiRough));
             }
-            more.push((Group::Tone, "Fine settings", String::new(), tone));
-        }
-        4 => {
+            more.push((Group::Shade, "Light", String::new(), light));
+            let mut effects = vec![];
             if !s.moves() {
-                rows.push(Switch(Flag::AsciiAnimate, glyph::PLAY, "Animate", "Makes a video of it"));
+                effects.push(Switch(Flag::AsciiAnimate, glyph::PLAY, "Animate", "Makes a video of it"));
             }
             let mut list = vec![
                 ("Glow", Num::AsciiBloom, 40),
@@ -809,26 +830,39 @@ fn ascii_page(s: &State, tab: usize) -> (Vec<Row>, Vec<Section>) {
             if moves {
                 list.extend([("Flicker", Num::AsciiFlicker, 40), ("Twinkle", Num::AsciiTwinkle, 50)]);
             }
-            rows.push(Extras(list));
+            let inside = extras_on(s, &list);
+            effects.push(Extras(list));
+            more.push((Group::Detail, "Effects", inside, effects));
+            if style != Style::Film {
+                let mut keep = vec![Switch(Flag::AsciiKeep, '\u{E8B9}', "Keep the picture below", "")];
+                if set.on(Flag::AsciiKeep) {
+                    keep.push(Slide("Picture", Num::AsciiVisible));
+                    keep.push(Pick("Mix", Num::AsciiBlend, &["Normal", "Overlay", "Soft light", "Screen", "Multiply"]));
+                }
+                keep.extend([Slide("Letters", Num::AsciiOpacity), Slide("Fade in shadows", Num::AsciiFade)]);
+                more.push((Group::Below, "On the picture", if set.on(Flag::AsciiKeep) { "On" } else { "Off" }.into(), keep));
+            }
         }
         _ => {
+            let mut save = vec![];
             if moves {
-                rows.push(Pick("Format", Num::AsciiFilm, &["MP4", "GIF", "WebP"]));
+                save.push(Pick("Format", Num::AsciiFilm, &["MP4", "GIF", "WebP"]));
             } else {
-                rows.push(Pick("Format", Num::AsciiStill, if style.text() { &["PNG", "JPG", "WebP", "Text"] } else { &["PNG", "JPG", "WebP"] }));
+                save.push(Pick("Format", Num::AsciiStill, if style.text() { &["PNG", "JPG", "WebP", "Text"] } else { &["PNG", "JPG", "WebP"] }));
             }
             if to != "txt" {
-                rows.push(Pick("Shorter side", Num::AsciiSize, &["As the file", "720 px", "1080 px", "4K"]));
+                save.push(Pick("Shorter side", Num::AsciiSize, &["As the file", "720 px", "1080 px", "4K"]));
             }
             if moves {
                 if !s.moves() {
-                    rows.push(Slide("Length", Num::StillLength));
+                    save.push(Slide("Length", Num::StillLength));
                 }
-                rows.push(Slide("Frames per second", Num::AsciiFps));
+                save.push(Slide("Frames per second", Num::AsciiFps));
             }
             if s.moves() && to == "mp4" {
-                rows.push(Switch(Flag::KeepSound, glyph::VOLUME, "Keep the sound", ""));
+                save.push(Switch(Flag::KeepSound, glyph::VOLUME, "Keep the sound", ""));
             }
+            more.push((Group::Save, "New file", String::new(), save));
         }
     }
     (rows, more)
@@ -857,18 +891,18 @@ pub fn options(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect) {
     let draws = s.draws();
     // While the options are for a drawing, a click on any tab goes back to it.
     let now = if draws { usize::MAX } else { now };
-    super::editor::tab_row(c, hits, rect(area.x, area.y, area.w, 40.0), names, now, Hit::StudioTab);
-    (area.y, area.h) = (area.y + 40.0, area.h - 40.0);
+    cards::tabs(c, hits, area, names, now, Hit::StudioTab);
+    (area.y, area.h) = (area.y + cards::TABS, area.h - cards::TABS);
     let at = s.editor.options_at;
     let (x, w) = (area.x + 16.0, area.w - 32.0);
     if draws {
         c.clip(area);
         hits.range = Some((area.y, area.y + area.h));
-        let y = super::editor::ink_rows(c, s, hits, x, area.y + 16.0 - at, w);
+        let y = super::editor::ink_rows(c, s, hits, area, area.y + 12.0 - at);
         hits.range = None;
         c.unclip();
         s.editor.options = area;
-        return super::side::end_options(c, s, area, y, at);
+        return super::side::end_options(c, s, hits, area, y, at);
     }
     let (rows, more) = page(s);
     // The strength of an effect stays in view while its samples scroll.
@@ -888,30 +922,25 @@ pub fn options(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect) {
     for item in &rows[fixed..] {
         y += row(c, s, hits, x, y, w, item);
     }
-    y += 4.0;
-    for (group, title, inside, rows) in &more {
-        if rows.is_empty() {
-            continue;
-        }
-        if head(c, s, hits, x, &mut y, w, *group, title, inside) {
-            for item in rows {
-                y += row(c, s, hits, x, y, w, item);
-            }
-        }
+    // Cards alone start a little higher than rows.
+    y += if rows.is_empty() { -4.0 } else { 4.0 };
+    let (left, wide) = (area.x + cards::EDGE, area.w - 2.0 * cards::EDGE);
+    for (group, title, inside, rows) in more.iter().filter(|m| !m.3.is_empty()) {
+        y = cards::card(c, hits, left, y, wide, cards::about(s, *group, title, inside), |c, hits, x, y, w| rows.iter().fold(y, |y, item| y + row(c, s, hits, x, y, w, item)));
     }
     // The last tab is about the file.
     if now + 1 == names.len() {
-        y = panel::hidden_info(c, s, hits, x, y, w);
+        y = panel::hidden_info(c, s, hits, left, y, wide);
     }
     hits.range = None;
     c.unclip();
     s.editor.options = all;
-    super::side::end_options(c, s, area, y, at);
+    super::side::end_options(c, s, hits, area, y, at);
 }
 
 /// Draws an option. Returns its height with the space below.
 fn row(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, w: f32, item: &Row) -> f32 {
-    let label = |c: &mut Canvas, text: &str| c.text(text, rect(x, y, w, 22.0), Regular, 12.5, Left, c.t.ink(DIM + 0.15));
+    let label = |c: &mut Canvas, text: &str| cards::label(c, text, x, y, w);
     match item {
         Row::Slide(name, num) => slide(c, s, hits, x, y, w, name, *num),
         Row::Pick(name, num, names) => {
@@ -925,17 +954,17 @@ fn row(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, w: f32, item:
             label(c, name);
             let now = s.settings.num(*num);
             let items: Vec<_> = names.iter().enumerate().map(|(i, t)| (i, *t, now == i as i32, Hit::Set(*num, i as i32))).collect();
-            26.0 + art::cards(c, hits, x, y + 26.0, w, *num, &items) + 15.0
+            26.0 + art::cards(c, hits, x, y + 26.0, w, *num, &items) + 16.0
         }
         Row::Switch(flag, icon, name, about) => art::switch(c, hits, x, y, w, *icon, name, about, s.settings.on(*flag), Hit::Toggle(*flag)) + 10.0,
         Row::Color(name, paint, colors) => {
             label(c, name);
-            27.0 + swatches(c, s, hits, x, y + 27.0, w, colors, s.settings.paint(*paint), |color| Hit::Paint(*paint, color), Hit::PickPaint(*paint)) + 14.0
+            27.0 + swatches(c, s, hits, x, y + 27.0, w, colors, s.settings.paint(*paint), |color| Hit::Paint(*paint, color), Hit::PickPaint(*paint)) + 16.0
         }
         Row::Text(name, hint, knob) => {
             label(c, name);
             field(c, s, hits, rect(x, y + 26.0, w, 32.0), &s.settings.letters, hint, *knob);
-            26.0 + 32.0 + 14.0
+            26.0 + 32.0 + 16.0
         }
         Row::Palettes => {
             let now = s.settings.num(Num::AsciiPalette) as usize;
@@ -959,23 +988,24 @@ fn row(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, w: f32, item:
             }
             27.0 + 2.0 * 35.0 + 10.0
         }
-        Row::Act(name, hit) => choices(c, hits, x, y, w, &[(name.as_str(), false, *hit)]) + 14.0,
+        Row::Act(name, hit) => {
+            cards::act(c, hits, rect(x, y, w, cards::BUTTON), name, true, *hit);
+            cards::BUTTON + 14.0
+        }
         Row::Note(text) => {
-            let h = c.paragraph_height(text, w, 12.0);
-            c.paragraph(text, rect(x, y, w, h + 4.0), 12.0, c.t.ink(FAINT + 0.08));
-            h + 14.0
+            cards::note(c, text, x, y, w) + 14.0
         }
         Row::Styles => {
             let now = s.settings.num(Num::AsciiStyle);
             // The tile has room for one word.
             let name = |i: usize| if i == 3 { "Tiles" } else { STYLES[i] };
             let items: Vec<_> = (0..STYLES.len()).map(|i| (name(i), now == i as i32, Hit::Set(Num::AsciiStyle, i as i32))).collect();
-            tiles(c, hits, x, y, w, &items, |c, i, r, ink| art::style_picture(c, i, r, ink)) + 8.0
+            cards::tiles(c, hits, x, y, w, 62.0, &items, |c, i, r, ink, _| art::style_picture(c, i, r, ink)) + 18.0
         }
         Row::Extras(list) => {
             let on = |num: Num| s.settings.num(num) != 0;
             let items: Vec<_> = list.iter().map(|(name, num, first)| (*name, on(*num), Hit::Set(*num, if on(*num) { 0 } else { *first }))).collect();
-            let mut used = tiles(c, hits, x, y, w, &items, |c, i, r, ink| art::extra_picture(c, list[i].1, r, ink)) + 10.0;
+            let mut used = cards::tiles(c, hits, x, y, w, 56.0, &items, |c, i, r, ink, _| art::extra_picture(c, list[i].1, r, ink)) + 16.0;
             for (name, num, _) in list.iter().filter(|e| on(e.1)) {
                 used += slide(c, s, hits, x, y + used, w, name, *num);
             }
@@ -987,7 +1017,7 @@ fn row(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, w: f32, item:
             choices(c, hits, x, y, w, &items) + 14.0
         }
         Row::Samples => samples(c, s, hits, x, y, w),
-        Row::Pad(nums) => art::two_way(c, s, hits, x, y, w, *nums) + 12.0,
+        Row::Pad(nums) => art::two_way(c, s, hits, x, y, w, *nums) + 10.0,
         Row::Curve => art::light_curve(c, s, hits, x, y, w, super::photo::CURVE) + 12.0,
         Row::Straighten => {
             title(c, "Straighten", x, y, w);
@@ -1010,44 +1040,11 @@ fn row(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, w: f32, item:
         }
         Row::Shapes => {
             title(c, "Aspect ratio", x, y, w);
-            34.0 + shapes(c, s, hits, x, y + 34.0, w)
+            let now = s.settings.num(Num::PhotoShape) as usize;
+            let items: Vec<_> = super::photo::SHAPES.iter().enumerate().map(|(i, shape)| (shape.0, i == now, Hit::Set(Num::PhotoShape, i as i32))).collect();
+            34.0 + cards::tiles(c, hits, x, y + 34.0, w, 62.0, &items, |c, i, r, ink, _| art::shape_picture(c, i, r.inset(0.0, 6.0), ink)) + 14.0
         }
     }
-}
-
-/// The title above a group of options.
-fn title(c: &mut Canvas, text: &str, x: f32, y: f32, w: f32) {
-    c.text(text, rect(x, y, w, 22.0), Medium, 13.5, Left, c.t.ink(TEXT));
-}
-
-/// The shapes of the frame, four in a row, each with its drawing above its name. Returns the height.
-fn shapes(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, w: f32) -> f32 {
-    const GAP: f32 = 4.0;
-    const HIGH: f32 = 66.0;
-    let columns = ((w + GAP) / 64.0).floor().clamp(3.0, 6.0) as usize;
-    let wide = (w + GAP) / columns as f32 - GAP;
-    let now = s.settings.num(Num::PhotoShape) as usize;
-    let all = super::photo::SHAPES;
-    for (i, (name, _)) in all.iter().enumerate() {
-        let r = rect(x + (i % columns) as f32 * (wide + GAP), y + (i / columns) as f32 * (HIGH + GAP), wide, HIGH);
-        let hit = Hit::Set(Num::PhotoShape, i as i32);
-        let hover = hits.add(r, hit);
-        let (warm, lit) = (c.ease_on((hit, "warm"), hover), c.ease_on((hit, "on"), i == now));
-        let accent = c.t.accent.alpha(1.0);
-        c.fill(r, small_radius(c), c.t.ink(0.08 * warm).blend(accent.alpha(0.12), lit));
-        if i == now {
-            c.stroke(r, small_radius(c), accent);
-        }
-        let ink = c.t.ink(DIM + 0.1 + 0.25 * warm).blend(c.t.ink(TEXT), lit);
-        // Two words are two lines.
-        let lines: Vec<&str> = if name.len() > 9 { name.split(' ').collect() } else { vec![name] };
-        let two = lines.len() > 1;
-        art::shape_picture(c, i, rect(r.x, r.y + if two { 5.0 } else { 9.0 }, r.w, 28.0), ink);
-        for (k, line) in lines.iter().enumerate() {
-            c.text(line, rect(r.x - 2.0, r.y + if two { 34.0 } else { 41.0 } + k as f32 * 13.0, r.w + 4.0, 16.0), Regular, 11.0, Center, ink);
-        }
-    }
-    all.len().div_ceil(columns) as f32 * (HIGH + GAP) + 8.0
 }
 
 /// The user's own picture in every effect, filter or preset of the tab. A click takes one. Returns the height.
@@ -1097,33 +1094,7 @@ fn slide(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, w: f32, nam
         }
         None => ((value - range.min) as f32 / (range.max - range.min) as f32, if range.steps() <= 12 { range.steps() } else { 0 }),
     };
-    art::named(c, s, hits, x, y, w, name, &shown(num, value), part, steps, art::LOW, Knob::Num(num)) + 3.0
-}
-
-/// Four small tiles in a row, each with a drawing and its name below. Returns the height.
-fn tiles(c: &mut Canvas, hits: &mut Hits, x: f32, y: f32, w: f32, items: &[(&str, bool, Hit)], draw: impl Fn(&mut Canvas, usize, Rect, Color)) -> f32 {
-    const GAP: f32 = 7.0;
-    const HIGH: f32 = 40.0;
-    let columns = ((w + GAP) / 62.0).floor().clamp(3.0, 7.0) as usize;
-    // One tile alone in the last row looks lost.
-    let columns = if items.len() % columns == 1 { columns + 1 } else { columns };
-    let wide = (w + GAP) / columns as f32 - GAP;
-    for (i, (name, on, hit)) in items.iter().enumerate() {
-        let r = rect(x + (i % columns) as f32 * (wide + GAP), y + (i / columns) as f32 * (HIGH + 25.0), wide, HIGH);
-        let hover = hits.add(rect(r.x, r.y, r.w, HIGH + 19.0), *hit);
-        let (warm, lit) = (c.ease_on((hit, "warm"), hover), c.ease_on((name, "on"), *on));
-        let accent = c.t.accent.alpha(1.0);
-        c.fill(r, 6.0, c.t.ink(0.055 + 0.05 * warm).blend(accent.alpha(0.20), lit));
-        if *on {
-            c.stroke(r, 6.0, accent);
-        }
-        let ink = c.t.ink(DIM + 0.1 + 0.25 * warm).blend(accent.mix(c.t.ink, 0.3).alpha(1.0), lit);
-        c.clip(r);
-        draw(c, i, r, ink);
-        c.unclip();
-        c.text(name, rect(r.x - 4.0, r.y + HIGH + 1.0, wide + 8.0, 18.0), if *on { Medium } else { Regular }, 11.0, Center, c.t.ink(if *on || hover { TEXT } else { DIM + 0.1 }));
-    }
-    items.len().div_ceil(columns) as f32 * (HIGH + 25.0)
+    art::named(c, s, hits, x, y, w, name, &shown(num, value), part, steps, Knob::Num(num))
 }
 
 #[cfg(test)]
@@ -1201,6 +1172,23 @@ mod tests {
             let lost: Vec<_> = (a as usize..=b as usize).filter(|n| !found.contains(n) && !samples.contains(n)).collect();
             assert!(lost.is_empty(), "{tool:?} {lost:?}, the first is {}", a as usize);
         }
+    }
+
+    #[test]
+    fn a_card_resets_only_its_own_options() {
+        let mut s = with(Tool::Photo);
+        s.studio.tabs[2] = 1;
+        s.settings.set_num(Num::PhotoWarmth, 40);
+        s.settings.set_num(Num::PhotoContrast, 20);
+        s.settings.set_num(Num::PhotoBlur, 20);
+        assert_eq!([Group::Light, Group::Color, Group::Detail, Group::File].map(|g| s.group_changed(g)), [true, true, true, false]);
+        s.reset_group(Group::Color);
+        assert_eq!([Num::PhotoWarmth, Num::PhotoContrast, Num::PhotoBlur].map(|n| s.settings.num(n)), [0, 20, 20]);
+        let mut s = with(Tool::Pdf);
+        s.settings.set_num(Num::PdfMargin, 10);
+        s.settings.set_num(Num::PdfNumbers, 2);
+        s.reset_group(Group::Pages);
+        assert_eq!((s.settings.num(Num::PdfMargin), s.settings.num(Num::PdfNumbers), s.group_changed(Group::Numbers)), (0, 2, true));
     }
 
     #[test]

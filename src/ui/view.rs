@@ -113,11 +113,13 @@ pub struct Hits {
     pub hover: Hit,
     /// Areas outside this range of y cannot be clicked.
     pub range: Option<(f32, f32)>,
+    /// A card has another height than the last time, so the window needs one more picture.
+    pub again: bool,
 }
 
 impl Hits {
     pub fn new(hover: Hit) -> Self {
-        Hits { areas: vec![], hover, range: None }
+        Hits { areas: vec![], hover, range: None, again: false }
     }
 
     /// Registers an area and returns whether the mouse is over it.
@@ -434,6 +436,7 @@ pub fn tip_text(s: &State, hit: Hit) -> Option<String> {
         Hit::Tab(0) => ("Favorites", None),
         Hit::Tab(i) => (Cat::ALL.get(i - 1)?.name(), None),
         Hit::Star(_) => ("Favorite", None),
+        Hit::ResetGroup(_) => ("Reset these options", None),
         Hit::Close => ("Close", None),
         Hit::Minimize => ("Minimize", None),
         Hit::Maximize => ("Maximize or restore", None),
@@ -1122,15 +1125,25 @@ pub fn segments(c: &mut Canvas, hits: &mut Hits, x: f32, y: f32, h: f32, items: 
         let r = rect(at, y, w, h);
         let hover = hits.add(r, *hit);
         let on = c.ease_on(("choice", hit), *active);
-        c.fill(r, radius, c.t.accent.alpha(0.42 * on));
-        c.text(text, r, Regular, 12.5, Center, c.t.ink(if *active || hover { TEXT } else { DIM }));
+        pill(c, r, radius, on, hover);
+        c.text(text, r, Regular, 12.5, Center, c.t.ink(if *active || hover { TEXT } else { DIM + 0.06 }));
         at += w;
     }
 }
 
+/// The ground of the chosen one among some choices. It keeps a small space to the ground of all of them.
+pub fn pill(c: &Canvas, r: Rect, radius: f32, on: f32, hover: bool) {
+    let r = r.inset(2.5, 2.5);
+    let radius = (radius - 2.0).max(0.0);
+    if hover && on < 1.0 {
+        c.fill(r, radius, c.t.ink(0.06 * (1.0 - on)));
+    }
+    c.fill(r, radius, c.t.accent.alpha(0.42 * on));
+}
+
 /// Choices over the whole width. They go on in the next line if there is no room. Returns the height.
 pub fn choices(c: &mut Canvas, hits: &mut Hits, x: f32, y: f32, w: f32, items: &[(&str, bool, Hit)]) -> f32 {
-    const PAD: f32 = 12.0;
+    const PAD: f32 = 16.0;
     let radius = small_radius(c);
     let sizes: Vec<f32> = items.iter().map(|i| c.measure(i.0, Regular, 12.5) + PAD).collect();
     let (mut from, mut at) = (0, y);
@@ -1143,20 +1156,20 @@ pub fn choices(c: &mut Canvas, hits: &mut Hits, x: f32, y: f32, w: f32, items: &
             used += sizes[to];
             to += 1;
         }
-        c.fill(rect(x, at, w, 30.0), radius, c.t.ink(0.06));
+        c.fill(rect(x, at, w, 32.0), radius, c.t.ink(0.06));
         let more = (w - used) / (to - from) as f32;
         let mut left = x;
         for i in from..to {
             let (text, active, hit) = items[i];
-            let r = rect(left, at, sizes[i] + more, 30.0);
+            let r = rect(left, at, sizes[i] + more, 32.0);
             let hover = hits.add(r, hit);
             let on = c.ease_on(("choice", hit), active);
-            c.fill(r, radius, c.t.accent.alpha(0.42 * on));
-            c.text(text, r, Regular, 12.5, Center, c.t.ink(if active || hover { TEXT } else { DIM }));
+            pill(c, r, radius, on, hover);
+            c.text(text, r, Regular, 12.5, Center, c.t.ink(if active || hover { TEXT } else { DIM + 0.06 }));
             left += r.w;
         }
         from = to;
-        at += 34.0;
+        at += 36.0;
     }
     at - y - 4.0
 }
@@ -1823,7 +1836,7 @@ fn setting(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect, item: &Row) 
             let part = (value - range.min) as f32 / (range.max - range.min) as f32;
             let steps = if range.step > 1 { range.steps() } else { 0 };
             let knob = Knob::Num(*num);
-            art::drawn(c, hits, s, track, art::look_of(s, knob), part, steps, knob);
+            art::drawn(c, hits, s, track, part, steps, knob);
             panel::number(c, hits, s, right, y + 3.0, &range.show(value), Knob::Num(*num), false);
             edge = track.x - 8.0;
         }
