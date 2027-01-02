@@ -8,8 +8,8 @@ A file converter for Windows 11 that works offline. It is one 10 MB program writ
 
 The [latest release](https://github.com/ferdidisanti/morphite/releases/latest) has two versions of the same program:
 
-- `morphite-0.32.0-setup.exe` installs Morphite for your user account, without an administrator. It adds Morphite to the Start menu and to the list of installed apps.
-- `morphite-0.32.0-portable.zip` needs no installation. Unpack it and open `morphite.exe`.
+- `morphite-0.33.0-setup.exe` installs Morphite for your user account, without an administrator. It adds Morphite to the Start menu and to the list of installed apps.
+- `morphite-0.33.0-portable.zip` needs no installation. Unpack it and open `morphite.exe`.
 
 Images, PDF pages, tables and archives work right away. Other files need a free program:
 

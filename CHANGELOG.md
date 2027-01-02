@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.33.0
+
+### Moved into the editor
+
+- **PDF:** the page numbers are now in the options of the editor, no longer in the details panel.
+- **Video:** the sound and the transitions of the whole video are now in the editor. With no clip selected, the Project panel has the tabs Info, Sound and Transitions. Press Esc to let go of a clip.
+- "Level all clips" is gone from the Audio tab of a clip. "Same loudness" in the Sound tab does the same.
+
+"Reset all options" and presets in the details panel still include these options.
+
+### New
+
+- The frame rate of a merged video has the choice Lowest, which takes the slowest of your videos.
+- The interface size and the text size go down to 75%.
+
+### Changed
+
+- The page color and the color of the bars go black, sepia, white. Size goes First, Largest, Smallest, and then the fixed sizes.
+- "Chapter for each video" is off at first. Merged sounds have their own switch, which is on at first.
+- Sliders start and end in line with the texts and the buttons.
+
+### Fixed
+
+- Compress failed for OGG files with one channel at quality 95 and above.
+- OGG files with 88 kHz or more failed at every chosen bit rate.
+
+### Update from 0.32.0
+
+Your settings, your colors, your presets and your recent list stay, so "Chapter for each video" stays on if it was on. Close Morphite, then run the installer or replace the old `morphite.exe`.
+
+Not tested yet: real HEIC and camera RAW photos (only sample files with the same structure), PSD files from Photoshop, RAR and password-protected files.
+
 ## 0.32.0
 
 ### New
