@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.16.0
+
+### New: Merge shows the new file before you merge
+
+The details sidebar now shows the file that Merge will make, not the selected file.
+
+- **PDF:** a slider goes through all pages. The preview follows the paper, the orientation, the margin, the turns, the sheets and the page numbers, also while you drag a slider. The pages in the middle show their paper, margin and turn too.
+- **Video:** a slider goes through the whole length and shows single frames, with the size, the shape, the bars, the blur, the crop and the fades. It does not play the video.
+- **Audio:** the loudness of the new file over time, with the selected file in color.
+
+A click on a file moves the preview to its start. Word, PowerPoint and Excel files become pages first, so their first preview takes a few seconds.
+
+### Changed
+
+- Each page and video in Merge has a button that turns it by 90 degrees. It replaces the arrows and the turn in the details sidebar. Drag a file to change its place, or press Alt+Left and Alt+Right.
+- Page orientation (auto, portrait or landscape) is always visible, with a drawing for each choice. It now works with every page size, also with "As they are" and "Same width".
+
+### Limits
+
+- The preview does not show the frame rate, the quality, the bit rate, chapters or bookmarks.
+
+### Update from 0.15.0
+
+Your settings and your recent list stay. Close Morphite, then run the installer or replace the old `morphite.exe`.
+
+Not tested yet: real HEIC and camera RAW photos (only sample files with the same structure), PSD files from Photoshop, RAR and password-protected files.
+
 ## 0.15.0
 
 ### New: options for Merge
