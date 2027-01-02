@@ -1,7 +1,9 @@
 //! Drawing with Direct2D on the CPU. No GPU device is created, which keeps memory use low.
 
 use crate::engine::ink::{Matrix, Paint, Part, Seg, geometry, stroke_style};
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{COLORREF, HWND, RECT};
 use windows::Win32::Graphics::Direct2D::Common::*;
@@ -34,6 +36,11 @@ impl Color {
     }
 
     /// How bright the color looks, 0 to 1.
+    /// The same with the alpha.
+    pub fn blend(self, to: Color, k: f32) -> Color {
+        self.mix(to, k).alpha(self.3 + (to.3 - self.3) * k)
+    }
+
     pub fn brightness(self) -> f32 {
         0.299 * self.0 + 0.587 * self.1 + 0.114 * self.2
     }
@@ -68,6 +75,58 @@ impl Theme {
     /// A status color, made darker on a light background.
     pub fn status(&self, c: Color) -> Color {
         if self.dark() { c } else { c.mix(Color(0.0, 0.0, 0.0, 1.0), 0.4) }
+    }
+}
+
+/// A value on its way to another one.
+struct Glide {
+    now: f32,
+    to: f32,
+    at: Instant,
+    /// The picture that drew it last.
+    seen: u32,
+}
+
+/// Everything that moves in the windows.
+#[derive(Default)]
+pub struct Motion {
+    glides: HashMap<(isize, u64), Glide>,
+    window: isize,
+    picture: u32,
+    /// Something has not arrived, so the window needs another picture.
+    moving: bool,
+    /// Everything jumps to its place.
+    pub off: bool,
+}
+
+/// How long a value needs for about two thirds of its way.
+const PACE: f32 = 0.055;
+
+impl Motion {
+    fn step(&mut self, key: u64, to: f32) -> f32 {
+        let (time, picture, off) = (Instant::now(), self.picture, self.off);
+        // What is new stands in its place at once.
+        let g = self.glides.entry((self.window, key)).or_insert(Glide { now: to, to, at: time, seen: picture });
+        if g.to != to {
+            // It starts now, and not when it was drawn last.
+            (g.to, g.at) = (to, time);
+        } else {
+            let part = 1.0 - (-(time - g.at).as_secs_f32() / PACE).exp();
+            g.now += (to - g.now) * part;
+            g.at = time;
+        }
+        if off || (g.now - to).abs() < 0.004 {
+            g.now = to;
+        }
+        g.seen = picture;
+        self.moving |= g.now != to;
+        g.now
+    }
+
+    /// Forgets what the last picture of this window did not show.
+    fn end(&mut self) {
+        let (window, picture) = (self.window, self.picture);
+        self.glides.retain(|k, g| k.0 != window || g.seen == picture);
     }
 }
 
@@ -134,6 +193,7 @@ pub struct Gfx {
     round: ID2D1StrokeStyle,
     sharp: ID2D1StrokeStyle,
     dashed: ID2D1StrokeStyle,
+    pub motion: RefCell<Motion>,
     /// The last blurred window, with its blur and its size.
     frost: Option<(Instant, (f32, usize, usize), Backdrop)>,
 }
@@ -168,7 +228,7 @@ impl Gfx {
             let dashed = d2d.CreateStrokeStyle(&style(D2D1_DASH_STYLE_CUSTOM), Some(&[4.0, 5.0]))?;
             let look = Look { size: 1.0, weight: 1, ..Default::default() };
             let default_family = text_family.clone();
-            Ok(Gfx { d2d, write, fonts: HashMap::new(), default_family, text_family, icon_family, look, round, sharp, dashed, frost: None })
+            Ok(Gfx { d2d, write, fonts: HashMap::new(), default_family, text_family, icon_family, look, round, sharp, dashed, motion: Default::default(), frost: None })
         }
     }
 
@@ -260,7 +320,17 @@ impl Gfx {
     }
 
     /// Draws the window content off screen, then copies it to the window with its transparency.
-    pub fn paint(&mut self, hwnd: HWND, scale: f32, theme: Theme, draw: impl FnOnce(&mut Canvas)) -> Result<()> {
+    /// Returns true if something still moves, so that the window needs another picture soon.
+    pub fn paint(&mut self, hwnd: HWND, scale: f32, theme: Theme, draw: impl FnOnce(&mut Canvas)) -> bool {
+        let m = self.motion.get_mut();
+        (m.window, m.picture, m.moving) = (hwnd.0 as isize, m.picture.wrapping_add(1), false);
+        let _ = self.paint_window(hwnd, scale, theme, draw);
+        let m = self.motion.get_mut();
+        m.end();
+        m.moving
+    }
+
+    fn paint_window(&mut self, hwnd: HWND, scale: f32, theme: Theme, draw: impl FnOnce(&mut Canvas)) -> Result<()> {
         unsafe {
             let mut ps = PAINTSTRUCT::default();
             let screen = BeginPaint(hwnd, &mut ps);
@@ -364,6 +434,54 @@ impl Canvas<'_> {
     fn paint(&self, c: Color) -> &ID2D1SolidColorBrush {
         unsafe { self.brush.SetColor(&D2D1_COLOR_F { r: c.0, g: c.1, b: c.2, a: c.3 }) };
         &self.brush
+    }
+
+    /// The value on its way to `to`. The same `key` always means the same thing in this window.
+    pub fn ease(&self, key: impl std::fmt::Debug, to: f32) -> f32 {
+        let mut hash = DefaultHasher::new();
+        format!("{key:?}").hash(&mut hash);
+        self.gfx.motion.borrow_mut().step(hash.finish(), to)
+    }
+
+    /// The same for something that is on or off, from 0 to 1.
+    pub fn ease_on(&self, key: impl std::fmt::Debug, on: bool) -> f32 {
+        self.ease(key, on as u8 as f32)
+    }
+
+    /// Fills an area with a color that becomes another one on the way down.
+    pub fn shade(&self, r: Rect, radius: f32, top: Color, bottom: Color) {
+        let ends = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: Vector2 { X: r.x, Y: r.y }, endPoint: Vector2 { X: r.x, Y: r.y + r.h } };
+        let shape = D2D1_ROUNDED_RECT { rect: r.d2d(), radiusX: radius, radiusY: radius };
+        unsafe {
+            let brush = self.stops(top, bottom).and_then(|s| self.target.CreateLinearGradientBrush(&ends, None, &s));
+            if let Ok(brush) = brush {
+                self.target.FillRoundedRectangle(&shape, &brush);
+            }
+        }
+    }
+
+    /// A soft light. `w` and `h` are its half width and height.
+    pub fn glow(&self, x: f32, y: f32, w: f32, h: f32, c: Color) {
+        let round = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES { center: Vector2 { X: x, Y: y }, gradientOriginOffset: Vector2::default(), radiusX: w, radiusY: h };
+        unsafe {
+            let brush = self.stops(c, c.alpha(0.0)).and_then(|s| self.target.CreateRadialGradientBrush(&round, None, &s));
+            if let Ok(brush) = brush {
+                self.target.FillRectangle(&rect(x - w, y - h, w * 2.0, h * 2.0).d2d(), &brush);
+            }
+        }
+    }
+
+    fn stops(&self, from: Color, to: Color) -> Result<ID2D1GradientStopCollection> {
+        let stop = |position, c: Color| D2D1_GRADIENT_STOP { position, color: D2D1_COLOR_F { r: c.0, g: c.1, b: c.2, a: c.3 } };
+        unsafe { self.target.CreateGradientStopCollection(&[stop(0.0, from), stop(1.0, to)], D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) }
+    }
+
+    /// Fills a drawing. The points are around `x` and `y`.
+    pub fn solid(&self, x: f32, y: f32, points: &[(f32, f32)], c: Color) {
+        let mut segs = vec![Seg::Move(points[0])];
+        segs.extend(points[1..].iter().map(|p| Seg::Line(*p)));
+        segs.push(Seg::Close);
+        self.outline(&Part { segs, paint: Paint::Fill, color: 0 }, [1.0, 0.0, 0.0, 1.0, x as f64, y as f64], c);
     }
 
     pub fn fill(&self, r: Rect, radius: f32, c: Color) {
@@ -759,6 +877,16 @@ pub fn transparency_on() -> bool {
         .is_ok()
             && value != 0
     }
+}
+
+/// True if the user lets Windows show movement.
+pub fn movement_on() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    let mut on = windows::core::BOOL(1);
+    unsafe {
+        let _ = SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some((&raw mut on).cast()), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
+    }
+    on.as_bool()
 }
 
 /// Asks Windows to blur what is behind the window, with dark colors and round corners.
