@@ -3,10 +3,11 @@
 
 use libdeflater::{CompressionLvl, Compressor, Decompressor, adler32, crc32};
 use rayon::prelude::*;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 
 /// The shortest piece. Smaller ones keep more cores busy, but each one costs some bytes.
-const PIECE: usize = 1 << 19;
-/// A stream repeats bytes from at most 32 KB back. The rest teaches the compressor what the data looks like.
+const PIECE: usize = 1 << 21;
+/// A stream repeats bytes from at most 32 KB back. For long pieces, the rest teaches the compressor what the data looks like.
 const BEFORE: usize = 1 << 17;
 
 fn one(data: &[u8], level: i32) -> Vec<u8> {
@@ -19,26 +20,36 @@ fn one(data: &[u8], level: i32) -> Vec<u8> {
 
 /// Compresses `data` without a header. `level` goes from 1 to 12.
 pub fn deflate(data: &[u8], level: i32) -> Vec<u8> {
-    if data.len() < PIECE * 3 / 2 {
-        return one(data, level);
-    }
-    deflate_all(&data.chunks((data.len() / 16).clamp(PIECE, 1 << 21)).collect::<Vec<_>>(), level)
+    if data.len() < PIECE * 3 / 2 { one(data, level) } else { deflate_all(&cut(data), level) }
+}
+
+fn cut(data: &[u8]) -> Vec<&[u8]> {
+    let length = if data.len() < PIECE * 3 / 2 { data.len() } else { data.len() / 16 };
+    data.chunks(length.clamp(PIECE, 1 << 22)).collect()
 }
 
 /// Compresses several pieces into one stream.
 pub fn deflate_all(pieces: &[&[u8]], level: i32) -> Vec<u8> {
+    deflate_best(pieces, &[level])
+}
+
+/// The same with several levels. Each piece gets the one that makes it smallest.
+fn deflate_best(pieces: &[&[u8]], levels: &[i32]) -> Vec<u8> {
+    let best = |make: &(dyn Fn(i32) -> Vec<u8> + Sync)| levels.par_iter().map(|l| make(*l)).min_by_key(Vec::len).unwrap_or_default();
     let last = pieces.len().saturating_sub(1);
     let pack = |(i, piece): (usize, &&[u8])| {
         let before = if i == 0 { &[][..] } else { pieces[i - 1] };
-        let before = &before[before.len().saturating_sub(BEFORE)..];
+        let before = &before[before.len().saturating_sub((piece.len() / 16).clamp(1 << 15, BEFORE))..];
         // A stream that this cannot read again is stored as it is. It never happens with a correct compressor.
-        after(before, piece, level, i == last)
-            .or_else(|| after(&[], piece, level, i == last))
-            .unwrap_or_else(|| stored(piece))
+        best(&|level| {
+            after(before, piece, level, i == last)
+                .or_else(|| after(&[], piece, level, i == last))
+                .unwrap_or_else(|| stored(piece))
+        })
     };
     match pieces {
-        [] => one(&[], level),
-        [piece] => one(piece, level),
+        [] => one(&[], levels[0]),
+        [piece] => best(&|level| one(piece, level)),
         _ => pieces.par_iter().enumerate().map(pack).collect::<Vec<_>>().concat(),
     }
 }
@@ -79,6 +90,15 @@ fn after(before: &[u8], piece: &[u8], level: i32, last: bool) -> Option<Vec<u8>>
 
 pub fn zlib(data: &[u8], level: i32) -> Vec<u8> {
     [&[0x78, 0xDA], &deflate(data, level)[..], &adler32(data).to_be_bytes()].concat()
+}
+
+/// The same as `zlib` with several levels. Each piece gets the one that makes it smallest.
+/// `whole` keeps long data in one piece, which takes longer. With one level, data that stays in one piece is compressed on this thread, so that it holds up no other work.
+pub fn zlib_in(pool: &rayon::ThreadPool, data: &[u8], levels: &[i32], whole: bool) -> Vec<u8> {
+    match levels {
+        [level] if whole || data.len() < PIECE * 3 / 2 => [&[0x78, 0xDA], &one(data, *level)[..], &adler32(data).to_be_bytes()].concat(),
+        _ => pool.install(|| [&[0x78, 0xDA], &deflate_best(&if whole { vec![data] } else { cut(data) }, levels)[..], &adler32(data).to_be_bytes()].concat()),
+    }
 }
 
 fn stored(data: &[u8]) -> Vec<u8> {
@@ -301,7 +321,7 @@ pub fn animated_png(png: &[u8]) -> Option<Vec<u8>> {
         let length = Decompressor::new().zlib_decompress(body, &mut rows).ok()?;
         (stride > 0 && length == rows.len() && rows.iter().step_by(stride + 1).all(|f| *f == 0)).then_some(())?;
         let pixels: Vec<u8> = rows.chunks_exact(stride + 1).flat_map(|r| &r[1..]).copied().collect();
-        *body = zlib(&filter_rows(&pixels, stride, bits.div_ceil(8)), 12);
+        *body = zlib(&filter_rows(&pixels, stride, bits.div_ceil(8), false), 12);
         Some(())
     };
     chunks.par_iter_mut().zip(sizes).map(work).collect::<Option<()>>()?;
@@ -319,12 +339,88 @@ pub fn animated_png(png: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// The filtered rows that compress best, with their size in a quick test. If several are close, up to `most` of them are
+/// given, the best one first. With 1, a second one comes only if it is almost the same.
+/// They come from a choice for groups of rows, from two kinds of choices for each row, and from no filter at all.
+/// The second choice for each row is slow, so a large picture goes without it.
+pub fn best_rows(pixels: &[u8], stride: usize, step: usize, few: bool, most: usize) -> Vec<(usize, Vec<u8>)> {
+    let (groups, size, by_row) = filter_groups(pixels, stride, step, few);
+    if few || pixels.len() < 1 << 18 || by_row && most < 3 {
+        return vec![(size, groups)];
+    }
+    let rows = ((1 << 17) / stride).max(1);
+    let length = groups.len();
+    let each = |choose: &(dyn Fn(&[u8], &[u8], &mut [u8]) + Sync)| {
+        let mut all = vec![0; length];
+        all.par_chunks_mut((stride + 1) * rows).enumerate().for_each(|(part, out)| {
+            let from = part * rows * stride;
+            let own = &pixels[from..][..out.len() / (stride + 1) * stride];
+            let above = if part == 0 { vec![0; stride] } else { pixels[from - stride..from].to_vec() };
+            choose(own, &above, out);
+        });
+        all
+    };
+    let pairs = each(&|own, above, out| fewest_pairs(own, above, stride, step, out));
+    let slow = (most > 2 && pixels.len() < 8 << 20).then(|| each(&|own, above, out| best_tries(own, above, stride, step, out)));
+    // The groups have shown if some rows are better without a filter.
+    let bare = most > 2 || groups.chunks_exact(stride + 1).any(|row| row[0] == 0);
+    let none = || each(&|own, _, out| out.chunks_exact_mut(stride + 1).zip(own.chunks_exact(stride)).for_each(|(out, row)| out[1..].copy_from_slice(row)));
+    // One filter for the whole picture is best for some enlarged or repeated pictures.
+    let whole = |kind: u8| {
+        each(&|own, above, out| {
+            for (y, (out, row)) in out.chunks_exact_mut(stride + 1).zip(own.chunks_exact(stride)).enumerate() {
+                out[0] = kind;
+                filter(kind, row, if y == 0 { above } else { &own[(y - 1) * stride..][..stride] }, step, &mut out[1..]);
+            }
+        })
+    };
+    let others = [1, 2, 4].map(|kind| slow.is_some().then(|| whole(kind)));
+    let mut all: Vec<(usize, Vec<u8>)> = [Some(groups), Some(pairs), slow, bare.then(none)].into_iter().chain(others).collect::<Vec<_>>().into_par_iter().flatten().map(|rows| (deflate(&rows, if most > 2 { 6 } else { 1 }).len(), rows)).collect();
+    all.sort_by_key(|a| a.0);
+    all.dedup_by(|a, b| a.0 == b.0 && a.1 == b.1);
+    // The quick test cannot tell which of two is better if they are almost the same.
+    let close = all[0].0 + all[0].0 / if most == 1 { 2000 } else { 40 };
+    all.into_iter().take_while(|a| a.0 <= close).take(most.max(2)).collect()
+}
+
+/// Gives each row the filter that compresses best after the three rows before it.
+fn best_tries(pixels: &[u8], above: &[u8], stride: usize, step: usize, out: &mut [u8]) {
+    let mut packer = Compressor::new(CompressionLvl::new(1).unwrap_or_default());
+    let line = stride + 1;
+    let mut tries = vec![0; line * 4];
+    let mut room = vec![0; packer.deflate_compress_bound(tries.len())];
+    for y in 0..out.len() / line {
+        let before = y.min(3) * line;
+        tries[..before].copy_from_slice(&out[y * line - before..y * line]);
+        let above = if y == 0 { above } else { &pixels[(y - 1) * stride..][..stride] };
+        let mut best = usize::MAX;
+        for kind in 0..5u8 {
+            tries[before] = kind;
+            filter(kind, &pixels[y * stride..][..stride], above, step, &mut tries[before + 1..before + line]);
+            let size = packer.deflate_compress(&tries[..before + line], &mut room).unwrap_or(usize::MAX - 1);
+            if size < best {
+                best = size;
+                out[y * line..][..line].copy_from_slice(&tries[before..before + line]);
+            }
+        }
+    }
+}
+
 /// The filtered rows of a picture. `step` is the number of bytes of a pixel. Each group of rows gets the filters that
-/// compress best in a quick test. A small picture gets a full test of all filters.
-pub fn filter_rows(pixels: &[u8], stride: usize, step: usize) -> Vec<u8> {
+/// compress best in a quick test. A small picture gets a full test of all filters. `few` is for a picture with a palette.
+pub fn filter_rows(pixels: &[u8], stride: usize, step: usize, few: bool) -> Vec<u8> {
+    filter_groups(pixels, stride, step, few).0
+}
+
+/// The same rows, with their compressed size in the quick test. The last value is true if every group got a choice for each row.
+fn filter_groups(pixels: &[u8], stride: usize, step: usize, few: bool) -> (Vec<u8>, usize, bool) {
+    let (total, each) = (AtomicUsize::new(0), AtomicBool::new(true));
     let rows = ((1 << 19) / (stride + 1)).max(1);
     let (kinds, level): (&[Option<u8>], _) = if pixels.len() < 1 << 18 {
         (&[Some(0), Some(1), Some(2), Some(3), Some(4), None], 12)
+    } else if few {
+        // The numbers of a palette say nothing about each other.
+        (&[Some(0)], 1)
     } else {
         // No filter for drawings, the mean for photos, and a choice for each row for all others.
         (&[Some(0), Some(3), None], 1)
@@ -337,6 +433,9 @@ pub fn filter_rows(pixels: &[u8], stride: usize, step: usize) -> Vec<u8> {
         let mut packer = Compressor::new(CompressionLvl::new(level).unwrap_or_default());
         let mut room = vec![0; packer.deflate_compress_bound(out.len())];
         let mut tries = vec![0; out.len()];
+        if kinds.len() == 1 {
+            return out.chunks_exact_mut(stride + 1).zip(own.chunks_exact(stride)).for_each(|(o, row)| o[1..].copy_from_slice(row));
+        }
         let write = |kind: Option<u8>, out: &mut [u8]| {
             let lines = out.chunks_exact_mut(stride + 1).zip(own.chunks_exact(stride)).enumerate();
             match kind {
@@ -367,11 +466,17 @@ pub fn filter_rows(pixels: &[u8], stride: usize, step: usize) -> Vec<u8> {
                 }
             }
             if some < out.len() && best.1 == Some(3) && best.0 > some / 3 {
+                total.fetch_add(best.0 * 8, Relaxed);
+                each.store(false, Relaxed);
                 return write(best.1, out);
+            }
+            if some == out.len() {
+                total.fetch_add(best.0, Relaxed);
+                each.fetch_and(best.1.is_none(), Relaxed);
             }
         }
     });
-    out
+    (out, total.into_inner(), each.into_inner())
 }
 
 /// True if most rows have this filter. Photos mostly have number 3, and some drawings are smaller without one.
@@ -396,6 +501,8 @@ fn fewest_pairs(pixels: &[u8], above: &[u8], stride: usize, step: usize, out: &m
                 turn = 0;
             }
             turn += 1;
+            // The byte before the row, which is the number of the filter, makes a pair too.
+            seen[u16::from_le_bytes([kind, tries[0]]) as usize] = turn;
             tries.array_windows::<2>().for_each(|p| seen[u16::from_le_bytes(*p) as usize] = turn);
             let count = seen.as_chunks::<128>().0.iter().map(|s| s.iter().map(|m| (*m == turn) as u8).sum::<u8>() as usize).sum::<usize>();
             if count < best {

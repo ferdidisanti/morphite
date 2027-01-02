@@ -431,8 +431,13 @@ pub fn run_batch(
             (f.family == Family::Image || f.family == Family::Table) && plan.to.unwrap_or(f).id != "avif"
         })
     });
-    // Decoded photos are large, so the cap also limits memory.
-    let workers = if parallel { threads(&plan.settings).min(count).clamp(1, 8) } else { 1 };
+    // Decoded photos are large, so the cap also limits memory. A small PNG is packed on one thread, so more of them fit
+    // at one time: up to 20 that hold `ROOM` pixels together. Large ones count for 1 part in 8.
+    let most = if plan.to.is_some_and(|to| to.id == "png") { 20 } else { 8 };
+    const ROOM: usize = 60_000_000;
+    let used = (Mutex::new(0), std::sync::Condvar::new());
+    let weight = |i: usize| image::pixels(&files[i]).map_or(ROOM / 8, |n| n.clamp(ROOM / 20, ROOM / 8));
+    let workers = if parallel { threads(&plan.settings).min(count).clamp(1, most) } else { 1 };
     let next = AtomicUsize::new(0);
     let shares = Mutex::new(vec![0f32; count]);
     std::thread::scope(|scope| {
@@ -444,6 +449,8 @@ pub fn run_batch(
                     if i >= count {
                         break;
                     }
+                    let own = if workers > 8 { weight(i) } else { 0 };
+                    *used.1.wait_while(used.0.lock().unwrap(), |n| *n + own > ROOM).unwrap() += own;
                     let report = |p: f32| {
                         let total = {
                             let mut s = shares.lock().unwrap();
@@ -457,6 +464,8 @@ pub fn run_batch(
                         convert(&files[i], plan, cancel, &report)
                     }))
                     .unwrap_or_else(|_| Err("The file is damaged or not supported".into()));
+                    *used.0.lock().unwrap() -= own;
+                    used.1.notify_all();
                     report(1.0);
                     on_event(Event::Done(i, result));
                 }

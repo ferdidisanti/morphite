@@ -66,14 +66,6 @@ pub fn frame_for_window(bytes: &[u8]) -> Vec<u32> {
     bytes.as_chunks::<4>().0.iter().map(|p| u32::from_le_bytes(*p) | 0xFF00_0000).collect()
 }
 
-/// The number of pixels that have the color of the pixel before them.
-pub fn repeats(pixels: &[u8], step: usize) -> usize {
-    fn count<const N: usize>(pixels: &[u8]) -> usize {
-        pixels.as_chunks::<N>().0.windows(2).filter(|p| p[0] == p[1]).count()
-    }
-    if step == 4 { count::<4>(pixels) } else { count::<3>(pixels) }
-}
-
 /// The first `to` bytes of every `from` bytes.
 pub fn keep(pixels: &[u8], from: usize, to: usize) -> Vec<u8> {
     let count = pixels.len() / from;
@@ -143,9 +135,9 @@ mod tests {
         assert!(keep(&rgba, 4, 3) == one_by_one(3) && keep(&rgba, 4, 2) == one_by_one(2));
         assert!(alpha(&rgba) == rgba.iter().skip(3).step_by(4).copied().collect::<Vec<_>>());
         let mut same = vec![9; count * 3];
-        assert!(is_gray(&same, 1) && repeats(&same, 3) == count - 1);
+        assert!(is_gray(&same, 1));
         *same.last_mut().unwrap() = 8;
-        assert!(!is_gray(&same, 1) && repeats(&same, 3) == count - 2);
+        assert!(!is_gray(&same, 1));
         let mut solid = vec![255; count * 4];
         assert!(is_solid(&solid));
         *solid.last_mut().unwrap() = 254;
