@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.37.0
+
+### Audio editor
+
+Merge now has an editor for sounds. Add one or more audio files to Merge and click the preview.
+
+- **Timeline.** Split, trim, move, duplicate, reverse and fade sounds. The wave follows the volume, the fades and the transitions, and a peak that is too loud turns red.
+- **Pauses.** One button takes out all pauses of more than 0.6 seconds. Ctrl+Z brings them back.
+- **Tone.** Bass, middle, treble, less noise and even loudness.
+- **Effects.** Phone, radio, muffled, echo, hall and robot, and the pitch in semitones.
+- **Transitions.** Smooth, even, fade out, fade in, dip and silence, for each cut or for all files.
+- **View.** While a sound plays, you see its frequencies and the level of both sides. A change of an option is audible at once, from the same place.
+
+A sound that you only split and put in another order keeps every sample in WAV, AIFF and FLAC. On the command line, `--join` also works for sounds, and `--sound` changes one.
+
+### Also new
+
+- Space plays and stops in the video editor and the audio editor. Outside the editors it still opens the large preview.
+- Playback of a video or a sound with many cuts starts sooner, because Morphite reads each file once.
+- A new icon: a picture with a before and after slider.
+
+### Update from 0.36.0
+
+Your settings, your colors, your presets and your recent list stay. Close Morphite, then run the installer or replace the old `morphite.exe`.
+
+Not tested yet: real HEIC and camera RAW photos (only sample files with the same structure), PSD files from Photoshop, RAR and password-protected files.
+
 ## 0.36.0
 
 ### Turn the whole page
