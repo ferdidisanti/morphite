@@ -1,5 +1,6 @@
 //! The window: messages, mouse, keyboard and dialogs. Nothing runs while the app is idle.
 
+mod compare;
 mod editor;
 mod film;
 mod gallery;
@@ -419,6 +420,7 @@ impl Ui {
                 Tool::Convert => Paint::Accent,
                 Tool::Compress => Paint::Compress,
                 Tool::Merge => Paint::Merge,
+                Tool::Compare => Paint::Compare,
             })),
             ink: if ink == AUTO { base.contrast() } else { Color::rgb(ink) },
             panel: set.part(Num::PanelOpacity),
@@ -546,11 +548,12 @@ impl Ui {
             (Want::Shot(path, place, true), Got::Shot(shot)) if s.made.get(s.selected) == Some(&Some(path.clone())) => {
                 s.after = Some((path, place, shot));
             }
-            (Want::Full(path, place, after), Got::Full(picture)) if s.large => {
+            (Want::Full(path, place, after), Got::Full(picture)) if s.looks() => {
                 s.full[after as usize] = Some((path, place, picture));
             }
             (Want::Still(path, n, _), Got::Still(picture)) => _ = s.stills.insert((path, n), picture),
             (Want::Tape(path), Got::Tape(all)) if s.files.contains(&path) => _ = s.tapes.insert(path, all),
+            (Want::WaveAfter(path), Got::Wave(all)) if s.files.get(1) == Some(&path) => s.wave_after = Some((path, all)),
             (Want::Wave(path), Got::Wave(all)) if s.files.get(s.selected) == Some(&path) => s.wave = Some((path, all)),
             _ => {}
         }
@@ -804,10 +807,10 @@ impl Ui {
     /// What the preview would play now.
     fn played(&self) -> Option<Played> {
         let s = &self.state;
-        if s.play_length() <= 0.0 || s.running.is_some() || !(s.details_shown || s.large) {
+        if s.play_length() <= 0.0 || s.running.is_some() || !(s.details_shown || s.looks()) {
             return None;
         }
-        let limit = if s.large { 1280 } else { 640 };
+        let limit = if s.looks() { 1280 } else { 640 };
         if s.merge() {
             let nums = MERGE_NUMS.iter().map(|n| s.settings.num(*n));
             // The quality does not show in the preview.
@@ -1075,6 +1078,18 @@ impl Ui {
     }
 
     fn step_file(&mut self, step: i32) {
+        if self.state.compare() {
+            // Both files stay. The arrows go to another page or second.
+            let s = &mut self.state;
+            let last = s.pair_lengths().map_or(0.0, |(seconds, pages)| if pages > 0 { pages as f64 - 1.0 } else { seconds - 0.1 });
+            if last > 0.0 {
+                let place = (s.place() + step as f64).clamp(0.0, last);
+                self.stop_player();
+                self.state.chosen_place = Some(place);
+                self.redraw();
+            }
+            return;
+        }
         self.select_file((self.state.selected as i32 + step).max(0) as usize);
     }
 
@@ -1225,7 +1240,7 @@ impl Ui {
                 self.start();
             }
         // The obvious next step is to pick the target, so open that menu.
-        } else if any && self.state.target.is_none() && self.state.settings.on(Flag::AskTarget) {
+        } else if any && !self.state.compare() && self.state.target.is_none() && self.state.settings.on(Flag::AskTarget) {
             self.show_menu(MenuKind::Target);
         }
         self.redraw();
@@ -2174,7 +2189,7 @@ impl Ui {
                 self.save_settings();
             }
             Hit::Fold(tool) => {
-                let flag = state::fold_flag(tool);
+                let flag = state::fold_flag(tool)?;
                 let on = self.state.settings.on(flag);
                 self.state.settings.set_flag(flag, !on);
                 self.save_settings();
@@ -2213,6 +2228,21 @@ impl Ui {
                     player.set_after(after);
                 }
             }
+            Hit::Side(i) => {
+                self.state.side = Some(i);
+                return Some(Later::PickFiles(None));
+            }
+            Hit::Swap if self.state.paired() => {
+                let (split, zoom, center) = (self.state.lens.split, self.state.lens.zoom, self.state.lens.center);
+                let place = self.state.chosen_place;
+                let files = self.state.files.iter().rev().cloned().collect();
+                self.stop_player();
+                self.state.set_files(files);
+                // Both files stay at the same spot and moment.
+                (self.state.lens.split, self.state.lens.zoom, self.state.lens.center) = (split, zoom, center);
+                self.state.chosen_place = place;
+            }
+            Hit::Swap => {}
             Hit::Step(step) => self.step_file(step),
             Hit::Recent(i) => {
                 let path = self.state.recent.get(i).map(|r| r.path.clone())?;
@@ -2538,9 +2568,9 @@ impl Ui {
                 self.state.pick_tool(editor::TOOLS.into_iter().find(|t| t.1 as u16 == key.0)?.0);
                 self.redraw();
             }
-            VK_OEM_PLUS | VK_ADD if self.state.large => self.zoom_look(1),
-            VK_OEM_MINUS | VK_SUBTRACT if self.state.large => self.zoom_look(-1),
-            VK_0 | VK_NUMPAD0 if self.state.large => self.zoom_look(0),
+            VK_OEM_PLUS | VK_ADD if self.state.looks() => self.zoom_look(1),
+            VK_OEM_MINUS | VK_SUBTRACT if self.state.looks() => self.zoom_look(-1),
+            VK_0 | VK_NUMPAD0 if self.state.looks() => self.zoom_look(0),
             _ => {}
         }
         None
@@ -2660,6 +2690,7 @@ impl Ui {
             Action::ToolConvert => self.open_tool(Tool::Convert),
             Action::ToolCompress => self.open_tool(Tool::Compress),
             Action::ToolMerge => self.open_tool(Tool::Merge),
+            Action::ToolCompare => self.open_tool(Tool::Compare),
             Action::MoveEarlier if free && idle && self.state.merge() => {
                 self.state.move_file(self.state.selected, false);
                 self.redraw();
@@ -2668,10 +2699,12 @@ impl Ui {
                 self.state.move_file(self.state.selected, true);
                 self.redraw();
             }
-            Action::ChooseTarget if !self.state.compress() => self.show_menu(MenuKind::Target),
+            Action::ChooseTarget if !self.state.compress() && !self.state.compare() => self.show_menu(MenuKind::Target),
             Action::Convert if free => self.start(),
             Action::Cancel => self.stop(),
             Action::Play if free => return self.click(0, Hit::Play),
+            // Here the preview is open already, so the space bar plays.
+            Action::Preview if free && self.state.compare() && self.state.play_length() > 0.0 => return self.click(0, Hit::Play),
             Action::Preview if free => self.show_large(!self.state.large),
             Action::Previous if free => self.step_file(-1),
             Action::Next if free => self.step_file(1),
@@ -2984,6 +3017,7 @@ fn finish(hwnd: HWND, later: Option<Option<Later>>) {
                         Tool::Convert => true,
                         Tool::Compress => can_shrink(f, &e),
                         Tool::Merge => engine::merge::kind(f, &e).is_some(),
+                        Tool::Compare => compare::pair(f).is_some(),
                     });
                     ("All formats", shown.flat_map(|f| f.exts).copied().collect())
                 }
@@ -2991,6 +3025,7 @@ fn finish(hwnd: HWND, later: Option<Option<Later>>) {
             if let Ok(files) = pick(hwnd, Some(pattern), true) {
                 with(|ui| ui.set_files(files));
             }
+            with(|ui| ui.state.side = None);
         }
         Some(Later::PickFolder(tool)) => {
             if let Ok(folders) = pick(hwnd, None, true) {
@@ -3370,7 +3405,7 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
             // The wheel button moves the document with every tool.
             WM_MBUTTONDOWN => {
                 let held = with(|ui| {
-                    let over = ui.state.large && ui.drag.is_none() && ui.hit(0, lparam) == Hit::Look;
+                    let over = ui.state.looks() && ui.drag.is_none() && ui.hit(0, lparam) == Hit::Look;
                     if over {
                         ui.state.editor.blank = false;
                         ui.hold_slider(Knob::Pan, lparam);
@@ -3449,7 +3484,7 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                     } else if ui.state.large && ui.state.editor.options.contains(x, y) {
                         let e = &mut ui.state.editor;
                         e.options_at = (e.options_at - delta * 70.0).clamp(0.0, e.options_room);
-                    } else if ui.state.large {
+                    } else if ui.state.large || ui.state.paired() && ui.state.lens.view.contains(x, y) {
                         // While the mouse holds the picture or the line, the wheel would move it away.
                         if ui.drag.is_none() {
                             let s = &mut ui.state;
