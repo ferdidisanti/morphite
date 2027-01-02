@@ -899,6 +899,10 @@ pub fn options(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect) {
             }
         }
     }
+    // The last tab is about the file.
+    if now + 1 == names.len() {
+        y = panel::hidden_info(c, s, hits, x, y, w);
+    }
     hits.range = None;
     c.unclip();
     s.editor.options = all;

@@ -823,8 +823,22 @@ pub fn metadata(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, mut y: f32, 
     y + 34.0
 }
 
+/// The section for the hidden info in the options of every tool, the same as in the details. Returns the end.
+pub fn hidden_info(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, mut y: f32, w: f32) -> f32 {
+    let many = s.files.len() > 1;
+    let all = if many { all_metadata(c, s, w) } else { s.files.first().and_then(|f| s.facts.get(f)?.meta.clone()) };
+    let inside = match &all {
+        Some(list) if many && !list.is_empty() && !s.settings.on(Flag::Strip) => format!("In {} of {} files", list.len(), s.files.len()),
+        _ => metadata_note(s, all.as_ref()),
+    };
+    if head(c, s, hits, x, &mut y, w, Group::File, "Hidden info", &inside) {
+        y = metadata(c, s, hits, x, y, w, all.as_ref(), if many { "These files have none" } else { "This file has none" });
+    }
+    y
+}
+
 /// The files that have hidden info, each with the number of its entries, such as "photo.jpg (3)". Long names lose their middle.
-pub fn all_metadata(c: &mut Canvas, s: &State, w: f32) -> Option<Vec<String>> {
+fn all_metadata(c: &mut Canvas, s: &State, w: f32) -> Option<Vec<String>> {
     let known: Vec<_> = s.files.iter().filter_map(|f| Some((f, s.facts.get(f)?.meta.as_ref()?.len()))).collect();
     if known.is_empty() && !s.files.iter().all(|f| s.facts.contains_key(f)) {
         return None;
