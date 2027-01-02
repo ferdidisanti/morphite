@@ -19,7 +19,7 @@ pub mod glyph {
     pub const SETTINGS: char = '\u{E713}';
     pub const CHEVRON: char = '\u{E70D}';
     pub const ADD: char = '\u{E710}';
-    pub const UP: char = '\u{E74A}';
+    pub const CONVERT: char = '\u{E8AB}';
     pub const STOP: char = '\u{E71A}';
     pub const SEARCH: char = '\u{E721}';
     pub const CHECK: char = '\u{E73E}';
@@ -717,7 +717,7 @@ fn center(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
         (c.t.ink(0.10), c.t.ink(FAINT))
     };
     c.circle(go.x + 17.0, go.y + 17.0, 17.0, fill);
-    c.icon(if running { glyph::STOP } else { glyph::UP }, go, 13.0, ink);
+    c.icon(if running { glyph::STOP } else { glyph::CONVERT }, go, 15.0, ink);
     if let Status::Working { progress, .. } = &s.status {
         let track = rect(x + 14.0, y + 59.5, w - 28.0, 2.0);
         c.fill(rect(track.x, track.y, track.w * progress, 2.0), 1.0, c.t.accent);
@@ -1038,7 +1038,7 @@ const ABOUT: usize = 5;
 pub const PAGES: [(char, &str); 6] = [
     ('\u{E9E9}', "General"),
     ('\u{E790}', "Appearance"),
-    ('\u{E8AB}', "Conversion"),
+    (glyph::CONVERT, "Conversion"),
     (glyph::DOWNLOAD, "Programs"),
     (glyph::KEYBOARD, "Shortcuts"),
     (glyph::INFO, "About"),
