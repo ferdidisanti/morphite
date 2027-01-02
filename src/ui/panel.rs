@@ -5,11 +5,11 @@ use super::gallery::has_picture;
 use super::loader::{LARGE, Want};
 use super::state::{Expected, Full, Hit, Knob, Loaded, MAX_LENS, State, detent, file_size};
 use super::view::*;
-use crate::engine::options::{Control, place_of};
+use crate::engine::options::{Axis, Control, place_of};
 use super::state::quality_place;
 use crate::engine::preview::{Pixels, clock};
 use crate::formats::{Quality, detect};
-use crate::settings::Flag;
+use crate::settings::{Flag, Num};
 
 const LINE: f32 = 23.0;
 
@@ -268,6 +268,24 @@ pub fn details_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect, 
         y += place_slider(c, s, hits, x, y, w) + 6.0;
     }
 
+    // Methods.
+    let methods = if s.compress() { s.methods() } else { vec![] };
+    if !methods.is_empty() {
+        divider(c, y);
+        title(c, "Method", y);
+        y += 38.0;
+        for m in methods {
+            let now = (s.settings.num(m.num).max(0) as usize).min(m.choices.len() - 1);
+            c.text(m.name, rect(x, y, 60.0, 22.0), Regular, 12.5, Left, c.t.ink(DIM + 0.15));
+            let color = if m.lossless(now) { c.t.status(GREEN) } else { c.t.ink(FAINT + 0.06) };
+            c.text(m.notes[now], rect(x + 44.0, y, w - 44.0, 22.0), Regular, 12.0, Right, color);
+            y += 26.0;
+            let items: Vec<_> = m.choices.iter().enumerate().map(|(i, n)| (*n, i == now, Hit::Set(m.num, i as i32))).collect();
+            segmented(c, hits, x, y, &items);
+            y += 42.0;
+        }
+    }
+
     // Options.
     let sliders = s.sliders();
     if !sliders.is_empty() {
@@ -405,6 +423,18 @@ fn option(c: &mut Canvas, s: &State, hits: &mut Hits, control: Control, x: f32, 
     let track = rect(x + 8.0, y + 38.0, w - 16.0, 4.0);
     let knob = Knob::Option(control);
     let label = |c: &mut Canvas, text: &str| c.text(text, rect(x, y + 1.0, w, 24.0), Regular, 12.5, Left, c.t.ink(DIM + 0.15));
+    // The size limits the width or the height, as the user chooses.
+    let axis = |c: &mut Canvas, hits: &mut Hits, room: f32| {
+        let height = s.axis() == Axis::Height;
+        let names = |a, b| [(a, !height, Hit::Set(Num::SideBy, 0)), (b, height, Hit::Set(Num::SideBy, 1))];
+        let long = names("Max width", "Max height");
+        if segments_width(c, &long) <= room {
+            return segmented(c, hits, x, y - 2.0, &long);
+        }
+        c.text("Max", rect(x, y + 1.0, 40.0, 24.0), Regular, 12.5, Left, c.t.ink(DIM + 0.15));
+        let left = x + c.measure("Max", Regular, 12.5) + 8.0;
+        segmented(c, hits, left, y - 2.0, &names("Width", "Height"));
+    };
     if control == Control::Range {
         let (first, last) = s.range_ends();
         if last <= first {
@@ -425,23 +455,25 @@ fn option(c: &mut Canvas, s: &State, hits: &mut Hits, control: Control, x: f32, 
     let now = s.value(control);
     let (name, zero) = match control {
         Control::Quality => ("Quality", "Highest"),
-        Control::Side if s.by_longest() => ("Longest side", "Original"),
         Control::Side => ("Size", "Original"),
         Control::Fps => ("Frames per second", "Original"),
         Control::Kbps => ("Bit rate", "Highest"),
         Control::Dpi => ("Pixels per inch", ""),
         _ => ("Keep each file under", "Off"),
     };
-    label(c, name);
     let text = match control {
         _ if now == 0 => zero.into(),
-        Control::Side if name == "Size" => format!("{now}p"),
         Control::Side => format!("{now} px"),
         Control::Kbps => format!("{now} kbps"),
         Control::Limit => format!("{now} MB"),
         _ => now.to_string(),
     };
-    number(c, hits, s, x + w, y + 1.0, &text, knob, false);
+    let used = number(c, hits, s, x + w, y + 1.0, &text, knob, false);
+    if control == Control::Side {
+        axis(c, hits, w - used - 10.0);
+    } else {
+        label(c, name);
+    }
     let stops = s.stops(control);
     if stops.is_empty() {
         slider(c, hits, s, track, &[quality_place(if now > 0 { now } else { 100 })], 0, knob);

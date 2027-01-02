@@ -1,7 +1,7 @@
 //! Draws the window and the menus. Each function also records which areas can be clicked.
 
 use super::gfx::{Align::*, Canvas, Color, Font::*, Rect, rect};
-use super::state::{Choice, Expected, FOLDER_ACTIONS, Hit, Knob, Menu, MenuKind, Phase, Setup, State, Status, Task, ago, file_size, folder_name, less};
+use super::state::{Choice, Expected, FOLDER_ACTIONS, Hit, Knob, METHODS, Menu, MenuKind, Phase, Setup, State, Status, Task, ago, file_size, folder_name, less};
 use super::{gallery, panel};
 use crate::engine::engines;
 use crate::engine::options::{self, goal_text, place_of};
@@ -580,22 +580,9 @@ fn sidebar(c: &mut Canvas, s: &mut State, hits: &mut Hits, width: f32) {
         c.text("Morphite", rect(48.0, 8.0, width - 56.0, 28.0), Medium, 14.0, Left, c.t.ink(TEXT));
 
         let mut y = 54.0;
-        if s.settings.on(Flag::Compress) || s.compress() {
-            for (tool, icon, name) in [(Tool::Convert, glyph::CONVERT, "Convert"), (Tool::Compress, glyph::COMPRESS, "Compress")] {
-                let chosen = s.tool == tool;
-                if chosen {
-                    c.fill(rect(8.0, y, width - 16.0, 30.0), small_radius(c), c.t.accent.alpha(0.26));
-                }
-                let strength = if chosen { TEXT } else if s.running.is_some() { FAINT } else { DIM + 0.1 };
-                side_row(c, hits, &mut y, width, icon, name, "", strength, Hit::Tool(tool));
-                y += 2.0;
-            }
-            y += 10.0;
-        }
-        side_row(c, hits, &mut y, width, glyph::ADD, if s.compress() { "New files" } else { "New conversion" }, "", TEXT, Hit::New);
-
-        y += 12.0;
-        recent_list(c, s, hits, y, width);
+        side_row(c, hits, &mut y, 8.0, width, glyph::ADD, if s.compress() { "New files" } else { "New conversion" }, "", TEXT, Hit::New);
+        y += 10.0;
+        tool_lists(c, s, hits, y, width);
     }
     layout_button(c, hits, rect(8.0, 8.0, 34.0, 28.0), false, width > 0.0, Hit::Toggle(Flag::Sidebar));
     let y = c.h - 42.0;
@@ -605,48 +592,78 @@ fn sidebar(c: &mut Canvas, s: &mut State, hits: &mut Hits, width: f32) {
     }
 }
 
-/// The recent files. Each one can leave the list, and so can all of them.
-fn recent_list(c: &mut Canvas, s: &mut State, hits: &mut Hits, mut y: f32, width: f32) {
-    c.text("Recent", rect(16.0, y, width - 24.0, 24.0), Regular, 11.5, Left, c.t.ink(FAINT));
-    if s.recent.is_empty() {
-        let hint = rect(16.0, y + 26.0, width - 28.0, 24.0);
-        return c.text("New files appear here", hint, Regular, 12.0, Left, c.t.ink(FAINT));
-    }
-    let w = c.measure("Clear all", Regular, 11.5) + 14.0;
-    let clear = rect(width - 10.0 - w, y + 1.0, w, 22.0);
-    let hover = hits.add(clear, Hit::ClearRecent);
-    if hover {
-        c.fill(clear, 5.0, c.t.ink(0.10));
-    }
-    c.text("Clear all", clear, Regular, 11.5, Center, c.t.ink(if hover { TEXT } else { FAINT + 0.1 }));
-    y += 26.0;
-
-    let list = rect(0.0, y, width, (c.h - 52.0 - y).max(0.0));
-    let content = s.recent.len() as f32 * 30.0;
+/// Each tool with the files it made last. A list can fold away, and each file can leave it.
+fn tool_lists(c: &mut Canvas, s: &mut State, hits: &mut Hits, top: f32, width: f32) {
+    let tools: &[(Tool, char, &str, Flag)] = if s.settings.on(Flag::Compress) || s.compress() {
+        &[(Tool::Convert, glyph::CONVERT, "Convert", Flag::FoldConvert), (Tool::Compress, glyph::COMPRESS, "Compress", Flag::FoldCompress)]
+    } else {
+        &[(Tool::Convert, glyph::CONVERT, "Convert", Flag::FoldConvert)]
+    };
+    let open = |s: &State, flag: Flag| !s.settings.on(flag);
+    let count = |s: &State, tool: Tool| s.recent.iter().filter(|r| r.tool == tool).count();
+    let content: f32 = tools.iter().map(|t| 32.0 + if open(s, t.3) { count(s, t.0).max(1) as f32 * 30.0 + 8.0 } else { 0.0 }).sum();
+    let list = rect(0.0, top, width, (c.h - 52.0 - top).max(0.0));
     s.side_room = (content - list.h).max(0.0);
     s.side_scroll = s.side_scroll.clamp(0.0, s.side_room);
     c.clip(list);
     hits.range = Some((list.y, list.y + list.h));
-    y -= s.side_scroll;
-    for (i, r) in s.recent.iter().enumerate() {
-        let name = r.path.file_name().unwrap_or_default().to_string_lossy();
-        let icon = detect(&r.path).map_or('\u{E8A5}', |f| category_icon(f.cat));
-        let cross = rect(width - 36.0, y + 3.0, 24.0, 24.0);
-        // The cross takes the place of the time while the mouse is on the row.
-        let over = matches!(hits.hover, Hit::Recent(n) | Hit::Forget(n) if n == i);
-        let time = if over { String::new() } else { ago(r.time) };
-        let row = if over { width - 26.0 } else { width };
-        if over {
-            c.fill(rect(8.0, y, width - 16.0, 30.0), small_radius(c), c.t.ink(0.07));
+    let mut y = top - s.side_scroll;
+    for &(tool, icon, name, flag) in tools {
+        let chosen = s.tool == tool;
+        if chosen {
+            c.fill(rect(8.0, y, width - 16.0, 30.0), small_radius(c), c.t.accent.alpha(0.26));
         }
-        side_row(c, hits, &mut y, row, icon, &name, &time, DIM + 0.1, Hit::Recent(i));
-        let hover = hits.add(cross, Hit::Forget(i));
+        let over = matches!(hits.hover, Hit::Tool(t) | Hit::Fold(t) | Hit::ClearTool(t) if t == tool);
+        let fold = rect(width - 38.0, y + 3.0, 24.0, 24.0);
+        let clear = rect(fold.x - 26.0, y + 3.0, 24.0, 24.0);
+        let has = count(s, tool) > 0;
+        let room = if over && has { clear.x + 4.0 } else { fold.x + 4.0 };
+        let strength = if chosen { TEXT } else if s.running.is_some() { FAINT } else { DIM + 0.1 };
+        side_row(c, hits, &mut y, 8.0, room, icon, name, "", strength, Hit::Tool(tool));
+        let hover = hits.add(fold, Hit::Fold(tool));
         if hover {
-            c.fill(cross, 5.0, c.t.ink(0.12));
+            c.fill(fold, 5.0, c.t.ink(0.12));
         }
-        if over {
-            c.icon(glyph::REMOVE, cross, 9.0, c.t.ink(if hover { TEXT } else { DIM }));
+        let arrow = if open(s, flag) { glyph::CHEVRON } else { glyph::RIGHT };
+        c.icon(arrow, fold, 9.0, c.t.ink(if hover { TEXT } else if over { DIM } else { FAINT }));
+        if has && over {
+            let hover = hits.add(clear, Hit::ClearTool(tool));
+            if hover {
+                c.fill(clear, 5.0, c.t.ink(0.12));
+            }
+            c.icon(glyph::REMOVE, clear, 9.0, c.t.ink(if hover { TEXT } else { DIM }));
         }
+        y += 2.0;
+        if !open(s, flag) {
+            continue;
+        }
+        if !has {
+            let hint = if tool == Tool::Compress { "Compressed files appear here" } else { "Converted files appear here" };
+            c.text(hint, rect(44.0, y, width - 56.0, 30.0), Regular, 12.0, Left, c.t.ink(FAINT));
+            y += 38.0;
+            continue;
+        }
+        for (i, r) in s.recent.iter().enumerate().filter(|r| r.1.tool == tool) {
+            let name = r.path.file_name().unwrap_or_default().to_string_lossy();
+            let icon = detect(&r.path).map_or('\u{E8A5}', |f| category_icon(f.cat));
+            let cross = rect(width - 36.0, y + 3.0, 24.0, 24.0);
+            // The cross takes the place of the time while the mouse is on the row.
+            let over = matches!(hits.hover, Hit::Recent(n) | Hit::Forget(n) if n == i);
+            let time = if over { String::new() } else { ago(r.time) };
+            let row = if over { width - 26.0 } else { width };
+            if over {
+                c.fill(rect(20.0, y, width - 28.0, 30.0), small_radius(c), c.t.ink(0.07));
+            }
+            side_row(c, hits, &mut y, 20.0, row, icon, &name, &time, DIM, Hit::Recent(i));
+            let hover = hits.add(cross, Hit::Forget(i));
+            if hover {
+                c.fill(cross, 5.0, c.t.ink(0.12));
+            }
+            if over {
+                c.icon(glyph::REMOVE, cross, 9.0, c.t.ink(if hover { TEXT } else { DIM }));
+            }
+        }
+        y += 8.0;
     }
     hits.range = None;
     c.unclip();
@@ -658,6 +675,7 @@ fn side_row(
     c: &mut Canvas,
     hits: &mut Hits,
     y: &mut f32,
+    left: f32,
     width: f32,
     icon: char,
     text: &str,
@@ -665,7 +683,7 @@ fn side_row(
     strength: f32,
     hit: Hit,
 ) {
-    let r = rect(8.0, *y, width - 16.0, 30.0);
+    let r = rect(left, *y, width - 8.0 - left, 30.0);
     if hits.add(r, hit) && !matches!(hit, Hit::Recent(_)) {
         c.fill(r, small_radius(c), c.t.ink(0.07));
     }
@@ -841,8 +859,12 @@ fn shrink_options(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect) {
         panel::slider(c, hits, s, track, &[place_of(&stops, s.goal())], stops.len() as i32 - 1, Knob::Option(goal));
         panel::number(c, hits, s, right, r.y + 5.0, &goal_text(s.goal()), Knob::Option(goal), false);
     } else {
+        if s.all_lossless() {
+            let hint = rect(x, r.y, right - x, r.h);
+            return c.text("Every pixel stays, so the quality has no effect", hint, Regular, 12.5, Left, c.t.ink(FAINT));
+        }
         let (value, range, knob) = (s.settings.num(Num::Quality), Num::Quality.range(), Knob::Num(Num::Quality));
-        let text = if value == range.max { "Highest".into() } else { value.to_string() };
+        let text = value.to_string();
         let part = (value - range.min) as f32 / (range.max - range.min) as f32;
         panel::slider(c, hits, s, track, &[part], range.steps(), knob);
         panel::number(c, hits, s, right, r.y + 5.0, &text, knob, false);
@@ -1201,6 +1223,12 @@ fn page_rows(s: &State, page: usize) -> Vec<(&'static str, Vec<Row>)> {
                 row("Aim", "File size keeps each file under a limit", Choice(Num::CompressBy, &["Quality", "File size"])),
                 row("Compression quality", "Lower numbers make smaller files", Slider(Num::Quality)),
             ]),
+            ("Method", vec![
+                row("JPG", "Optimize keeps every pixel and saves less", Choice(Num::JpgMethod, METHODS[0].choices)),
+                row("PNG", "Fewer colors follows the quality", Choice(Num::PngMethod, METHODS[1].choices)),
+                row("WebP", "Lossless keeps every pixel", Choice(Num::WebpMethod, METHODS[2].choices)),
+                row("Video", "AV1 makes the smallest files and takes the longest", Choice(Num::VideoCodec, METHODS[3].choices)),
+            ]),
             ("New files", vec![
                 row("Save compressed files to", "", Folder(Tool::Compress)),
                 row("Add \"-small\" to the name", "photo.jpg becomes photo-small.jpg", Toggle(Flag::Suffix)),
@@ -1314,6 +1342,10 @@ const ALSO: &[(&str, &str)] = &[
     ("Save to", "folder output location destination"),
     ("Compress accent", "colour theme highlight"),
     ("Compression quality", "smaller size"),
+    ("JPG", "method lossless optimize jpegtran"),
+    ("PNG", "method lossless optimize colors"),
+    ("WebP", "method lossless"),
+    ("Video", "method codec h264 h265 hevc av1"),
     ("Save compressed files to", "folder output location destination"),
     ("Show Compress", "hide tool sidebar"),
     ("Use less CPU", "quiet performance threads"),
