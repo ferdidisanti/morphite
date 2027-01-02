@@ -1,7 +1,6 @@
 //! What the window shows about a file before it is converted: pictures, facts and the expected size.
 
-use super::options::{Options, Tool};
-use super::{Job, Plan, Res, convert, image, make_work_dir, media, pages};
+use super::{Job, Plan, Res, convert, image, make_work_dir, media, pdf};
 use crate::formats::{Cat, Family, Fmt, detect};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -86,12 +85,11 @@ pub fn facts(path: &Path) -> Facts {
             }
         }
         _ if format.family == Family::Pdf => {
-            if let Some((pages, (w, h), meta)) = pages::facts(path) {
+            if let Some((pages, (w, h))) = pdf::size(path) {
                 f.ratio = w / h.max(1.0);
                 f.pages = pages;
                 f.rows.push(("Pages", pages.to_string()));
                 f.rows.push(("Page size", format!("{w:.0} x {h:.0} mm")));
-                f.meta = meta;
             }
         }
         _ => {}
@@ -162,18 +160,6 @@ pub struct Guess {
 pub fn guess(files: &[PathBuf], plan: &Plan, look: u32, cancel: &AtomicBool) -> Option<Guess> {
     let sizes: Vec<u64> = files.iter().map(|f| f.metadata().map_or(0, |m| m.len())).collect();
     let all: u64 = sizes.iter().sum();
-    let from = files.first().and_then(|f| detect(f))?;
-    let plain = plan.options == Options::default();
-    match plan.tool {
-        Some(Tool::Merge) => return Some(Guess { bytes: all, after: None }),
-        Some(Tool::Split) => {
-            let pages = media_or_pages(files.first()?, from)?;
-            let part = plan.options.range.map_or(1.0, |(a, b)| ((b - a + 1.0) / pages).clamp(0.0, 1.0));
-            return Some(Guess { bytes: (all as f64 * part) as u64, after: None });
-        }
-        Some(Tool::Join) if plain => return Some(Guess { bytes: all, after: None }),
-        _ => {}
-    }
     // Large batches are estimated from three files.
     let step = files.len().div_ceil(3).max(1);
     let (mut seen, mut made, mut after) = (0u64, 0f64, None);
@@ -186,35 +172,27 @@ pub fn guess(files: &[PathBuf], plan: &Plan, look: u32, cancel: &AtomicBool) -> 
     let mut bytes = made * all as f64 / seen.max(1) as f64;
     let limit = plan.options.limit_bytes() as f64;
     if limit > 0.0 {
-        bytes = bytes.min(limit * if plan.tool == Some(Tool::Join) { 1.0 } else { files.len() as f64 });
+        bytes = bytes.min(limit * files.len() as f64);
     }
     Some(Guess { bytes: bytes as u64, after })
 }
 
 fn media_or_pages(file: &Path, from: Fmt) -> Option<f64> {
-    if from.family == Family::Pdf { pages::facts(file).map(|f| f.0 as f64) } else { media::length(file) }
+    if from.family == Family::Pdf { pdf::size(file).map(|f| f.0 as f64) } else { media::length(file) }
 }
 
 /// The size of one converted file, and how it looks.
 fn sample(file: &Path, plan: &Plan, look: u32, cancel: &AtomicBool) -> Option<(f64, Option<Pixels>)> {
     let from = detect(file)?;
     let size = file.metadata().ok()?.len() as f64;
-    if from == plan.to && plan.tool.is_none() {
+    if from == plan.to {
         return Some((0.0, None));
     }
     let work = make_work_dir(&std::env::temp_dir()).ok()?;
     let mut plan = plan.clone();
     plan.settings.out_dir = Some(work.0.clone());
-    if plan.tool == Some(Tool::Join) {
-        plan.tool = None;
-        if from == plan.to {
-            // Joining encodes a video to its own format, which a conversion never does.
-            plan.to = crate::formats::by_name(if from.id == "mp4" { "mov" } else { "mp4" })?;
-        }
-    }
-    let one = [file.to_path_buf()];
     let run = |plan: &Plan| -> Option<(f64, Vec<PathBuf>)> {
-        let made = convert(&one, plan, cancel, &|_| {}).ok()?.files;
+        let made = convert(file, plan, cancel, &|_| {}).ok()?.files;
         Some((made.iter().filter_map(|f| f.metadata().ok()).map(|m| m.len() as f64).sum(), made))
     };
     match (from.family, plan.to.family) {

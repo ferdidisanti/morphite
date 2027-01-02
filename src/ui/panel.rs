@@ -1,12 +1,13 @@
-//! The right panel: preview, options, expected result and file details. Also the large preview.
+//! The details panel on the right: preview, options, expected result and file details. Also the large preview.
 
 use super::gfx::{Align::*, Canvas, Color, Font::*, Rect, rect};
-use super::loader::Want;
-use super::state::{Expected, Hit, Knob, State, file_size};
+use super::gallery::has_picture;
+use super::loader::{LARGE, Want};
+use super::state::{Expected, Full, Hit, Knob, Loaded, MAX_LENS, State, detent, file_size};
 use super::view::*;
-use crate::engine::options::{Control, Cut};
-use crate::engine::preview::clock;
-use crate::formats::{Quality, detect};
+use crate::engine::options::{Control, place_of};
+use crate::engine::preview::{Pixels, clock};
+use crate::formats::{Cat, Quality, detect};
 use crate::settings::Flag;
 
 const LINE: f32 = 23.0;
@@ -14,116 +15,224 @@ const LINE: f32 = 23.0;
 /// Asks for the pictures of the selected file that are not loaded yet.
 pub fn want_pictures(s: &mut State) {
     let Some(file) = s.files.get(s.selected).cloned() else { return };
-    let picture = detect(&file).is_some_and(super::gallery::has_picture);
+    let picture = detect(&file).is_some_and(has_picture);
+    let mut wants = vec![];
     if picture && s.facts.contains_key(&file) {
         let place = s.place();
         if !s.before.as_ref().is_some_and(|b| b.0 == file && b.1 == place) {
-            s.wants.insert(0, Want::Shot(file, place, false));
+            wants.push(Want::Shot(file, place, false));
+        } else if s.need_full && shrunk(&s.before) && !loaded(&s.full[0], &file, place) {
+            wants.push(Want::Full(file, place, false));
         }
     }
-    if let Some(made) = s.made.get(s.selected).cloned().flatten() {
+    if let Some(made) = s.made.get(s.selected).cloned().flatten().filter(|_| s.can_compare()) {
         let place = s.place_after();
-        let known = s.after.as_ref().is_some_and(|b| b.0 == made && b.1 == place);
-        if !known && detect(&made).is_some_and(super::gallery::has_picture) {
-            s.wants.insert(0, Want::Shot(made, place, true));
+        if !s.after.as_ref().is_some_and(|b| b.0 == made && b.1 == place) {
+            wants.push(Want::Shot(made, place, true));
+        } else if s.need_full && shrunk(&s.after) && !loaded(&s.full[1], &made, place) {
+            wants.push(Want::Full(made, place, true));
         }
     }
+    s.wants.splice(0..0, wants);
 }
 
-/// Draws the selected picture, or says why there is none.
-fn shot(c: &mut Canvas, s: &State, r: Rect, large: bool) {
+/// True if the loaded picture has fewer pixels than its file.
+pub fn shrunk(b: &Option<Loaded>) -> bool {
+    b.as_ref().and_then(|b| b.2.as_ref()).is_some_and(|shot| shot.large.w.max(shot.large.h) >= LARGE)
+}
+
+fn loaded(full: &Option<Full>, path: &std::path::Path, place: f64) -> bool {
+    full.as_ref().is_some_and(|f| f.0 == path && f.1 == place)
+}
+
+/// The sharpest picture that is here. `i` is 0 for before and 1 for after.
+fn sharpest(s: &State, i: usize, large: bool) -> Option<&Pixels> {
+    let b = [&s.before, &s.after][i].as_ref()?;
+    let shot = b.2.as_ref()?;
+    let full = s.full[i].as_ref().filter(|f| large && f.0 == b.0 && f.1 == b.1).and_then(|f| f.2.as_ref());
+    Some(full.unwrap_or(if large { &shot.large } else { &shot.small }))
+}
+
+/// Draws the selected picture, or says why there is none. With a result, a line divides before and after.
+fn shot(c: &mut Canvas, s: &mut State, hits: &mut Hits, view: Rect, large: bool) {
+    let mut lens = std::mem::take(&mut s.lens);
+    if !large {
+        lens.zoom = 1.0;
+    }
+    let current = s.before.as_ref().map(|b| &b.0) == s.files.get(s.selected);
+    let compare = s.can_compare();
+    let pictures = [sharpest(s, 0, large).filter(|_| current), sharpest(s, 1, large).filter(|_| compare)];
+    let Some(first) = pictures[0].or(pictures[1]) else {
+        lens.arrange(view, view.w / view.h);
+        s.lens = lens;
+        return no_picture(c, s, view, large);
+    };
+    lens.arrange(view, first.w as f32 / first.h.max(1) as f32);
+    let (place, shown) = (lens.place, lens.shown);
+    let both = pictures.iter().all(Option::is_some);
+    let line = (shown.x + shown.w * if both { lens.split } else if pictures[0].is_some() { 1.0 } else { 0.0 }).round();
+    let radius = small_radius(c);
+    let parts = [rect(shown.x, shown.y, line - shown.x, shown.h), rect(line, shown.y, shown.x + shown.w - line, shown.h)];
+    let mut need_full = false;
+    for (picture, cut) in pictures.into_iter().zip(parts) {
+        let Some(picture) = picture else { continue };
+        need_full |= large && place.w * c.scale() > picture.w as f32 * 1.05;
+        if cut.w >= 0.5 {
+            c.picture_part(picture, place, shown, cut, radius);
+        }
+    }
+    let only_before = compare && pictures[0].is_some() && pictures[1].is_none();
+    s.need_full = need_full;
+    if large {
+        hits.add(shown, Hit::Look);
+    }
+
+    let size = if large { 12.0 } else { 10.5 };
+    let pill = |c: &mut Canvas, text: &str, right: bool, room: f32| {
+        let w = c.measure(text, Medium, size) + 14.0;
+        if room > w + 12.0 {
+            let x = if right { shown.x + shown.w - w - 6.0 } else { shown.x + 6.0 };
+            let r = rect(x, shown.y + shown.h - size - 16.0, w, size + 10.0);
+            c.fill(r, 5.0, BLACK.alpha(0.62));
+            c.text(text, r, Medium, size, Center, WHITE.alpha(0.94));
+        }
+    };
+    if only_before {
+        let text = if s.after.is_some() { "No preview of the result" } else { "Making the result..." };
+        pill(c, text, true, shown.w);
+    }
+    if both {
+        pill(c, "Before", false, line - shown.x);
+        pill(c, "After", true, shown.x + shown.w - line);
+        let grip = if large { 15.0 } else { 11.0 };
+        let hover = hits.add(rect(line - grip, shown.y, grip * 2.0, shown.h), Hit::Slide(Knob::Split));
+        let held = s.held.is_some_and(|h| h.0 == Knob::Split);
+        c.fill(rect(line - 2.0, shown.y, 4.0, shown.h), 0.0, BLACK.alpha(0.28));
+        c.fill(rect(line - 1.0, shown.y, 2.0, shown.h), 0.0, WHITE);
+        let (x, y) = (line, shown.y + shown.h / 2.0);
+        c.circle(x, y, grip + 1.0, BLACK.alpha(0.35));
+        c.circle(x, y, if hover || held { grip } else { grip - 1.0 }, WHITE);
+        let a = grip * 0.3;
+        for side in [-1.0, 1.0] {
+            let tip = x + side * grip * 0.62;
+            c.lines(&[(tip - side * a, y - a), (tip, y), (tip - side * a, y + a)], 1.5, BLACK.alpha(0.8));
+        }
+    }
+    s.lens = lens;
+}
+
+fn no_picture(c: &mut Canvas, s: &State, r: Rect, large: bool) {
     let file = s.files.get(s.selected);
-    let current = if s.showing_after() { s.after.as_ref() } else { s.before.as_ref().filter(|b| Some(&b.0) == file) };
     let size = if large { 14.0 } else { 12.0 };
-    match current.map(|b| &b.2) {
-        Some(Some(shot)) => {
-            c.rounded_picture(if large { &shot.large } else { &shot.small }, r, small_radius(c));
-        }
-        Some(None) => c.text("No preview", r, Regular, size, Center, c.t.ink(FAINT)),
-        None => {
-            let facts = file.and_then(|f| s.facts.get(f));
-            if let Some(text) = facts.and_then(|f| f.text.as_ref()).filter(|_| !s.showing_after()) {
-                let inner = r.inset(if large { 24.0 } else { 10.0 }, if large { 20.0 } else { 8.0 });
-                c.fill(r, small_radius(c), c.t.ink(0.04));
-                c.paragraph(text, inner, if large { 13.0 } else { 9.0 }, c.t.ink(DIM));
-            } else {
-                let waits = s.showing_after() || file.and_then(|f| detect(f)).is_some_and(super::gallery::has_picture);
-                let text = if waits { "Loading..." } else { "No preview for this format" };
-                c.text(text, r, Regular, size, Center, c.t.ink(FAINT));
-            }
-        }
+    if let Some(text) = file.and_then(|f| s.facts.get(f)).and_then(|f| f.text.as_ref()) {
+        let inner = r.inset(if large { 24.0 } else { 10.0 }, if large { 20.0 } else { 8.0 });
+        c.fill(r, small_radius(c), c.t.ink(0.04));
+        c.paragraph(text, inner, if large { 13.0 } else { 9.0 }, c.t.ink(DIM));
+        return;
     }
+    let waits = file.and_then(|f| detect(f)).is_some_and(has_picture);
+    let text = match (waits, &s.before) {
+        (true, None) => "Loading...",
+        (true, _) => "No preview",
+        _ => "No preview for this format",
+    };
+    c.text(text, r, Regular, size, Center, c.t.ink(FAINT));
 }
 
-/// The buttons before and after, and the slider for pages and time. Returns the used height.
-fn shot_controls(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, w: f32) -> f32 {
-    let mut used = 0.0;
+/// The slider for pages and time. Returns the used height.
+fn place_slider(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, w: f32) -> f32 {
     let facts = s.files.get(s.selected).and_then(|f| s.facts.get(f));
     let (seconds, pages) = facts.map_or((0.0, 0), |f| (if f.ratio > 0.0 { f.seconds } else { 0.0 }, f.pages));
-    if seconds > 0.2 || pages > 1 {
-        let place = s.place();
-        let (part, text) = if pages > 1 {
-            (place / (pages - 1) as f64, format!("Page {} of {pages}", place as u32 + 1))
-        } else {
-            (place / seconds, format!("{} of {}", clock(place), clock(seconds)))
-        };
-        let text_w = 92.0;
-        slider(c, hits, rect(x + 8.0, y + 13.0, w - text_w - 16.0, 4.0), &[part as f32], Knob::Place);
-        c.text(&text, rect(x + w - text_w, y, text_w, 30.0), Regular, 11.5, Right, c.t.ink(DIM));
-        used += 32.0;
+    if seconds <= 0.2 && pages <= 1 {
+        return 0.0;
     }
-    if s.can_compare() {
-        let after = s.showing_after();
-        let items = [("Before", !after, Hit::After(false)), ("After", after, Hit::After(true))];
-        let wide = segments_width(c, &items);
-        segmented(c, hits, (x + (w - wide) / 2.0).round(), y + used + 2.0, &items);
-        used += 36.0;
-    }
-    used
+    let place = s.place();
+    let (part, now, end) = if pages > 1 {
+        (place / (pages - 1) as f64, format!("{}", place as u32 + 1), format!("of {pages}"))
+    } else {
+        (place / seconds, clock(place), format!("of {}", clock(seconds)))
+    };
+    let end_w = c.measure(&end, Regular, 12.0) + 4.0;
+    c.text(&end, rect(x + w - end_w, y, end_w, 30.0), Regular, 12.0, Right, c.t.ink(DIM));
+    number(c, hits, s, x + w - end_w - 2.0, y + 3.0, &now, Knob::Place, false);
+    let steps = if pages > 1 { pages as i32 - 1 } else { 0 };
+    slider(c, hits, s, rect(x + 8.0, y + 13.0, w - end_w - 74.0, 4.0), &[part as f32], steps, Knob::Place);
+    34.0
 }
 
 /// A line with one or two round handles. `parts` are between 0 and 1.
-pub fn slider(c: &Canvas, hits: &mut Hits, track: Rect, parts: &[f32], knob: Knob) {
+/// With a few steps it shows a mark for each stop, and the handle snaps to them.
+#[allow(clippy::too_many_arguments)]
+pub fn slider(c: &Canvas, hits: &mut Hits, s: &State, track: Rect, parts: &[f32], steps: i32, knob: Knob) {
     let hover = hits.add(rect(track.x - 8.0, track.y - 13.0, track.w + 16.0, 30.0), Hit::Slide(knob));
+    let stops = steps > 0 && track.w / steps as f32 >= 5.0;
+    let mut parts = [parts[0], parts.get(1).copied().unwrap_or(-1.0)];
+    let held = s.held.filter(|h| h.0 == knob);
+    if let Some((_, part)) = held.filter(|_| stops) {
+        parts[s.held_end as usize] = detent(part, steps);
+    }
+    let two = parts[1] >= 0.0;
     c.fill(track, 2.0, c.t.ink(0.16));
     let at = |p: f32| track.x + track.w * p.clamp(0.0, 1.0);
-    let (from, to) = if let [a, b] = parts { (at(*a), at(*b)) } else { (track.x, at(parts[0])) };
-    c.fill(rect(from, track.y, to - from, 4.0), 2.0, c.t.accent);
-    for p in parts {
-        c.circle(at(*p), track.y + 2.0, if hover { 8.0 } else { 7.0 }, c.t.ink.alpha(1.0));
-    }
-}
-
-/// Small buttons in rows, where one is active. Returns the used height.
-fn choices(c: &mut Canvas, hits: &mut Hits, x: f32, y: f32, w: f32, items: &[(String, bool, Hit)]) -> f32 {
-    let (mut left, mut top) = (0.0, 0.0);
-    for (text, active, hit) in items {
-        let wide = c.measure(text, Regular, 12.0) + 18.0;
-        if left > 0.0 && left + wide > w + 0.5 {
-            left = 0.0;
-            top += 32.0;
+    let (from, to) = if two { (at(parts[0]), at(parts[1])) } else { (track.x, at(parts[0])) };
+    c.fill(rect(from, track.y, (to - from).max(0.0), 4.0), 2.0, c.t.accent);
+    if stops {
+        for i in 0..=steps {
+            let x = at(i as f32 / steps as f32);
+            let here = (x - to).abs() < 1.0 || two && (x - from).abs() < 1.0;
+            let passed = x >= from && x <= to;
+            let color = if here { c.t.ink(TEXT) } else if passed { c.t.accent } else { c.t.ink(0.26) };
+            c.fill(rect(x - 0.75, track.y + 12.0, 1.5, if here { 6.0 } else { 4.0 }), 0.75, color);
         }
-        let r = rect(x + left, y + top, wide, 27.0);
-        let hover = hits.add(r, *hit);
-        c.fill(r, small_radius(c), if *active { c.t.accent.alpha(0.42) } else { c.t.ink(if hover { 0.12 } else { 0.06 }) });
-        c.text(text, r, Regular, 12.0, Center, c.t.ink(if *active || hover { TEXT } else { DIM }));
-        left += wide + 5.0;
     }
-    top + 32.0
+    for p in parts.iter().filter(|p| **p >= 0.0) {
+        c.circle(at(*p), track.y + 2.0, if hover || held.is_some() { 8.0 } else { 7.0 }, c.t.ink.alpha(1.0));
+    }
 }
 
-pub fn details_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
-    let h = s.panel_h.clamp(60.0, area.h);
-    let area = rect(area.x, area.y, area.w, h);
-    s.panel_area = area;
-    panel(c, area, 0.05);
-    let view = area.inset(1.0, 1.0);
-    c.clip(view);
-    hits.range = Some((view.y, view.y + view.h));
+/// The number of a slider. A click lets the user type another one. Returns its width.
+#[allow(clippy::too_many_arguments)]
+pub fn number(c: &mut Canvas, hits: &mut Hits, s: &State, right: f32, y: f32, text: &str, knob: Knob, end: bool) -> f32 {
+    if let Some(edit) = s.edit.as_ref().filter(|e| e.knob == knob && e.end == end) {
+        let wide = c.measure(&edit.text, Regular, 12.5);
+        let w = (wide + 16.0).max(46.0);
+        let r = rect(right - w, y, w, 24.0);
+        hits.add(r, Hit::Modal);
+        c.fill(r, 5.0, c.t.ink(0.08));
+        c.stroke(r, 5.0, c.t.accent);
+        let left = r.x + (w - wide) / 2.0;
+        if edit.fresh && !edit.text.is_empty() {
+            c.fill(rect(left - 2.0, y + 4.0, wide + 4.0, 16.0), 2.0, c.t.accent.alpha(0.5));
+        } else if s.caret {
+            c.fill(rect(left + wide + 0.5, y + 5.0, 1.2, 14.0), 0.0, c.t.ink(TEXT));
+        }
+        c.text(&edit.text, rect(left, y, wide + 6.0, 24.0), Regular, 12.5, Left, c.t.ink(TEXT));
+        return w;
+    }
+    let w = c.measure(text, Regular, 12.5) + 12.0;
+    let r = rect(right - w, y, w, 24.0);
+    let hover = hits.add(r, Hit::Edit(knob, end));
+    c.fill(r, 5.0, c.t.ink(if hover { 0.13 } else { 0.055 }));
+    c.text(text, r, Regular, 12.5, Center, c.t.ink(if hover { TEXT } else { DIM + 0.1 }));
+    w
+}
+
+/// Draws the panel over the whole height of the window. A note can cover its lower end.
+pub fn details_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect, covered: f32) {
+    s.panel_area = all;
+    // The same color and opacity as the boxes in the middle.
+    c.fill(all, 0.0, c.t.base.mix(c.t.ink, 0.05).alpha(c.t.panel));
+    if c.t.borders {
+        c.fill(rect(all.x, all.y, 1.0, all.h), 0.0, c.t.ink(0.11));
+    }
+    c.text("Details", rect(all.x + 16.0, 8.0, 90.0, 28.0), Medium, 14.0, Left, c.t.ink(TEXT));
+    let area = rect(all.x, TITLE_HEIGHT, all.w, (all.h - TITLE_HEIGHT - covered).max(1.0));
+    c.clip(area);
+    hits.range = Some((area.y, area.y + area.h));
     let (x, w) = (area.x + 16.0, area.w - 32.0);
     let top = area.y - s.panel_scroll;
     let mut y = top;
-    let divider = |c: &Canvas, y: f32| c.fill(rect(area.x, y, area.w, 1.0), 0.0, c.t.ink(0.08));
+    let divider = |c: &Canvas, y: f32| c.fill(rect(area.x + 1.0, y, area.w - 1.0, 1.0), 0.0, c.t.ink(0.08));
     let title = |c: &mut Canvas, text: &str, y: f32| c.text(text, rect(x, y + 8.0, w, 26.0), Medium, 13.5, Left, c.t.ink(TEXT));
     let pair = |c: &mut Canvas, y: &mut f32, label: &str, value: &str, color: Color| {
         c.text(label, rect(x, *y, 92.0, 22.0), Regular, 12.5, Left, c.t.ink(FAINT + 0.06));
@@ -141,21 +250,24 @@ pub fn details_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect)
         let ratio = facts.as_ref().map_or(1.5, |f| if f.ratio > 0.0 { f.ratio } else { 1.5 });
         let r = rect(x, y, w, (w / ratio).clamp(90.0, 190.0).round());
         let hover = hits.add(r, Hit::Large(true));
-        shot(c, s, r, false);
+        // The large preview covers this one.
+        if !s.large {
+            shot(c, s, hits, r, false);
+        }
         if hover {
             let spot = rect(r.x + r.w - 32.0, r.y + 6.0, 26.0, 26.0);
             c.fill(spot, 6.0, BLACK.alpha(0.6));
             c.icon(glyph::EXPAND, spot, 12.0, WHITE.alpha(0.95));
         }
         y += r.h + 6.0;
-        y += shot_controls(c, s, hits, x, y, w) + 6.0;
+        y += place_slider(c, s, hits, x, y, w) + 6.0;
     }
 
     // Options.
     let controls = s.controls();
     if let Some(target) = s.target.filter(|_| !controls.is_empty()) {
         divider(c, y);
-        title(c, if s.tool.is_some() { "Options".into() } else { format!("{} options", target.name) }.as_str(), y);
+        title(c, &format!("{} options", target.name), y);
         y += 38.0;
         for control in controls {
             y += option(c, s, hits, control, x, y, w);
@@ -166,8 +278,10 @@ pub fn details_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect)
     // Result.
     if y > top {
         divider(c, y);
+        title(c, "Result", y);
+    } else {
+        y -= 34.0;
     }
-    title(c, "Result", y);
     y += 38.0;
     if let Some((level, how)) = s.verdict() {
         let color = c.t.status(if level == Quality::Lossy { WARM } else { GREEN });
@@ -191,7 +305,11 @@ pub fn details_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect)
             pair(c, &mut y, "Expected", &text, color);
         }
     } else {
-        let hint = "Choose a target format to see its options, its quality and the expected size.";
+        let hint = if file.is_some() {
+            "Choose a target format to see its options, its quality and the expected size."
+        } else {
+            "Add a file to see its preview, its options and its details."
+        };
         c.paragraph(hint, rect(x, y, w, 60.0), 12.5, c.t.ink(FAINT));
         y += 54.0;
     }
@@ -223,7 +341,7 @@ pub fn details_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect)
                 y += 20.0;
             }
             y += 8.0;
-        } else if s.facts.contains_key(file) {
+        } else if s.facts.contains_key(file) && matches!(format.cat, Cat::Image | Cat::Video | Cat::Audio) {
             c.text("None found in this file", rect(x, y - 6.0, w, 18.0), Regular, 12.0, Left, c.t.ink(FAINT));
             y += 20.0;
         }
@@ -242,13 +360,10 @@ pub fn details_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect)
 
     hits.range = None;
     c.unclip();
-    // The next paint uses this height.
     let content = (y - top).round();
-    s.panel_changed = content != s.panel_h;
-    s.panel_h = content;
     s.panel_room = (content - area.h).max(0.0);
     let scroll = s.panel_scroll.min(s.panel_room);
-    s.panel_changed |= scroll != s.panel_scroll;
+    s.panel_changed = scroll != s.panel_scroll;
     s.panel_scroll = scroll;
     scroll_bar(c, area, content, scroll);
 }
@@ -257,85 +372,95 @@ pub fn details_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect)
 fn option(c: &mut Canvas, s: &State, hits: &mut Hits, control: Control, x: f32, y: f32, w: f32) -> f32 {
     let o = &s.options;
     let Some(to) = s.target else { return 0.0 };
-    let label = |c: &mut Canvas, text: &str, value: &str| {
-        c.text(text, rect(x, y, w, 22.0), Regular, 12.5, Left, c.t.ink(DIM + 0.15));
-        c.text(value, rect(x, y, w, 22.0), Regular, 12.5, Right, c.t.ink(DIM));
-    };
-    match control {
-        Control::Quality => {
-            let best = match to.id {
-                "webp" | "avif" => "Lossless",
-                _ => "Highest",
-            };
-            let text = if o.quality == 100 { best.into() } else { o.quality.to_string() };
-            label(c, "Quality", &text);
-            slider(c, hits, rect(x + 8.0, y + 36.0, w - 16.0, 4.0), &[(o.quality - 10) as f32 / 90.0], Knob::Quality);
-            return 58.0;
+    let track = rect(x + 8.0, y + 38.0, w - 16.0, 4.0);
+    let knob = Knob::Option(control);
+    let label = |c: &mut Canvas, text: &str| c.text(text, rect(x, y + 1.0, w, 24.0), Regular, 12.5, Left, c.t.ink(DIM + 0.15));
+    if control == Control::Range {
+        let (first, last) = s.range_ends();
+        if last <= first {
+            return 0.0;
         }
-        Control::Range => {
-            let (first, last) = s.range_ends();
-            let (a, b) = o.range.unwrap_or((first, last));
-            if last <= first {
-                return 0.0;
-            }
-            let pages = s.in_pages();
-            let text = match (o.range, pages) {
-                (None, true) => "All".into(),
-                (None, false) => "Whole file".into(),
-                (_, true) if a == b => format!("{a}"),
-                (_, true) => format!("{a} to {b}"),
-                _ => format!("{} to {}", precise(a), precise(b)),
-            };
-            label(c, if pages { "Pages" } else { "Part" }, &text);
-            let part = |v: f64| ((v - first) / (last - first)) as f32;
-            slider(c, hits, rect(x + 8.0, y + 36.0, w - 16.0, 4.0), &[part(a), part(b)], Knob::Range);
-            return 58.0;
-        }
-        _ => {}
+        let (a, b) = o.range.unwrap_or((first, last));
+        let pages = s.in_pages();
+        label(c, if pages { "Pages" } else { "Part" });
+        let text = |v: f64| if pages { format!("{v}") } else { precise(v) };
+        let used = number(c, hits, s, x + w, y + 1.0, &text(b), knob, true);
+        c.text("to", rect(x + w - used - 22.0, y + 1.0, 20.0, 24.0), Regular, 12.0, Center, c.t.ink(FAINT));
+        number(c, hits, s, x + w - used - 24.0, y + 1.0, &text(a), knob, false);
+        let part = |v: f64| ((v - first) / (last - first)) as f32;
+        let steps = if pages { (last - first) as i32 } else { 0 };
+        slider(c, hits, s, track, &[part(a), part(b)], steps, knob);
+        return 64.0;
     }
-    let (name, now) = match control {
-        Control::Side if to.cat == crate::formats::Cat::Image && to.id != "gif" => ("Longest side", o.side),
-        Control::Side => ("Size", o.side),
-        Control::Fps => ("Frames per second", o.fps),
-        Control::Kbps => ("Bit rate (kbps)", o.kbps),
-        Control::Dpi => ("Pixels per inch", o.dpi),
-        Control::Cut => ("Save", (o.cut == Cut::Range) as u32),
-        _ => ("Keep each file under", o.limit),
+    let now = o.get(control);
+    let (name, zero) = match control {
+        Control::Quality => ("Quality", ""),
+        Control::Side if to.cat == Cat::Image && to.id != "gif" => ("Longest side", "Original"),
+        Control::Side => ("Size", "Original"),
+        Control::Fps => ("Frames per second", "Original"),
+        Control::Kbps => ("Bit rate", "Highest"),
+        Control::Dpi => ("Pixels per inch", ""),
+        _ => ("Keep each file under", "Off"),
     };
-    label(c, name, "");
-    let text = |v: u32| match (control, v) {
-        (Control::Cut, 0) => "Every page".into(),
-        (Control::Cut, _) => "Some pages".into(),
-        (Control::Limit, 0) => "Off".into(),
-        (Control::Limit, v) => format!("{v} MB"),
-        (Control::Side, 0) => "Original".into(),
-        (Control::Side, v) if name == "Size" => format!("{v}p"),
-        (_, 0) if control == Control::Kbps => "Highest".into(),
-        (_, 0) => "Original".into(),
-        (_, v) => v.to_string(),
+    label(c, name);
+    let text = match control {
+        Control::Quality if now == 100 && matches!(to.id, "webp" | "avif") => "Lossless".into(),
+        Control::Quality if now == 100 => "Highest".into(),
+        _ if now == 0 => zero.into(),
+        Control::Side if name == "Size" => format!("{now}p"),
+        Control::Side => format!("{now} px"),
+        Control::Kbps => format!("{now} kbps"),
+        Control::Limit => format!("{now} MB"),
+        _ => now.to_string(),
     };
-    let items: Vec<_> = control.values(to).iter().map(|v| (text(*v), *v == now, Hit::Option(control, *v))).collect();
-    24.0 + choices(c, hits, x, y + 24.0, w, &items) + 4.0
+    number(c, hits, s, x + w, y + 1.0, &text, knob, false);
+    let stops = control.stops(to);
+    if stops.is_empty() {
+        slider(c, hits, s, track, &[(now.max(10) - 10) as f32 / 90.0], 0, knob);
+        return 62.0;
+    }
+    slider(c, hits, s, track, &[place_of(stops, now)], stops.len() as i32 - 1, knob);
+    70.0
 }
 
 /// Time with tenths, for short parts.
-fn precise(seconds: f64) -> String {
+pub fn precise(seconds: f64) -> String {
     let whole = seconds.floor();
     format!("{}.{}", clock(whole), ((seconds - whole) * 10.0) as u32)
 }
 
-/// The selected picture over the whole window.
+/// The selected picture over the whole window, with its zoom.
 pub fn large_preview(c: &mut Canvas, s: &mut State, hits: &mut Hits) {
     let all = rect(0.0, 0.0, c.w, c.h);
     hits.add(rect(0.0, TITLE_HEIGHT, c.w, c.h - TITLE_HEIGHT), Hit::Large(false));
-    c.fill(all, 0.0, c.t.base.mix(BLACK, 0.5).alpha(1.0));
+    c.fill(all, 0.0, c.t.base.mix(BLACK, if c.t.dark() { 0.5 } else { 0.08 }).alpha(1.0));
     let name = s.files.get(s.selected).and_then(|f| f.file_name()).unwrap_or_default().to_string_lossy().into_owned();
     c.text(&name, rect(20.0, 8.0, c.w - 240.0, 28.0), Medium, 14.0, Left, c.t.ink(TEXT));
-    shot(c, s, rect(24.0, TITLE_HEIGHT + 4.0, c.w - 48.0, c.h - TITLE_HEIGHT - 88.0), true);
-    let w = (c.w - 48.0).min(420.0);
-    let place = rect((c.w - w) / 2.0, c.h - 76.0, w, 76.0);
-    hits.add(place, Hit::Modal);
-    shot_controls(c, s, hits, place.x, place.y, w);
+    let edge = if s.files.len() > 1 { 48.0 } else { 24.0 };
+    let w = (c.w - 48.0).min(440.0);
+    let x = ((c.w - w) / 2.0).round();
+    let facts = s.files.get(s.selected).and_then(|f| s.facts.get(f));
+    let moves = facts.is_some_and(|f| f.pages > 1 || f.seconds > 0.2 && f.ratio > 0.0);
+    let height = 12.0 + if moves { 68.0 } else { 34.0 };
+    let bar = rect(x, c.h - height, w, height);
+    shot(c, s, hits, rect(edge, TITLE_HEIGHT + 4.0, c.w - edge * 2.0, bar.y - TITLE_HEIGHT - 14.0), true);
+    hits.add(bar, Hit::Modal);
+    let used = place_slider(c, s, hits, x, bar.y, w);
+
+    // The zoom.
+    let y = bar.y + used;
+    let zoom = s.lens.zoom;
+    let fit = rect(x + w - 44.0, y + 1.0, 44.0, 28.0);
+    let hover = hits.add(fit, Hit::LookZoom(0));
+    c.fill(fit, small_radius(c), c.t.ink(if hover { 0.14 } else { 0.07 }));
+    c.text("Fit", fit, Regular, 12.5, Center, c.t.ink(if zoom > 1.0 || hover { TEXT } else { DIM }));
+    number(c, hits, s, fit.x - 8.0, y + 3.0, &format!("{}%", (zoom * 100.0).round()), Knob::Zoom, false);
+    let plus = fit.x - 8.0 - 56.0 - 28.0;
+    icon_button(c, hits, rect(x, y + 1.0, 28.0, 28.0), glyph::LESS, 11.0, Hit::LookZoom(-1));
+    icon_button(c, hits, rect(plus, y + 1.0, 28.0, 28.0), glyph::ADD, 11.0, Hit::LookZoom(1));
+    let track = rect(x + 42.0, y + 13.0, plus - x - 56.0, 4.0);
+    slider(c, hits, s, track, &[zoom.ln() / MAX_LENS.ln()], 0, Knob::Zoom);
+
     if s.files.len() > 1 {
         for (x, icon, step) in [(6.0, glyph::LEFT, -1), (c.w - 42.0, glyph::RIGHT, 1)] {
             icon_button(c, hits, rect(x, c.h / 2.0 - 24.0, 36.0, 48.0), icon, 16.0, Hit::Step(step));

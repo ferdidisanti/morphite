@@ -145,7 +145,6 @@ fn tile(c: &mut Canvas, s: &State, hits: &mut Hits, i: usize, r: Rect) {
     let cross = rect(r.x + r.w - 28.0, r.y + 4.0, 24.0, 24.0);
     let over_cross = s.running.is_none() && hits.add(cross, Hit::RemoveFile(i));
     let radius = small_radius(c);
-    let held = s.tile_drag.as_ref().is_some_and(|d| d.moved && d.index == i);
 
     let facts = s.facts.get(file);
     if let Some(b) = s.thumbs.get(file).and_then(|t| t.1.as_ref()) {
@@ -163,16 +162,13 @@ fn tile(c: &mut Canvas, s: &State, hits: &mut Hits, i: usize, r: Rect) {
             c.icon(icon, r, (r.h * 0.26).clamp(22.0, 64.0), c.t.ink(FAINT));
         }
     }
-    if i == s.selected || held {
+    if i == s.selected {
         // Two lines, so that the mark shows on any picture.
         c.stroke(rect(r.x - 2.0, r.y - 2.0, r.w + 4.0, r.h + 4.0), radius + 2.0, c.t.accent);
         c.stroke(rect(r.x - 1.0, r.y - 1.0, r.w + 2.0, r.h + 2.0), radius + 1.0, c.t.accent);
     }
 
-    let mut badge = format.map_or(String::new(), |f| f.name.to_string());
-    if s.tool.is_some_and(|t| t.joins()) {
-        badge = format!("{}   {badge}", i + 1);
-    }
+    let badge = format.map_or(String::new(), |f| f.name.to_string());
     let w = c.measure(&badge, Medium, 10.5) + 12.0;
     if w < r.w - 8.0 {
         let place = rect(r.x + 5.0, r.y + 5.0, w, 18.0);

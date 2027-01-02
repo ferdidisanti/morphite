@@ -7,15 +7,18 @@ mod panel;
 mod state;
 mod view;
 
-use crate::engine::options::{Control, Cut, Options, Tool};
+use crate::engine::options::{Control, Options};
 use crate::engine::parts::{self, Part};
 use crate::engine::preview::{self, Guess};
 use crate::engine::{self, Event, setup};
 use crate::formats::{FORMATS, Fmt, detect};
-use crate::settings::{AUTO, Flag, Num, Paint, Settings, ZOOMS, save_recent};
+use crate::keys::{Action, Combo};
+use crate::settings::{AUTO, Flag, Num, Paint, Settings, save_recent};
 use gfx::{Backdrop, Color, Gfx, Look, Rect, Theme};
 use loader::{Got, Loader, Shot, Want};
-use state::{Choice, Drag, Expected, Hit, Knob, Last, Mark, MenuKind, Phase, Setup, State, Status, Task};
+use state::{
+    Choice, Drag, Edit, Expected, Hit, Knob, Last, MAX_LENS, Mark, MenuKind, Phase, Setup, State, Status, Task, parse_number,
+};
 use std::cell::RefCell;
 use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
@@ -35,7 +38,8 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, Result, w};
 
 const SIZE: (f32, f32) = (1120.0, 680.0);
-const MIN_SIZE: (f32, f32) = (600.0, 430.0);
+/// Wide enough for the details panel and the middle.
+const MIN_SIZE: (f32, f32) = (660.0, 430.0);
 const CARET_TIMER: usize = 1;
 /// Waits until the user stops changing options.
 const GUESS_TIMER: usize = 2;
@@ -54,6 +58,8 @@ const WM_SETUP: u32 = WM_APP + 6;
 const WM_LOADED: u32 = WM_APP + 7;
 /// Sent with the expected size. `wparam` is the number of the request. `lparam` owns a boxed `Option<Guess>`.
 const WM_GUESS: u32 = WM_APP + 8;
+/// Sent with the result at full size. `wparam` is the number of the request. `lparam` owns a boxed `Option<Guess>`.
+const WM_FULL: u32 = WM_APP + 9;
 
 /// What a thread that installs or deletes something reports.
 enum News {
@@ -89,8 +95,12 @@ struct Ui {
     hover: [Hit; 2],
     /// The slider that the mouse holds, and its area.
     drag: Option<(Knob, Rect)>,
-    /// True while the mouse holds the second handle of a part.
-    drag_end: bool,
+    /// The options from before the mouse took a slider.
+    old_options: Options,
+    /// Where the mouse took the enlarged picture, and the middle of the view at that time.
+    pan: ((f32, f32), (f32, f32)),
+    /// The estimate that made the last result at full size.
+    full_request: usize,
     loader: Loader,
     /// The number of the last request for an expected size, and how to stop it.
     guess: (usize, Arc<AtomicBool>),
@@ -200,7 +210,7 @@ pub fn run(mode: Mode) -> Result<()> {
         state.see_through = gfx::transparency_on();
         state.setup = match mode {
             Mode::Convert(files) => {
-                open_menu = !files.is_empty() && state.set_files(files);
+                open_menu = !files.is_empty() && state.set_files(files) && state.settings.on(Flag::AskTarget);
                 None
             }
             Mode::Install => Some(Setup::install(setup::install_dir())),
@@ -217,7 +227,9 @@ pub fn run(mode: Mode) -> Result<()> {
             areas: Default::default(),
             hover: Default::default(),
             drag: None,
-            drag_end: false,
+            old_options: Options::default(),
+            pan: Default::default(),
+            full_request: usize::MAX,
             loader: Loader::default(),
             guess: Default::default(),
             glass: None,
@@ -296,8 +308,10 @@ fn redraw(hwnd: HWND) {
     }
 }
 
-fn ctrl_down() -> bool {
-    unsafe { GetKeyState(VK_CONTROL.0 as i32) < 0 }
+/// The pressed key with Ctrl, Alt and Shift.
+fn combo(key: VIRTUAL_KEY) -> Combo {
+    let down = |k: VIRTUAL_KEY| unsafe { GetKeyState(k.0 as i32) < 0 };
+    Combo::new(down(VK_CONTROL), down(VK_MENU), down(VK_SHIFT), key.0)
 }
 
 impl Ui {
@@ -426,6 +440,7 @@ impl Ui {
         let quick = facts.iter().take(40).map(|p| Want::Facts((*p).clone()));
         wants.splice(0..0, quick);
         let window = self.main.0 as usize;
+        self.full_result();
         self.loader.want(wants, move |want, got| unsafe {
             let raw = Box::into_raw(Box::new((want, got)));
             if PostMessageW(Some(HWND(window as _)), WM_LOADED, WPARAM(0), LPARAM(raw as isize)).is_err() {
@@ -449,6 +464,9 @@ impl Ui {
             }
             (Want::Shot(path, place, true), Got::Shot(shot)) if s.made.get(s.selected) == Some(&Some(path.clone())) => {
                 s.after = Some((path, place, shot));
+            }
+            (Want::Full(path, place, after), Got::Full(picture)) if s.large => {
+                s.full[after as usize] = Some((path, place, picture));
             }
             _ => {}
         }
@@ -486,21 +504,41 @@ impl Ui {
         let (window, request) = (self.main.0 as usize, self.guess.0);
         let mut files = self.state.files.clone();
         // The right panel shows how the selected file will look.
-        if !plan.tool.is_some_and(Tool::joins) {
-            let last = files.len() - 1;
-            files.swap(0, self.state.selected.min(last));
+        let last = files.len() - 1;
+        files.swap(0, self.state.selected.min(last));
+        make_guess(window, WM_GUESS, request, files, plan, loader::LARGE, cancel);
+    }
+
+    /// Converts the selected file again for the zoom, this time with all pixels of the result.
+    fn full_result(&mut self) {
+        let s = &self.state;
+        let made = s.made.get(s.selected).is_some_and(Option::is_some);
+        if !s.need_full || made || !panel::shrunk(&s.after) || s.full[1].is_some() || self.full_request == self.guess.0 {
+            return;
         }
-        GUESSING.fetch_add(1, Ordering::Relaxed);
-        std::thread::spawn(move || unsafe {
-            setup::enter_worker_thread();
-            let work = || preview::guess(&files, &plan, loader::LARGE, &cancel);
-            let guess = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or(None);
-            GUESSING.fetch_sub(1, Ordering::Relaxed);
-            let raw = Box::into_raw(Box::new(guess));
-            if PostMessageW(Some(HWND(window as _)), WM_GUESS, WPARAM(request), LPARAM(raw as isize)).is_err() {
-                drop(Box::from_raw(raw));
-            }
-        });
+        let (Some(plan), Some(file)) = (self.plan(), s.files.get(s.selected).cloned()) else { return };
+        self.full_request = self.guess.0;
+        let window = self.main.0 as usize;
+        make_guess(window, WM_FULL, self.guess.0, vec![file], plan, loader::FULL, self.guess.1.clone());
+    }
+
+    fn got_full_result(&mut self, request: usize, guess: Option<Guess>) {
+        if request == self.guess.0 && self.state.large {
+            self.state.full[1] = Some((PathBuf::new(), 0.0, guess.and_then(|g| g.after)));
+            redraw(self.main);
+        }
+    }
+
+    fn show_large(&mut self, on: bool) {
+        let s = &mut self.state;
+        s.large = on && !s.files.is_empty();
+        if !s.large {
+            s.lens.zoom = 1.0;
+            s.full = [None, None];
+            s.need_full = false;
+            self.full_request = usize::MAX;
+        }
+        self.redraw();
     }
 
     fn guessed(&mut self, request: usize, guess: Option<Guess>) {
@@ -509,16 +547,14 @@ impl Ui {
         }
         let s = &mut self.state;
         s.expected = guess.as_ref().map_or(Expected::Unknown, |g| Expected::About(g.bytes));
-        if let Some(after) = guess.and_then(|g| g.after) {
-            s.after = Some((PathBuf::new(), 0.0, Some(Shot::new(after))));
-        }
+        s.after = guess.and_then(|g| g.after).map(|after| (PathBuf::new(), 0.0, Some(Shot::new(after))));
         redraw(self.main);
     }
 
     /// What the user chose, or nothing without a target.
     fn plan(&self) -> Option<engine::Plan> {
         let s = &self.state;
-        Some(engine::Plan { to: s.target?, tool: s.tool, options: s.active_options(), settings: s.settings.clone() })
+        Some(engine::Plan { to: s.target?, options: s.active_options(), settings: s.settings.clone() })
     }
 
     /// Call this after a change of the options.
@@ -531,7 +567,8 @@ impl Ui {
             s.results.clear();
             s.status = Status::Idle;
         }
-        s.after = None;
+        // The old estimate stays visible until the new one is ready.
+        s.full[1] = None;
         self.guess_soon();
         self.redraw();
     }
@@ -550,14 +587,6 @@ impl Ui {
 
     fn step_file(&mut self, step: i32) {
         self.select_file((self.state.selected as i32 + step).max(0) as usize);
-    }
-
-    fn choose_tool(&mut self, tool: Option<Tool>) {
-        if self.state.running.is_none() {
-            self.state.set_tool(tool);
-            self.refresh_disk();
-            self.guess_soon();
-        }
     }
 
     fn paint_popup(&mut self) {
@@ -668,7 +697,7 @@ impl Ui {
         self.refresh_disk();
         self.guess_soon();
         // The obvious next step is to pick the target, so open that menu.
-        if any && self.state.target.is_none() {
+        if any && self.state.target.is_none() && self.state.settings.on(Flag::AskTarget) {
             self.show_menu(MenuKind::Target);
         }
         self.redraw();
@@ -727,14 +756,6 @@ impl Ui {
     }
 
     fn hold(&mut self, hit: Hit, lparam: LPARAM) -> bool {
-        if let Hit::File(index) = hit {
-            self.hide_menu();
-            self.select_file(index);
-            if self.state.running.is_none() {
-                self.state.tile_drag = Some(Drag { index, from: self.point(lparam), moved: false });
-            }
-            return true;
-        }
         let Hit::Folder(index) = hit else { return false };
         self.hide_menu();
         self.state.folder_drag = Some(Drag { index, from: self.point(lparam), moved: false });
@@ -765,35 +786,7 @@ impl Ui {
         redraw(self.main);
     }
 
-    /// Moves the held file to the place under the mouse.
-    fn drag_tile(&mut self, lparam: LPARAM) {
-        let (x, y) = self.point(lparam);
-        let Some(drag) = &mut self.state.tile_drag else { return };
-        drag.moved |= (x - drag.from.0).abs() > 6.0 || (y - drag.from.1).abs() > 6.0;
-        if !drag.moved {
-            return;
-        }
-        let index = drag.index;
-        let place = |n: usize| self.areas[0].iter().find(|a| a.1 == Hit::File(n)).map(|a| a.0);
-        let over = (0..self.state.files.len()).filter_map(|n| Some((n, place(n)?))).find(|(_, r)| r.contains(x, y));
-        if let Some((to, r)) = over.filter(|o| o.0 != index) {
-            // In the same row the mouse must pass the middle. Otherwise two pictures swap forever.
-            let other_row = place(index).is_none_or(|own| (own.y - r.y).abs() > 2.0);
-            if other_row || (to > index) == (x > r.x + r.w / 2.0) {
-                self.state.move_file(index, to);
-                if let Some(drag) = &mut self.state.tile_drag {
-                    drag.index = to;
-                }
-                self.paint_main();
-            }
-        }
-        redraw(self.main);
-    }
-
     fn drop_held(&mut self) {
-        if self.state.tile_drag.take().is_some() {
-            redraw(self.main);
-        }
         if let Some(drag) = self.state.folder_drag.take() {
             if drag.moved {
                 self.save_settings();
@@ -964,80 +957,213 @@ impl Ui {
     }
 
     fn zoom(&mut self, step: i32) {
+        if self.state.large {
+            return self.zoom_look(step);
+        }
         let now = self.state.settings.num(Num::Zoom);
+        let size = Num::Zoom.range().step;
         let next = match step {
-            1 => ZOOMS.into_iter().find(|z| *z > now),
-            -1 => ZOOMS.into_iter().rev().find(|z| *z < now),
-            _ => Some(100),
+            1 => (now / size + 1) * size,
+            -1 => (now - 1) / size * size,
+            _ => 100,
         };
-        if let Some(next) = next {
-            self.hide_menu();
-            self.state.settings.set_num(Num::Zoom, next);
-            self.save_settings();
-        }
+        self.hide_menu();
+        self.set_zoom(next);
     }
 
-    fn slide(&mut self, lparam: LPARAM) {
-        let Some((knob, r)) = self.drag else { return };
-        // The area is 8 wider than the track on both sides.
-        let x = lparam.0 as i16 as f32 / scale(self.main);
-        let part = ((x - r.x - 8.0) / (r.w - 16.0)).clamp(0.0, 1.0);
-        let Knob::Num(num) = knob else { return self.slide_option(knob, part as f64) };
-        let range = num.range();
-        let value = range.min + (part * (range.max - range.min) as f32).round() as i32;
-        if value != self.state.settings.num(num) {
-            self.state.settings.set_num(num, value);
-            self.apply();
-        }
+    fn zoom_look(&mut self, step: i32) {
+        let lens = &mut self.state.lens;
+        let next = match step {
+            0 => 1.0,
+            _ => lens.zoom * 1.5f32.powi(step),
+        };
+        lens.zoom_to(next, None);
+        redraw(self.main);
     }
 
-    /// Moves a slider of the right panel. `part` is between 0 and 1.
-    fn slide_option(&mut self, knob: Knob, part: f64) {
-        let s = &mut self.state;
-        let (first, last) = s.range_ends();
-        let pages = s.in_pages();
-        let value = first + part * (last - first);
-        let value = if pages { value.round() } else { (value * 10.0).round() / 10.0 };
-        match knob {
-            Knob::Quality => s.options.quality = 10 + (part * 90.0).round() as u32,
-            Knob::Place => s.chosen_place = Some(if pages { value - 1.0 } else { value.min((last - 0.1).max(0.0)) }),
-            Knob::Range => {
-                let (mut a, mut b) = s.options.range.unwrap_or((first, last));
-                let least = if pages { 0.0 } else { 0.1 };
-                if self.drag_end {
-                    b = value.max(a + least).min(last);
-                } else {
-                    a = value.min(b - least).max(first);
-                }
-                let now = if self.drag_end { b } else { a };
-                s.options.range = (a > first || b < last).then_some((a, b));
-                s.chosen_place = Some(if pages { now - 1.0 } else { now.min((last - 0.1).max(0.0)) });
+    fn set_zoom(&mut self, percent: i32) {
+        self.state.settings.set_num(Num::Zoom, percent);
+        self.save_settings();
+        // A larger zoom needs a larger window.
+        unsafe {
+            if IsZoomed(self.main).as_bool() {
+                return;
             }
-            Knob::Num(_) => {}
+            let (k, area, mut r) = (scale(self.main), work_area(self.main), RECT::default());
+            let _ = GetWindowRect(self.main, &mut r);
+            let w = ((MIN_SIZE.0 * k) as i32).max(r.right - r.left).min(area.right - area.left);
+            let h = ((MIN_SIZE.1 * k) as i32).max(r.bottom - r.top).min(area.bottom - area.top);
+            if (w, h) != (r.right - r.left, r.bottom - r.top) {
+                let (x, y) = (r.left.min(area.right - w).max(area.left), r.top.min(area.bottom - h).max(area.top));
+                let _ = SetWindowPos(self.main, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+        }
+    }
+
+    /// Opens the field next to a slider. The old number is selected, so the first key replaces it.
+    fn start_edit(&mut self, knob: Knob, end: bool) {
+        let s = &mut self.state;
+        if s.running.is_some() && matches!(knob, Knob::Option(_)) {
+            return;
+        }
+        let (first, last) = s.range_ends();
+        let text = match knob {
+            Knob::Num(num) => s.settings.num(num).to_string(),
+            Knob::Option(Control::Range) => {
+                let (a, b) = s.options.range.unwrap_or((first, last));
+                let v = if end { b } else { a };
+                if s.in_pages() { v.to_string() } else { panel::precise(v) }
+            }
+            Knob::Option(control) => Some(s.options.get(control)).filter(|v| *v > 0).map_or(String::new(), |v| v.to_string()),
+            Knob::Place if s.in_pages() => (s.place() + 1.0).to_string(),
+            Knob::Place => panel::precise(s.place()),
+            Knob::Zoom => (s.lens.zoom * 100.0).round().to_string(),
+            Knob::Split | Knob::Pan => return,
+        };
+        s.edit = Some(Edit { knob, end, text, fresh: true });
+        s.caret = true;
+        unsafe {
+            SetTimer(Some(self.main), CARET_TIMER, GetCaretBlinkTime().clamp(200, 2000), None);
         }
         redraw(self.main);
     }
 
+    /// Takes the typed number. Numbers outside the range become the nearest one inside.
+    fn commit_edit(&mut self) {
+        let Some(edit) = self.state.edit.take() else { return };
+        redraw(self.main);
+        let Some(value) = parse_number(&edit.text).filter(|_| !edit.fresh) else { return };
+        let s = &mut self.state;
+        let whole = value.round().clamp(0.0, 1e6);
+        let (first, last) = s.range_ends();
+        let pages = s.in_pages();
+        match edit.knob {
+            Knob::Num(Num::Zoom) => self.set_zoom(whole as i32),
+            Knob::Num(num) => {
+                s.settings.set_num(num, whole as i32);
+                self.save_settings();
+            }
+            Knob::Option(Control::Range) => {
+                self.set_end(edit.end, if pages { whole } else { value });
+                self.options_changed();
+            }
+            Knob::Option(control) => {
+                let Some(to) = s.target else { return };
+                let (low, high) = control.limits();
+                let zero = whole == 0.0 && control.stops(to).contains(&0);
+                s.options.set(control, if zero { 0 } else { (whole as u32).clamp(low, high) });
+                self.options_changed();
+            }
+            Knob::Place if pages => s.chosen_place = Some(whole.clamp(1.0, last) - 1.0),
+            Knob::Place => s.chosen_place = Some(value.clamp(first, (last - 0.1).max(0.0))),
+            Knob::Zoom => s.lens.zoom_to(value as f32 / 100.0, None),
+            Knob::Split | Knob::Pan => {}
+        }
+    }
+
+    /// Moves the start or the end of the chosen part.
+    fn set_end(&mut self, end: bool, value: f64) {
+        let s = &mut self.state;
+        let (first, last) = s.range_ends();
+        let pages = s.in_pages();
+        let (mut a, mut b) = s.options.range.unwrap_or((first, last));
+        let least = if pages { 0.0 } else { 0.1 };
+        if end {
+            b = value.max(a + least).min(last);
+        } else {
+            a = value.min(b - least).max(first);
+        }
+        let now = if end { b } else { a };
+        s.options.range = (a > first || b < last).then_some((a, b));
+        // At the exact end there is no frame to show.
+        let frame = if end { 0.2 } else { 0.0 };
+        s.chosen_place = Some(if pages { now - 1.0 } else { (now - frame).clamp(first, (last - 0.1).max(first)) });
+    }
+
+    /// Moves what the mouse holds.
+    fn slide(&mut self, lparam: LPARAM) {
+        let Some((knob, r)) = self.drag else { return };
+        let (x, y) = self.point(lparam);
+        let s = &mut self.state;
+        redraw(self.main);
+        match knob {
+            Knob::Split => return s.lens.split = ((x - s.lens.shown.x) / s.lens.shown.w.max(1.0)).clamp(0.0, 1.0),
+            Knob::Pan => {
+                let (from, center) = self.pan;
+                let p = s.lens.place;
+                return s.lens.center = (center.0 - (x - from.0) / p.w, center.1 - (y - from.1) / p.h);
+            }
+            _ => {}
+        }
+        // The area is 8 wider than the track on both sides.
+        let part = ((x - r.x - 8.0) / (r.w - 16.0)).clamp(0.0, 1.0);
+        s.held = Some((knob, part));
+        let (first, last) = s.range_ends();
+        let pages = s.in_pages();
+        let place = first + part as f64 * (last - first);
+        let place = if pages { place.round() } else { (place * 10.0).round() / 10.0 };
+        match knob {
+            Knob::Num(num) => {
+                let range = num.range();
+                let value = range.min + (part * range.steps() as f32).round() as i32 * range.step;
+                if num == Num::Zoom {
+                    // Applied later. Now it would move the slider away from the mouse.
+                    s.next_zoom = Some(value);
+                } else if value != s.settings.num(num) {
+                    s.settings.set_num(num, value);
+                    self.apply();
+                }
+            }
+            Knob::Option(Control::Range) => {
+                let end = s.held_end;
+                self.set_end(end, place);
+            }
+            Knob::Option(Control::Quality) => s.options.quality = 10 + (part * 90.0).round() as u32,
+            Knob::Option(control) => {
+                let Some(stops) = s.target.map(|t| control.stops(t)).filter(|l| !l.is_empty()) else { return };
+                s.options.set(control, stops[(part * (stops.len() - 1) as f32).round() as usize]);
+            }
+            Knob::Place => s.chosen_place = Some(if pages { place - 1.0 } else { place.min((last - 0.1).max(0.0)) }),
+            Knob::Zoom => s.lens.zoom_to(MAX_LENS.powf(part), None),
+            Knob::Split | Knob::Pan => {}
+        }
+    }
+
     fn end_slide(&mut self) {
-        match self.drag.take() {
-            Some((Knob::Num(_), _)) => self.save_settings(),
-            Some((Knob::Quality | Knob::Range, _)) => self.options_changed(),
+        let Some((knob, _)) = self.drag.take() else { return };
+        self.state.held = None;
+        redraw(self.main);
+        match knob {
+            Knob::Num(Num::Zoom) => {
+                if let Some(zoom) = self.state.next_zoom.take() {
+                    self.set_zoom(zoom);
+                }
+            }
+            Knob::Num(_) => self.save_settings(),
+            Knob::Option(_) if self.state.options != self.old_options => self.options_changed(),
             _ => {}
         }
     }
 
     fn hold_slider(&mut self, knob: Knob, lparam: LPARAM) {
         self.hide_menu();
-        if knob != Knob::Place && self.state.running.is_some() && !matches!(knob, Knob::Num(_)) {
+        if matches!(knob, Knob::Option(_)) && self.state.running.is_some() {
             return;
         }
-        self.drag = self.areas[0].iter().rev().find(|a| a.1 == Hit::Slide(knob)).map(|a| (knob, a.0));
-        if let (Knob::Range, Some((_, r))) = (knob, self.drag) {
+        let hit = if knob == Knob::Pan { Hit::Look } else { Hit::Slide(knob) };
+        self.drag = self.areas[0].iter().rev().find(|a| a.1 == hit).map(|a| (knob, a.0));
+        self.old_options = self.state.options;
+        self.pan = (self.point(lparam), self.state.lens.center);
+        self.state.held_end = false;
+        if knob == Knob::Split {
+            self.state.held = Some((knob, 0.0));
+        }
+        if let (Knob::Option(Control::Range), Some((_, r))) = (knob, self.drag) {
             // The mouse takes the nearest handle.
             let (first, last) = self.state.range_ends();
             let (a, b) = self.state.options.range.unwrap_or((first, last));
             let at = first + ((self.point(lparam).0 - r.x - 8.0) / (r.w - 16.0)) as f64 * (last - first);
-            self.drag_end = if a == b { at > a } else { (at - a).abs() > (at - b).abs() };
+            self.state.held_end = if a == b { at > a } else { (at - a).abs() > (at - b).abs() };
         }
         self.slide(lparam);
     }
@@ -1063,40 +1189,21 @@ impl Ui {
                 self.window_command(if maximized { SC_RESTORE } else { SC_MAXIMIZE });
             }
             // A click on an open menu's button closes it.
-            Hit::Source if self.state.tool.is_some() => {
-                return self.state.running.is_none().then_some(Later::PickFiles(None));
-            }
             Hit::Source if open != Some(MenuKind::Source) => self.show_menu(MenuKind::Source),
             Hit::Target if open != Some(MenuKind::Target) => self.show_menu(MenuKind::Target),
             Hit::Fonts if open != Some(MenuKind::Font) => self.show_menu(MenuKind::Font),
             Hit::Source | Hit::Target | Hit::Fonts => {}
             Hit::Settings(page) => self.open_page(page),
             Hit::CloseSettings => self.state.page = None,
-            Hit::Modal | Hit::File(_) => {}
+            Hit::Modal | Hit::Look => {}
+            Hit::File(i) => self.select_file(i),
+            Hit::Edit(knob, end) => self.start_edit(knob, end),
+            Hit::Record(action) => self.state.recording = Some(action).filter(|a| self.state.recording != Some(*a)),
+            Hit::LookZoom(step) => self.zoom_look(step),
+            Hit::Forget(i) => self.state.forget(i),
             Hit::New => self.new_conversion(),
-            Hit::Tool(tool) => self.choose_tool(Some(tool).filter(|t| self.state.tool != Some(*t))),
-            Hit::Option(control, value) if self.state.running.is_none() => {
-                let o = &mut self.state.options;
-                match control {
-                    Control::Side => o.side = value,
-                    Control::Fps => o.fps = value,
-                    Control::Kbps => o.kbps = value,
-                    Control::Dpi => o.dpi = value,
-                    Control::Limit => o.limit = value,
-                    Control::Cut => o.cut = if value == 0 { Cut::Pages } else { Cut::Range },
-                    Control::Quality | Control::Range => {}
-                }
-                self.options_changed();
-            }
-            Hit::Option(..) => {}
-            Hit::After(on) => self.state.show_after = on,
-            Hit::Large(on) => self.state.large = on,
+            Hit::Large(on) => self.show_large(on),
             Hit::Step(step) => self.step_file(step),
-            Hit::Quick(i) => {
-                if let Some(fmt) = self.state.favorites().get(i).copied().filter(|f| self.state.fits(f)) {
-                    self.set_target(fmt);
-                }
-            }
             Hit::Recent(i) => {
                 let path = self.state.recent.get(i).map(|r| r.path.clone())?;
                 if path.exists() {
@@ -1143,7 +1250,17 @@ impl Ui {
                 self.save_settings();
             }
             Hit::Toggle(flag) => {
-                let on = !self.state.settings.on(flag);
+                let mut on = !self.state.settings.on(flag);
+                let mut client = RECT::default();
+                unsafe {
+                    let _ = GetClientRect(self.main, &mut client);
+                }
+                // In a narrow window the two sides take turns.
+                let narrow = (client.right as f32) < view::BOTH * scale(self.main);
+                if flag == Flag::Sidebar && narrow && self.state.side_w == 0.0 {
+                    on = true;
+                    self.state.settings.set_flag(Flag::Panel, false);
+                }
                 self.state.settings.set_flag(flag, on);
                 if flag == Flag::Remember {
                     save_recent(if on { &self.state.recent } else { &[] });
@@ -1249,7 +1366,10 @@ impl Ui {
     fn new_conversion(&mut self) {
         if self.state.running.is_none() {
             self.state.set_files(vec![]);
-            self.choose_tool(None);
+            self.state.target = None;
+            self.state.options = Options::default();
+            self.refresh_disk();
+            self.guess_soon();
         }
     }
 
@@ -1261,82 +1381,138 @@ impl Ui {
                 _ => None,
             };
         }
-        let ctrl = ctrl_down();
-        let in_menu = self.state.menu.is_some();
+        if matches!(key, VK_CONTROL | VK_SHIFT | VK_MENU | VK_LWIN | VK_RWIN | VK_CAPITAL) {
+            return None;
+        }
+        let pressed = combo(key);
+        if let Some(action) = self.state.recording {
+            self.record(action, pressed);
+            return None;
+        }
+        if self.state.edit.is_some() {
+            match key {
+                VK_RETURN | VK_TAB => self.commit_edit(),
+                VK_ESCAPE => {
+                    self.state.edit = None;
+                    redraw(self.main);
+                }
+                _ => {}
+            }
+            return None;
+        }
+        let (found, row) = self.state.settings.keys.find(pressed).map_or((None, 0), |(a, row)| (Some(a), row));
+        let bare = !pressed.ctrl && !pressed.alt;
+        if self.state.menu.is_some() {
+            let chosen = self.state.menu.as_ref().map_or(0, |m| m.selected);
+            let back = Combo { shift: false, ..pressed };
+            let tab = |c| self.state.settings.keys.find(c).is_some_and(|f| f.0 == Action::NextTab);
+            match key {
+                VK_ESCAPE => self.hide_menu(),
+                VK_RETURN => return self.choose(chosen),
+                VK_UP | VK_DOWN => {
+                    self.state.edit_menu(|m| m.selected = if key == VK_UP { chosen.saturating_sub(1) } else { chosen + 1 });
+                    self.state.keep_visible();
+                    redraw(self.popup);
+                }
+                _ if tab(pressed) => return self.next_tab(false),
+                _ if tab(back) => return self.next_tab(true),
+                _ if found == Some(Action::PickRow) => return self.choose(row),
+                // Keys without Ctrl or Alt type into the search field.
+                _ if !bare || (0x70..=0x87).contains(&key.0) => return self.act(found?),
+                _ => {}
+            }
+            return None;
+        }
         match key {
-            VK_ESCAPE if in_menu => self.hide_menu(),
             VK_ESCAPE if self.state.page.is_some() => {
                 self.state.page = None;
                 self.redraw();
             }
-            VK_ESCAPE if self.state.large => {
-                self.state.large = false;
-                self.redraw();
-            }
-            VK_ESCAPE => self.stop(),
-            VK_O if ctrl && self.state.running.is_none() => {
-                self.hide_menu();
-                return Some(Later::PickFiles(None));
-            }
-            VK_N if ctrl => {
-                self.hide_menu();
-                self.new_conversion();
-                self.redraw();
-            }
-            VK_B if ctrl => return self.click(0, Hit::Toggle(Flag::Sidebar)),
-            VK_OEM_PLUS | VK_ADD if ctrl => self.zoom(1),
-            VK_OEM_MINUS | VK_SUBTRACT if ctrl => self.zoom(-1),
-            VK_0 | VK_NUMPAD0 if ctrl => self.zoom(0),
-            VK_K if ctrl => self.show_menu(MenuKind::Target),
-            VK_OEM_COMMA if ctrl => self.open_page(0),
-            VK_RETURN if in_menu => {
-                let row = self.state.menu.as_ref().map_or(0, |m| m.selected);
-                return self.choose(row);
-            }
-            _ if in_menu => return self.menu_key(key, ctrl),
+            VK_ESCAPE if self.state.large => self.show_large(false),
             VK_UP | VK_DOWN if self.state.page.is_some() => {
                 let count = view::PAGES.len();
                 let step = if key == VK_UP { count - 1 } else { 1 };
                 self.open_page((self.state.page.unwrap_or(0) + step) % count);
             }
-            VK_RETURN if self.state.page.is_none() => self.start(),
-            VK_SPACE if self.state.page.is_none() && !self.state.files.is_empty() => {
-                self.state.large = !self.state.large;
-                self.redraw();
-            }
-            VK_LEFT if self.state.page.is_none() => self.step_file(-1),
-            VK_RIGHT if self.state.page.is_none() => self.step_file(1),
-            VK_DELETE if self.state.page.is_none() && self.state.running.is_none() => {
-                return self.click(0, Hit::RemoveFile(self.state.selected));
-            }
+            _ if found.is_some() => return self.act(found?),
+            VK_OEM_PLUS | VK_ADD if self.state.large => self.zoom_look(1),
+            VK_OEM_MINUS | VK_SUBTRACT if self.state.large => self.zoom_look(-1),
+            VK_0 | VK_NUMPAD0 if self.state.large => self.zoom_look(0),
             _ => {}
         }
         None
     }
 
-    fn menu_key(&mut self, key: VIRTUAL_KEY, ctrl: bool) -> Option<Later> {
-        match key {
-            VK_DOWN => self.state.edit_menu(|m| m.selected += 1),
-            VK_UP => self.state.edit_menu(|m| m.selected = m.selected.saturating_sub(1)),
-            VK_TAB => {
-                let back = unsafe { GetKeyState(VK_SHIFT.0 as i32) < 0 };
-                let menu = self.state.menu.as_ref().filter(|m| !matches!(m.kind, MenuKind::Font | MenuKind::Folder))?;
-                let count = 1 + crate::formats::Cat::ALL.len();
-                let step = if back { count - 1 } else { 1 };
-                let next = (1..=count)
-                    .map(|n| (menu.tab + n * step) % count)
-                    .find(|t| !self.state.rows_of(menu, *t).is_empty())?;
-                return self.click(1, Hit::Tab(next));
+    /// Runs a shortcut.
+    fn act(&mut self, action: Action) -> Option<Later> {
+        let (free, idle) = (self.state.page.is_none(), self.state.running.is_none());
+        match action {
+            Action::ChooseFiles if idle => {
+                self.hide_menu();
+                return Some(Later::PickFiles(None));
             }
-            VIRTUAL_KEY(n @ 0x31..=0x39) if ctrl => return self.choose(n as usize - 0x31),
-            _ => return None,
+            Action::ChooseTarget => self.show_menu(MenuKind::Target),
+            Action::Convert if free => self.start(),
+            Action::Cancel => self.stop(),
+            Action::Preview if free => self.show_large(!self.state.large),
+            Action::Previous if free => self.step_file(-1),
+            Action::Next if free => self.step_file(1),
+            Action::Remove if free && idle => return self.click(0, Hit::RemoveFile(self.state.selected)),
+            Action::New => return self.click(0, Hit::New),
+            Action::Settings => self.open_page(0),
+            Action::Sidebar => return self.click(0, Hit::Toggle(Flag::Sidebar)),
+            Action::Details => return self.click(0, Hit::Toggle(Flag::Panel)),
+            Action::ZoomIn => self.zoom(1),
+            Action::ZoomOut => self.zoom(-1),
+            Action::ZoomReset => self.zoom(0),
+            _ => {}
         }
-        self.state.keep_visible();
-        redraw(self.popup);
         None
     }
 
+    /// Gives the pressed keys to an action.
+    fn record(&mut self, action: Action, pressed: Combo) {
+        let escape = pressed.key == VK_ESCAPE.0 && !pressed.ctrl && !pressed.alt && !pressed.shift;
+        if escape && action != Action::Cancel {
+            self.state.recording = None;
+            return redraw(self.main);
+        }
+        match self.state.settings.keys.set(action, pressed) {
+            Ok(lost) => {
+                self.state.recording = None;
+                self.state.key_note = lost.map(|title| (action, format!("Taken from: {title}")));
+                self.save_settings();
+            }
+            Err(problem) => self.state.key_note = Some((action, problem.into())),
+        }
+        redraw(self.main);
+    }
+
+    /// Goes to the next category of the menu that has formats.
+    fn next_tab(&mut self, back: bool) -> Option<Later> {
+        let menu = self.state.menu.as_ref().filter(|m| !matches!(m.kind, MenuKind::Font | MenuKind::Folder))?;
+        let count = 1 + crate::formats::Cat::ALL.len();
+        let step = if back { count - 1 } else { 1 };
+        let next = (1..=count).map(|n| (menu.tab + n * step) % count).find(|t| !self.state.rows_of(menu, *t).is_empty())?;
+        self.click(1, Hit::Tab(next))
+    }
+
     fn type_char(&mut self, c: char) {
+        if let Some(edit) = &mut self.state.edit {
+            if c != '\u{8}' && !(c.is_ascii_digit() || ".,:".contains(c)) {
+                return;
+            }
+            if std::mem::take(&mut edit.fresh) {
+                edit.text.clear();
+            }
+            if c == '\u{8}' {
+                edit.text.pop();
+            } else if edit.text.len() < 9 {
+                edit.text.push(c);
+            }
+            self.state.caret = true;
+            return redraw(self.main);
+        }
         if self.state.menu.is_none() || (c.is_control() && c != '\u{8}') {
             return;
         }
@@ -1357,18 +1533,18 @@ impl Ui {
         let Some(plan) = self.plan().filter(|_| self.state.can_start()) else { return };
         self.guess.1.store(true, Ordering::Relaxed);
         self.guess.0 += 1;
-        let same = plan.tool.is_none();
         let to = plan.to;
         // Files of a mixed selection that already have the target format need no work.
         let state = &mut self.state;
-        state.batch = (0..state.files.len()).filter(|i| !same || detect(&state.files[*i]) != Some(to)).collect();
+        state.batch = (0..state.files.len()).filter(|i| detect(&state.files[*i]) != Some(to)).collect();
         state.marks.fill(Mark::Waiting);
         state.last = None;
         state.made.fill(None);
         state.after = None;
+        state.full[1] = None;
         let before = state.batch.iter().filter_map(|i| state.sizes.get(*i)).sum();
         let files: Vec<PathBuf> = state.batch.iter().map(|i| state.files[*i].clone()).collect();
-        let total = if plan.tool.is_some_and(Tool::joins) { 1 } else { files.len() };
+        let total = files.len();
         let cancel = Arc::new(AtomicBool::new(false));
         self.state.running = Some(cancel.clone());
         self.state.results.clear();
@@ -1413,11 +1589,8 @@ impl Ui {
         let i = self.state.batch.get(i).copied().unwrap_or(0);
         let mark = if result.is_ok() { Mark::Done } else { Mark::Failed };
         let made = result.as_ref().ok().and_then(|o| o.files.first().cloned());
-        let whole = self.state.tool.is_some_and(Tool::joins);
-        for n in if whole { 0..self.state.files.len() } else { i..i + 1 } {
-            if let (Some(m), Some(slot)) = (self.state.marks.get_mut(n), self.state.made.get_mut(n)) {
-                (*m, *slot) = (mark, made.clone());
-            }
+        if let (Some(m), Some(slot)) = (self.state.marks.get_mut(i), self.state.made.get_mut(i)) {
+            (*m, *slot) = (mark, made);
         }
         match result {
             Ok(o) => {
@@ -1445,6 +1618,9 @@ impl Ui {
             let after = self.state.results.iter().filter_map(|f| f.metadata().ok()).map(|m| m.len()).sum();
             let seconds = self.started.elapsed().as_secs_f32();
             self.state.last = Some(Last { before: self.before, after, seconds });
+        } else {
+            // The start stopped the estimate.
+            self.guess_soon();
         }
         self.refresh_disk();
         self.redraw();
@@ -1461,18 +1637,28 @@ impl Ui {
     }
 }
 
+/// Converts samples on another thread and sends what it learns to the window.
+fn make_guess(window: usize, message: u32, request: usize, files: Vec<PathBuf>, plan: engine::Plan, look: u32, cancel: Arc<AtomicBool>) {
+    GUESSING.fetch_add(1, Ordering::Relaxed);
+    std::thread::spawn(move || unsafe {
+        setup::enter_worker_thread();
+        let work = || preview::guess(&files, &plan, look, &cancel);
+        let guess = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or(None);
+        GUESSING.fetch_sub(1, Ordering::Relaxed);
+        let raw = Box::into_raw(Box::new(guess));
+        if PostMessageW(Some(HWND(window as _)), message, WPARAM(request), LPARAM(raw as isize)).is_err() {
+            drop(Box::from_raw(raw));
+        }
+    });
+}
+
 /// Runs the part of a click or key press that can open a dialog.
 fn finish(hwnd: HWND, later: Option<Option<Later>>) {
     match later.flatten() {
         None => {}
         Some(Later::PickFiles(fmt)) => {
-            let tool = with(|ui| ui.state.tool).flatten();
             let pattern = match fmt {
                 Some(f) => (f.name, f.exts.to_vec()),
-                None if tool.is_some() => {
-                    let fits = FORMATS.iter().filter(|f| tool.is_some_and(|t| t.accepts(f)));
-                    ("Files for this tool", fits.flat_map(|f| f.exts).copied().collect())
-                }
                 None => ("All formats", FORMATS.iter().flat_map(|f| f.exts).copied().collect()),
             };
             if let Ok(files) = pick(hwnd, Some(pattern), true) {
@@ -1712,7 +1898,12 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                 });
             }
             WM_ACTIVATE if wparam.0 & 0xFFFF == WA_INACTIVE as usize => {
-                with(Ui::hide_menu);
+                with(|ui| {
+                    ui.commit_edit();
+                    ui.state.recording = None;
+                    ui.hide_menu();
+                    ui.redraw();
+                });
             }
             WM_MOUSEMOVE => {
                 with(|ui| {
@@ -1720,8 +1911,6 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                         ui.slide(lparam);
                     } else if ui.state.folder_drag.is_some() {
                         ui.drag_folder(lparam);
-                    } else if ui.state.tile_drag.is_some() {
-                        ui.drag_tile(lparam);
                     } else {
                         ui.mouse_move(0, hwnd, ui.hit(0, lparam));
                     }
@@ -1736,16 +1925,27 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                 with(Ui::hide_menu);
             }
             WM_LBUTTONDOWN => {
-                let held = with(|ui| {
+                let hit = with(|ui| {
                     let hit = ui.hit(0, lparam);
-                    let Hit::Slide(knob) = hit else { return ui.hold(hit, lparam) };
-                    ui.hold_slider(knob, lparam);
-                    true
+                    ui.commit_edit();
+                    if !matches!(hit, Hit::Record(_)) {
+                        ui.state.recording = None;
+                    }
+                    hit
                 });
-                if held == Some(true) {
+                let held = with(|ui| {
+                    let knob = match hit? {
+                        Hit::Slide(knob) => knob,
+                        Hit::Look => Knob::Pan,
+                        hit => return ui.hold(hit, lparam).then_some(()),
+                    };
+                    ui.hold_slider(knob, lparam);
+                    Some(())
+                });
+                if held.flatten().is_some() {
                     SetCapture(hwnd);
-                } else {
-                    finish(hwnd, with(|ui| ui.click(0, ui.hit(0, lparam))));
+                } else if let Some(hit) = hit {
+                    finish(hwnd, with(|ui| ui.click(0, hit)));
                 }
                 return LRESULT(0);
             }
@@ -1762,22 +1962,29 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                 with(|ui| {
                     ui.end_slide();
                     ui.state.folder_drag = None;
-                    ui.state.tile_drag = None;
                 });
             }
             WM_MOUSEWHEEL => {
                 let delta = (wparam.0 >> 16) as i16 as f32 / 120.0;
                 with(|ui| {
+                    let mut p = POINT { x: lparam.0 as i16 as i32, y: (lparam.0 >> 16) as i16 as i32 };
+                    let _ = ScreenToClient(hwnd, &mut p);
+                    let (x, y) = (p.x as f32 / scale(hwnd), p.y as f32 / scale(hwnd));
                     if ui.state.menu.is_some() {
                         ui.state.edit_menu(|m| m.scroll -= delta * view::ROW * 2.0);
                     } else if ui.state.page.is_some() {
                         ui.state.page_scroll = (ui.state.page_scroll - delta * 90.0).clamp(0.0, ui.state.page_room);
-                    } else if !ui.state.large {
-                        let mut p = POINT { x: lparam.0 as i16 as i32, y: (lparam.0 >> 16) as i16 as i32 };
-                        let _ = ScreenToClient(hwnd, &mut p);
-                        let k = scale(hwnd);
+                    } else if ui.state.large {
+                        // While the mouse holds the picture or the line, the wheel would move it away.
+                        if ui.drag.is_none() {
+                            let lens = &mut ui.state.lens;
+                            lens.zoom_to(lens.zoom * 1.2f32.powf(delta), Some((x, y)));
+                        }
+                    } else {
                         let s = &mut ui.state;
-                        if s.panel_area.contains(p.x as f32 / k, p.y as f32 / k) {
+                        if x < s.side_w {
+                            s.side_scroll = (s.side_scroll - delta * 60.0).clamp(0.0, s.side_room);
+                        } else if s.panel_area.contains(x, y) {
                             s.panel_scroll = (s.panel_scroll - delta * 70.0).clamp(0.0, s.panel_room);
                         } else {
                             s.files_scroll = (s.files_scroll - delta * 80.0).clamp(0.0, s.files_room);
@@ -1791,6 +1998,21 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                 finish(hwnd, with(|ui| ui.key(VIRTUAL_KEY(wparam.0 as u16))));
                 return LRESULT(0);
             }
+            // Alt and F10 arrive here. Windows keeps the keys that are no shortcut, such as Alt+F4.
+            WM_SYSKEYDOWN => {
+                let key = VIRTUAL_KEY(wparam.0 as u16);
+                let ours = with(|ui| {
+                    let k = combo(key);
+                    let modifier = matches!(key, VK_MENU | VK_CONTROL | VK_SHIFT);
+                    !modifier && (ui.state.recording.is_some() || ui.state.settings.keys.find(k).is_some())
+                });
+                if ours == Some(true) {
+                    finish(hwnd, with(|ui| ui.key(key)));
+                    return LRESULT(0);
+                }
+            }
+            // Without this, Windows beeps for Alt with a letter.
+            WM_SYSCHAR => return LRESULT(0),
             WM_CHAR => {
                 if let Some(c) = char::from_u32(wparam.0 as u32) {
                     with(|ui| ui.type_char(c));
@@ -1800,7 +2022,13 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
             WM_TIMER if wparam.0 == CARET_TIMER => {
                 with(|ui| {
                     ui.state.caret = !ui.state.caret;
-                    redraw(ui.popup);
+                    if ui.state.edit.is_some() {
+                        redraw(hwnd);
+                    } else if ui.state.menu.is_some() {
+                        redraw(ui.popup);
+                    } else {
+                        let _ = KillTimer(Some(hwnd), CARET_TIMER);
+                    }
                 });
                 return LRESULT(0);
             }
@@ -1816,6 +2044,11 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
             WM_GUESS => {
                 let guess = *Box::from_raw(lparam.0 as *mut Option<Guess>);
                 with(|ui| ui.guessed(wparam.0, guess));
+                return LRESULT(0);
+            }
+            WM_FULL => {
+                let guess = *Box::from_raw(lparam.0 as *mut Option<Guess>);
+                with(|ui| ui.got_full_result(wparam.0, guess));
                 return LRESULT(0);
             }
             WM_DROPFILES => {

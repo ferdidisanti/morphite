@@ -2,18 +2,18 @@
 
 mod engine;
 mod formats;
+mod keys;
 mod settings;
 mod ui;
 
-use engine::options::{Cut, Options, Tool};
+use engine::options::Options;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
 
 const USAGE: &str = "Usage: morphite --to FORMAT [--out FOLDER] [--strip] [--quiet] [--office]
-       [--quality 10-100] [--size PIXELS] [--fps N] [--kbps N] [--dpi N] [--limit MB] [--range FIRST-LAST] FILE...
-   or: morphite --tool merge|split|join|audio|gif [options] FILE...";
+       [--quality 10-100] [--size PIXELS] [--fps N] [--kbps N] [--dpi N] [--limit MB] [--range FIRST-LAST] FILE...";
 
 fn main() -> ExitCode {
     let raw: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
@@ -42,7 +42,7 @@ fn command_line(args: Vec<String>) -> ExitCode {
         let _ = AttachConsole(ATTACH_PARENT_PROCESS);
     }
     let mut settings = settings::Settings::default();
-    let (mut to, mut files, mut tool) = (None, vec![], None);
+    let (mut to, mut files) = (None, vec![]);
     let mut options = Options::default();
     let mut args = args.into_iter();
     while let Some(a) = args.next() {
@@ -66,9 +66,7 @@ fn command_line(args: Vec<String>) -> ExitCode {
                 let range = args.next();
                 let ends = range.as_deref().and_then(|r| r.split_once('-'));
                 options.range = ends.and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)));
-                options.cut = Cut::Range;
             }
-            "--tool" => tool = args.next().and_then(|n| Tool::ALL.into_iter().find(|t| t.id() == n)),
             "--to" => to = args.next().and_then(|f| formats::by_name(&f)),
             "--out" => settings.out_dir = args.next().and_then(|d| std::path::absolute(d).ok()),
             "--strip" => settings.set_flag(settings::Flag::Strip, true),
@@ -81,13 +79,12 @@ fn command_line(args: Vec<String>) -> ExitCode {
             _ => files.push(PathBuf::from(a)),
         }
     }
-    let to = to.or_else(|| formats::by_name(tool?.first_target()));
     let Some(to) = to.filter(|_| !files.is_empty()) else {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     };
     let failed = AtomicBool::new(false);
-    let plan = engine::Plan { to, tool, options, settings };
+    let plan = engine::Plan { to, options, settings };
     engine::run_batch(&files, &plan, &AtomicBool::new(false), &|event| {
         let engine::Event::Done(i, result) = event else { return };
         match result {
