@@ -550,7 +550,11 @@ fn save_as(job: &Job, pic: &mut Pic, out: &Path, quality: u32) -> Res<()> {
         // The same color for all similar pixels is a little less exact, but smaller in some drawings.
         let mut simple = few.clone();
         super::pool(job.settings).install(|| rayon::join(|| palette::reduce(&mut few, colors, spread, true), || palette::reduce(&mut simple, colors, spread, false)));
-        let [a, b] = [few, simple].map(|p| small_png(job, p.into(), pic));
+        // Own threads, because the shared ones are only for short steps.
+        let (a, b) = std::thread::scope(|s| {
+            let other = s.spawn(|| small_png(job, simple.into(), pic));
+            (small_png(job, few.into(), pic), other.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
+        });
         return std::fs::write(out, if b.len() < a.len() { b } else { a }).map_err(err("Cannot write the image"));
     } else {
         img
@@ -703,7 +707,7 @@ fn small_png(job: &Job, img: DynamicImage, pic: &Pic) -> Vec<u8> {
         // Only a picture that the user wants small, or a very small one, gets the full test of both orders.
         if small { lists.push(other) } else { lists = vec![other] }
     }
-    let made = lists.iter().enumerate().map(|(i, (colors, places))| {
+    let forms_of = |i: usize, (colors, places): &(Vec<[u8; 4]>, Vec<u8>)| {
         let mut forms = vec![(3, 8, form(3, 8, places))];
         // Small pictures can be smaller without a palette, and fewer bits are not always better.
         if i == 0 && (channels == 1 || w * h < 1 << 16) {
@@ -723,9 +727,20 @@ fn small_png(job: &Job, img: DynamicImage, pic: &Pic) -> Vec<u8> {
             let best = (0..forms.len()).min_by_key(|i| sizes[*i]).unwrap_or(0);
             forms = vec![forms.swap_remove(best)];
         }
-        forms.iter().map(|f| smallest(f, colors)).min_by_key(Vec::len).unwrap_or_default()
-    });
-    made.min_by_key(Vec::len).unwrap_or_default()
+        forms
+    };
+    let mut all: Vec<_> = lists.iter().enumerate().flat_map(|(i, list)| forms_of(i, list).into_iter().map(|f| (&list.0[..], f))).collect();
+    // The highest levels take long for a large picture, so only the forms that are close in a quick test get them.
+    if job.shrinks() && all.len() > 1 && w * h > 1 << 18 {
+        let sizes: Vec<usize> = all.iter().map(|(_, f)| f.2.iter().map(|t| pool.install(|| pack::deflate(&t.1, 9)).len()).min().unwrap_or(usize::MAX)).collect();
+        let close = sizes.iter().min().map_or(0, |s| s + s / 33);
+        let mut sizes = sizes.into_iter();
+        all.retain(|_| sizes.next().is_some_and(|s| s <= close));
+    }
+    std::thread::scope(|s| {
+        let made: Vec<_> = all.iter().map(|(colors, form)| s.spawn(|| smallest(form, colors))).collect();
+        made.into_iter().map(|m| m.join().unwrap_or_else(|e| std::panic::resume_unwind(e))).min_by_key(Vec::len).unwrap_or_default()
+    })
 }
 
 /// The size in points of the page that a picture becomes, or nothing if it becomes several pages or its size is unknown.

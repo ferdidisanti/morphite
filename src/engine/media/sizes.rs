@@ -10,11 +10,14 @@ use std::time::{Duration, Instant};
 
 /// The length of a piece in seconds.
 const PIECE: f64 = 2.0;
-/// How many pieces the first estimate uses, and the last one.
+/// How many pieces a size limit needs for each quality, and the most for one estimate.
 const FEW: usize = 6;
 const MANY: usize = 64;
-/// The longest work for pieces, and for a whole file.
-const SHORT: Duration = Duration::from_secs(20);
+/// After this time, no more pieces are encoded.
+const SHORT: Duration = Duration::from_millis(2500);
+/// A whole file is only done to its end if that takes less than this.
+const QUICK: Duration = Duration::from_secs(3);
+/// The longest work for a video of a few seconds, which has no pieces.
 const LONGEST: Duration = Duration::from_secs(20);
 /// Pieces start a program each, so they take longer than the same seconds in one go.
 const SLOWER: f64 = 1.5;
@@ -25,14 +28,24 @@ pub struct Found {
     pub note: Option<String>,
 }
 
+/// WebM takes much longer than the others, so its pieces are shorter.
+fn piece_length(job: &Job) -> f64 {
+    if job.to.id == "webm" { PIECE / 2.0 } else { PIECE }
+}
+
 /// Runs `work` with a signal to stop that also comes after the time `most`.
 pub fn within<T>(cancel: &AtomicBool, most: Duration, work: impl FnOnce(&AtomicBool) -> T) -> T {
-    let (stop, done) = (AtomicBool::new(false), AtomicBool::new(false));
     let start = Instant::now();
+    until(&|| cancel.load(Ordering::Relaxed) || start.elapsed() > most, work)
+}
+
+/// Runs `work` with a signal to stop that comes when `over` is true.
+pub fn until<T>(over: &(dyn Fn() -> bool + Sync), work: impl FnOnce(&AtomicBool) -> T) -> T {
+    let (stop, done) = (AtomicBool::new(false), AtomicBool::new(false));
     std::thread::scope(|scope| {
         let clock = scope.spawn(|| {
             while !done.load(Ordering::Relaxed) {
-                if cancel.load(Ordering::Relaxed) || start.elapsed() > most {
+                if over() {
                     return stop.store(true, Ordering::Relaxed);
                 }
                 std::thread::park_timeout(Duration::from_millis(15));
@@ -139,17 +152,26 @@ impl Places {
         Places(places)
     }
 
-    fn first(&self) -> Vec<usize> {
+    /// Places from the smallest to the largest original.
+    fn spread(&self, count: usize) -> Vec<usize> {
         let last = self.0.len() - 1;
-        let mut all: Vec<usize> = (0..FEW).map(|i| i * last / (FEW - 1)).collect();
+        let mut all: Vec<usize> = (0..count).map(|i| i * last / (count - 1)).collect();
         all.dedup();
         all
     }
 
-    /// The size of the whole video. `known` has the bytes per second at some places, and always at both ends.
+    /// Places in the middle of parts with the same length.
+    fn middles(&self, count: usize) -> Vec<usize> {
+        let mut all: Vec<usize> = (0..count).map(|i| (i * 2 + 1) * self.0.len() / (count * 2)).collect();
+        all.dedup();
+        all
+    }
+
+    /// The size of the whole video. `known` has the bytes per second at some places.
     fn total(&self, known: &BTreeMap<usize, f64>) -> f64 {
         let part = |(i, place): (usize, &Place)| {
-            let (Some((a, low)), Some((b, high))) = (known.range(..=i).next_back(), known.range(i..).next()) else { return 0.0 };
+            let (a, b) = (known.range(..=i).next_back(), known.range(i..).next());
+            let (Some((a, low)), Some((b, high))) = (a.or(b), b.or(a)) else { return 0.0 };
             let share = if a == b { 0.0 } else { (i - a) as f64 / (b - a) as f64 };
             (low + (high - low) * share) * place.long
         };
@@ -163,6 +185,11 @@ impl Places {
             .filter(|(a, b)| b.0 - a.0 > 1)
             .map(|(a, b)| ((b.0 - a.0 - 1) as f64 * ((b.1 - a.1).abs() + 0.1 * (a.1 + b.1)), (a.0 + b.0) / 2))
             .collect();
+        // The ends have a neighbor on one side only.
+        let last = self.0.len() - 1;
+        if let (Some((a, low)), Some((b, high))) = (known.first_key_value(), known.last_key_value()) {
+            gaps.extend([(*a as f64 * low, 0), ((last - b) as f64 * high, last)].into_iter().filter(|g| g.0 > 0.0));
+        }
         gaps.sort_by(|a, b| b.0.total_cmp(&a.0));
         gaps.into_iter().take(count).map(|g| g.1).collect()
     }
@@ -173,7 +200,7 @@ impl Places {
 fn sampled(job: &Job, places: &Places, size: (u32, u32), rate: &(dyn Fn(&Place) -> Res<f64> + Sync), tell: &dyn Fn(f64)) -> Res<Option<f64>> {
     // The encoders use several threads each, and large pictures need much memory.
     let workers = if size.0 as u64 * size.1 as u64 > 2_500_000 { 2 } else { 4 }.min(job.threads().div_ceil(4));
-    let (start, mut known, mut next) = (Instant::now(), BTreeMap::new(), places.first());
+    let (start, mut known, mut next) = (Instant::now(), BTreeMap::new(), places.middles(workers.max(3)));
     loop {
         let rates = crate::engine::side_by_side(workers, next.len(), |i| rate(&places.0[next[i]]))?;
         let first = known.is_empty();
@@ -182,7 +209,7 @@ fn sampled(job: &Job, places: &Places, size: (u32, u32), rate: &(dyn Fn(&Place) 
         tell(total);
         let used = start.elapsed();
         let seconds: f64 = places.0.iter().map(|p| p.long).sum();
-        if first && used.as_secs_f64() * seconds / (known.len() as f64 * PIECE) / SLOWER < LONGEST.as_secs_f64() {
+        if first && used.as_secs_f64() * seconds / (known.len() as f64 * piece_length(job)) / SLOWER < QUICK.as_secs_f64() {
             return Ok(None);
         }
         next = places.next(&known, workers);
@@ -236,7 +263,7 @@ fn rate_of(job: &Job, file: &Path, seconds: f64) -> Res<f64> {
 
 /// Encodes a piece of the video, at another quality if there is one, and returns its bytes per second.
 fn piece(job: &Job, p: &Probe, at: f64, quality: Option<u32>) -> Res<f64> {
-    let seconds = PIECE.min(p.seconds - at).max(0.1);
+    let seconds = piece_length(job).min(p.seconds - at).max(0.1);
     let mut options = *job.options;
     options.range = Some((at, at + seconds));
     // The size limit counts for the whole file.
@@ -263,12 +290,13 @@ fn piece(job: &Job, p: &Probe, at: f64, quality: Option<u32>) -> Res<f64> {
 }
 
 /// The highest quality of the slider, from 10 to 100, whose file fits the size limit, and the size it is expected to have.
-/// Nothing if quality 10 is still too large.
-pub fn quality_for_limit(job: &Job, tell: &dyn Fn(f64)) -> Res<Option<(u32, f64)>> {
+/// Nothing if quality 10 is still too large. After the time `most`, it does not try more qualities.
+pub fn quality_for_limit(job: &Job, most: Duration, tell: &dyn Fn(f64)) -> Res<Option<(u32, f64)>> {
+    let start = Instant::now();
     let p = probe(job)?;
     let limit = job.options.limit_bytes() as f64;
     let places = places(job, &p);
-    let first = places.first();
+    let first = places.spread(FEW);
     let workers = if p.size().is_some_and(|(w, h)| w as u64 * h as u64 > 2_500_000) { 2 } else { 3 }.min(job.threads().div_ceil(4));
     let size_at = |quality: u32| -> Res<f64> {
         let rates = crate::engine::side_by_side(workers, first.len(), |i| piece(job, &p, places.0[first[i]].at, Some(quality)))?;
@@ -292,6 +320,9 @@ pub fn quality_for_limit(job: &Job, tell: &dyn Fn(f64)) -> Res<Option<(u32, f64)
         let share = (limit * 0.91 / low.1).ln() / (high.1 / low.1).ln();
         let middle = (low.0 as f64 + (high.0 - low.0) as f64 * share).round() as u32;
         let middle = middle.clamp(low.0 + 1, high.0 - 1);
+        if start.elapsed() > most {
+            return Ok(Some((middle, limit * 0.91)));
+        }
         let new = (middle, size_at(middle)?);
         if fits(new.1) { low = new } else { high = new }
     }
@@ -313,18 +344,14 @@ pub fn of(job: &Job, tell: &dyn Fn(f64)) -> Res<Found> {
         return Ok(Found { bytes: size * seconds / p.seconds.max(0.1), exact: false, note: Some("Streams copied, no quality loss".into()) });
     }
     if quick || seconds <= 4.0 * PIECE || p.video().is_none() || !matches!(job.to.family, Family::Video | Family::Image) {
-        return all(LONGEST);
+        return all(if seconds <= 4.0 * PIECE { LONGEST } else { QUICK });
     }
     if limit > 0 && job.to.family == Family::Video {
-        let start = Instant::now();
-        let (bytes, note) = match quality_for_limit(job, tell)? {
+        let (bytes, note) = match quality_for_limit(job, SHORT, tell)? {
             Some((q, bytes)) => (bytes, format!("Quality {q}")),
             None => (limit as f64 * 0.96, "video at".into()),
         };
-        tell(bytes);
-        let end = Found { bytes, exact: false, note: Some(note) };
-        // The search encodes about 40 pieces, so a short video is done in the same time.
-        return if seconds < 60.0 && start.elapsed() < SHORT / 2 { all(LONGEST).or(Ok(end)) } else { Ok(end) };
+        return Ok(Found { bytes, exact: false, note: Some(note) });
     }
     let places = places(job, &p);
     let size = p.size().unwrap_or((1920, 1080));
@@ -334,7 +361,7 @@ pub fn of(job: &Job, tell: &dyn Fn(f64)) -> Res<Found> {
         tell(bytes);
     };
     let about = sampled(job, &places, size, &|place| piece(job, &p, place.at, None), &keep)?;
-    about.map_or_else(|| exactly(all(LONGEST), last.get(), job), |bytes| Ok(Found { bytes, exact: false, note: None }))
+    about.map_or_else(|| exactly(all(QUICK), last.get(), job), |bytes| Ok(Found { bytes, exact: false, note: None }))
 }
 
 /// The size of the finished work, or the estimate from the pieces if it did not end.
@@ -354,7 +381,7 @@ pub fn of_merge(job: &Job, items: &[Item], tell: &dyn Fn(f64)) -> Res<Found> {
     let seconds: f64 = clips.iter().map(|c| c.len).sum();
     let bytes: u64 = items.iter().filter_map(|i| i.path.metadata().ok()).map(|m| m.len()).sum();
     if joins(job, items, &probes, &clips).copies {
-        let all = if bytes < 2 << 30 { all(LONGEST) } else { Err(String::new()) };
+        let all = if bytes < 2 << 30 { all(QUICK) } else { Err(String::new()) };
         return all.or_else(|e| job.check().map(|_| Found { bytes: bytes as f64, exact: false, note: None }).map_err(|_| e));
     }
     if seconds <= 4.0 * PIECE {
@@ -396,7 +423,7 @@ pub fn of_merge(job: &Job, items: &[Item], tell: &dyn Fn(f64)) -> Res<Found> {
         tell(bytes * share);
     };
     let about = sampled(job, &places, size, &rate, &keep)?;
-    about.map_or_else(|| exactly(all(LONGEST), last.get(), job), |bytes| Ok(Found { bytes: bytes * share, exact: false, note: None }))
+    about.map_or_else(|| exactly(all(QUICK), last.get(), job), |bytes| Ok(Found { bytes: bytes * share, exact: false, note: None }))
 }
 
 /// The length of one item in the new video.
@@ -419,11 +446,11 @@ mod tests {
         let place = |weight| Place { item: 0, at: 0.0, long: 2.0, weight };
         let places = Places::new([5.0, 1.0, 3.0, 2.0, 4.0].map(place).into());
         assert_eq!(places.0.iter().map(|p| p.weight).collect::<Vec<_>>(), [1.0, 2.0, 3.0, 4.0, 5.0]);
-        assert_eq!(places.first(), [0, 1, 2, 3, 4]);
+        assert_eq!((places.spread(6), places.spread(3)), (vec![0, 1, 2, 3, 4], vec![0, 2, 4]));
         let known = BTreeMap::from([(0, 10.0), (4, 50.0)]);
         assert_eq!(places.total(&known), 2.0 * (10.0 + 20.0 + 30.0 + 40.0 + 50.0));
         assert_eq!(places.next(&known, 4), [2]);
-        assert!(places.next(&BTreeMap::from([(0, 1.0), (1, 1.0)]), 4).is_empty());
+        assert!(Places::new(places.0.into_iter().take(2).collect()).next(&BTreeMap::from([(0, 1.0), (1, 1.0)]), 4).is_empty());
     }
 
     #[test]
