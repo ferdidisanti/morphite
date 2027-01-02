@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.11.0
+
+### New: quality and file size in the bar of Convert
+
+When you choose a target, the bar of Convert gets a second line, as in Compress: Quality or File size, with a slider. File size keeps each file under a limit such as 500 KB or 8 MB. You can type the unit after the number: 300k or 2m. If a format has nothing to set, the reason takes the place of the slider. For example: "GIF has no quality setting". The two sliders left the details sidebar.
+
+### Fixes
+
+- A lower WebP quality no longer makes a larger file. Lossy WebP of a screenshot or a drawing at high quality was often larger than lossless WebP, which is what "Highest" makes. Now lossy WebP at quality 80 or more is also encoded lossless, and the smaller file stays. For example, a screenshot at quality 95 went from 152 KB to 96 KB.
+- A smaller WebP is no longer larger than the whole picture. Resizing makes new in-between colors, which lossless WebP packs badly: a screenshot at 1000 px was 151 KB at "Highest", against 96 KB at full size. A WebP that gets a new size now uses quality 95, or lossless if that is smaller. The same screenshot is now 73 KB.
+- Compress at quality 100 says "Lossless (100)" for PNG and WebP, because those files keep every pixel. Before, it said "Lossy (100)".
+
+### Changes
+
+- Details says "Original" for the quality of the file as it is.
+- Sizes before the work no longer start with "About".
+- In Result, the change in percent comes before the value: "(-56%) 410 KB".
+
+### Update from 0.10.0
+
+Your settings and your recent list stay. Close Morphite, then run the installer or replace the old `morphite.exe`.
+
+Not tested yet: real HEIC and camera RAW photos (only sample files with the same structure), PSD files from Photoshop, RAR and password-protected files.
+
 ## 0.10.0
 
 ### New: Details and Result for each file
