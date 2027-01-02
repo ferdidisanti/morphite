@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.48.1
+
+### Better expected sizes
+
+- The expected size appears once. In 0.48.0 it could change after it appeared.
+- The expected size of a long video is closer to the real one. For example, a real video of 5 minutes shows 215 MB before it becomes a WebM, and the finished file has 218 MB. Most of the test videos are within 5%.
+- Small batches are done to their end while you choose the options, so their expected size is exact.
+
+Videos that are joined from very different scenes, and files with a size limit, can still be about 8% off.
+
+The files that Morphite makes are the same as in 0.48.0. Only videos with a size limit can differ, because the expected size also chooses their quality.
+
+### Update from 0.48.0
+
+Your settings, your colors, your presets and your recent list stay. Close Morphite, then run the installer or replace the old `morphite.exe`.
+
+Not tested yet: real HEIC and camera RAW photos (only sample files with the same structure), PSD files from Photoshop, RAR and password-protected files.
+
 ## 0.48.0
 
 ### New
