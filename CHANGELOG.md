@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.6.0
+
+Windows Defender flagged the 0.5.0 installer as a trojan. That was a false alarm, and this version changes the parts that caused it. Conversions now start lossless where the format can do that, and "Recommended" makes smaller files.
+
+- `morphite-0.6.0-setup.exe` installs for your user account, without an administrator.
+- `morphite-0.6.0-portable.zip` needs no installation. Unpack it and open `morphite.exe`.
+
+Windows may show a SmartScreen warning, because the program is not signed. Click "More info", then "Run anyway". If your antivirus names a threat, please open an issue.
+
+### New
+
+- Each conversion has two presets. "Lossless" comes first where the format can keep everything. "Recommended" makes a smaller file without a visible or audible difference at normal use. For formats that always lose data, such as JPG and MP3, the first one is called "Highest", and "Recommended" is the default.
+- "Recommended" measures each picture with SSIMULACRA 2 and picks the lowest quality that still scores 80. Most video and sound settings follow the guides of HandBrake, Google, LAME and Xiph. The README lists them.
+- `--preset best` and `--preset recommended` in the terminal.
+- Rest the mouse on an icon to see its name.
+
+### Changed
+
+- Each sidebar has its own width.
+- The format menu shows the full name of a format, what it is best for, and what happens to your file.
+- JPG and AVIF files keep the full color detail from quality 60 up. Drawings look better.
+- The info and shortcut icons are gone from the sidebar. Both pages are in Settings.
+
+### Fixed
+
+- The installer is now the same file as the program, without extra data at its end. The uninstaller no longer starts a hidden command line.
+- "Automatic" in 0.5.0 looked only at the file size, so some pictures lost too much quality. "Recommended" replaces it.
+
+### Update from 0.5.0
+
+Your settings stay. Close Morphite, then run the installer or replace the old `morphite.exe`.
+
+Not tested yet: HEIC, camera RAW, PSD, RAR and password-protected files.
+
 ## 0.5.0
 
 Converted files are smaller, the size options follow each file, and you can set the width of the sidebars.
