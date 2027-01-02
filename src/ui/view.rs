@@ -1168,6 +1168,7 @@ fn page_rows(s: &State, page: usize) -> Vec<(&'static str, Vec<Row>)> {
                 row("Window", "Click a part to show or hide it", Window),
                 row("Sidebar", "The tools and the recent files", Toggle(Flag::Sidebar)),
                 row("Details panel", "Preview, hidden info, expected size and file details", Toggle(Flag::Panel)),
+                row("Show Convert", "The tool that changes the format", Toggle(Flag::Convert)),
                 row("Show Compress", "The tool that makes files smaller", Toggle(Flag::Compress)),
                 row("Show Merge", "The tool that joins files into one", Toggle(Flag::Merge)),
                 row("Show Compare", "The tool that shows two files next to each other", Toggle(Flag::Compare)),
@@ -1176,7 +1177,7 @@ fn page_rows(s: &State, page: usize) -> Vec<(&'static str, Vec<Row>)> {
             ]),
             ("When files are ready", vec![
                 row("Open the folder", "Show the new file in Explorer", Toggle(Flag::OpenWhenDone)),
-                row("Play a sound", "When a conversion or compression ends", Toggle(Flag::Sound)),
+                row("Play a sound", "When Convert, Compress or Merge ends", Toggle(Flag::Sound)),
             ]),
             ("Privacy", vec![row("Remove metadata", "Location, camera, author and tags", Toggle(Flag::Strip))]),
             ("Speed", vec![row("Use less CPU", "Half of the threads, so other apps stay fast", Toggle(Flag::Quiet))]),
@@ -1266,7 +1267,6 @@ fn page_rows(s: &State, page: usize) -> Vec<(&'static str, Vec<Row>)> {
             hero(Tool::Convert),
             ("Formats", vec![
                 row("Lossless formats only", "Hides formats that lose data", Toggle(Flag::Lossless)),
-                row("Word, Excel and PowerPoint files", office_note(set), Choice(Num::Office, &["LibreOffice", "Microsoft Office"])),
             ]),
             ("Start", vec![
                 row("Ask for the format", "Open the format menu when you add files", Toggle(Flag::AskTarget)),
@@ -1308,9 +1308,12 @@ fn page_rows(s: &State, page: usize) -> Vec<(&'static str, Vec<Row>)> {
                     if office.is_empty() {
                         row("Microsoft Office", "A paid program, so Morphite cannot install it", found(false))
                     } else {
-                        row("Microsoft Office", "It can replace LibreOffice, see Convert", Text(office.join(", ")))
+                        row("Microsoft Office", "It can replace LibreOffice, see below", Text(office.join(", ")))
                     },
                     row("Microsoft Edge", "Web pages, Markdown and text to PDF", found(e.edge)),
+                ]),
+                ("Office files", vec![
+                    row("Word, Excel and PowerPoint files", office_note(set), Choice(Num::Office, &["LibreOffice", "Microsoft Office"])),
                 ]),
                 ("Note", vec![row("Tell me what is missing", "A note in the corner of the window", Toggle(Flag::ProgramsNote))]),
                 ("Uninstall", vec![row("Uninstall Morphite", "You choose what to delete", Button("Uninstall".into(), Hit::Uninstall))]),
@@ -1366,7 +1369,7 @@ fn office_note(set: &crate::settings::Settings) -> &'static str {
     match (set.num(Num::Office), e.libreoffice, office) {
         (0, false, true) => "LibreOffice is not installed, so Office is used",
         (1, true, false) => "Office is not installed, so LibreOffice is used",
-        (_, false, false) => "Install LibreOffice on the Programs page first",
+        (_, false, false) => "Install LibreOffice above first",
         (0, ..) => "Open source, made by The Document Foundation",
         _ => "Uses the Office programs on this PC",
     }
@@ -1415,6 +1418,7 @@ const ALSO: &[(&str, &str)] = &[
     ("WebP", "method lossless"),
     ("Video", "method codec h264 h265 hevc av1"),
     ("Save compressed files to", "folder output location destination"),
+    ("Show Convert", "hide tool sidebar"),
     ("Show Compress", "hide tool sidebar"),
     ("Use less CPU", "quiet performance threads"),
     ("Play a sound", "notification"),
@@ -1574,7 +1578,7 @@ fn settings_window(c: &mut Canvas, s: &mut State, hits: &mut Hits) {
         at += w + 8.0;
     }
     icon_button(c, hits, rect(r.x + r.w - 42.0, r.y + 11.0, 32.0, 30.0), glyph::REMOVE, 12.0, Hit::CloseSettings);
-    if page != ABOUT && (page != PROGRAMS || !s.settings.on(Flag::ProgramsNote)) {
+    if page != ABOUT && (page != PROGRAMS || !s.settings.on(Flag::ProgramsNote) || s.settings.num(Num::Office) != 0) {
         let text = "Restore defaults";
         let width = c.measure(text, Regular, 12.5) + 40.0;
         let button = rect(r.x + r.w - 50.0 - width, r.y + 11.0, width, 30.0);
@@ -1635,6 +1639,7 @@ fn setting(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect, item: &Row) 
     let edge;
     // The rows about one tool begin with its sign.
     let sign = match item.control {
+        Control::Toggle(Flag::Convert) => Some(Tool::Convert),
         Control::Toggle(Flag::Compress) => Some(Tool::Compress),
         Control::Toggle(Flag::Merge) => Some(Tool::Merge),
         Control::Toggle(Flag::Compare) => Some(Tool::Compare),
@@ -1794,10 +1799,10 @@ fn window_map(c: &Canvas, s: &State, hits: &mut Hits, r: Rect) -> f32 {
     let step = ((inside.h - 16.0) / 4.0).min(32.0);
     let size = (step - 9.0).min(20.0);
     for (i, tool) in art::TOOLS.into_iter().enumerate() {
-        let flag = [None, Some(Flag::Compress), Some(Flag::Merge), Some(Flag::Compare)][i];
+        let flag = super::state::tool_flag(tool);
         let line = rect(left.x + 3.0, left.y + 8.0 + i as f32 * step, side - 6.0, step);
-        let on = flag.is_none_or(|f| set.on(f));
-        let hover = flag.is_some_and(|f| hits.add(line, Hit::Toggle(f)));
+        let on = set.on(flag);
+        let hover = hits.add(line, Hit::Toggle(flag));
         let lit = c.ease_on((i, "map tool"), on) * (0.35 + 0.65 * shown);
         if hover {
             c.fill(line, 5.0, c.t.ink(0.12));

@@ -202,9 +202,6 @@ pub enum Dial {
     /// An option of the effect of a sound, and of the one of a picture.
     Tune(usize),
     Look(usize),
-    /// When an effect starts and how long it lasts, for the picture (true) or for the sound.
-    Since(bool),
-    Lasts(bool),
     /// Of a drawing on a video: how long it stays and how long it takes to appear.
     Long,
     Fade,
@@ -471,6 +468,7 @@ impl Editor {
 
     pub fn forget(&mut self) {
         (self.past, self.next, self.typing, self.held, self.picked) = (vec![], vec![], None, None, None);
+        (self.film.clip, self.film.joint) = (None, None);
     }
 
     /// The drawing that the options change.
@@ -1044,6 +1042,8 @@ impl State {
             None => None,
         };
         if new.is_some() {
+            // The clip is what goes away after a cut, not its effect.
+            self.editor.film.drop_choice();
             self.editor.copied = new;
         }
     }
@@ -1567,7 +1567,9 @@ impl State {
             let now = (std::mem::replace(&mut e.inks, inks), std::mem::replace(&mut e.film.cuts, cuts), std::mem::replace(&mut e.papers, papers), std::mem::replace(&mut e.turns, turns));
             to.push(now);
             let place = self.place();
-            self.match_files();
+            if self.timed() {
+                self.match_files();
+            }
             self.outdate();
             if self.timed() {
                 self.editor.film.note.clear();
@@ -2231,14 +2233,15 @@ const SAMPLE: f32 = 76.0;
 
 impl Row {
     /// The same heights as in the details. The rows with nothing here give their own height when they are drawn.
-    fn height(&self) -> f32 {
+    fn height(&self, s: &State) -> f32 {
+        let high = |knob| art::tall(s, knob, art::LOW);
         match self {
             Row::Merge(_) | Row::Part(_) | Row::Metadata | Row::PageColor | Row::OwnColor(_) | Row::Joins | Row::Effects(_) | Row::Pad | Row::Tones | Row::Spot | Row::Pauses | Row::Ways | Row::Note(_) => 0.0,
             Row::Kinds(_) => 36.0 + 10.0,
             Row::Sample(_) => SAMPLE + 16.0,
             Row::Colors(count) => tiles_height(*count) + 12.0,
-            Row::Slider(_, dial) if !super::film::stops(*dial).is_empty() => 29.0 + art::LOW + 28.0,
-            Row::Slider(..) | Row::Number(..) => 29.0 + art::LOW + 13.0,
+            Row::Slider(_, dial) => 29.0 + high(Knob::Dial(*dial)) + if super::film::stops(*dial).is_empty() { 13.0 } else { 28.0 },
+            Row::Number(_, num) => 29.0 + high(Knob::Num(*num)) + 13.0,
             Row::Pair(..) | Row::Takes | Row::Clear | Row::Font => 25.0 + 30.0 + 12.0,
             Row::Letters | Row::Acts | Row::JoinActs => 30.0 + 14.0,
             Row::Ends => 34.0 * 3.0 + 10.0,
@@ -2288,7 +2291,7 @@ pub fn dial_text(s: &State, dial: Dial) -> String {
         Dial::Light | Dial::Contrast | Dial::Vivid | Dial::X | Dial::Y | Dial::Pitch if value > 0.0 => return format!("+{value}"),
         Dial::Light | Dial::Contrast | Dial::Vivid | Dial::X | Dial::Y | Dial::Pitch => return format!("{value}"),
         Dial::Long | Dial::Fade | Dial::Rise | Dial::Fall | Dial::Cross => return format!("{} s", (value * 10.0).round() / 10.0),
-        Dial::From | Dial::To | Dial::Span | Dial::Since(_) | Dial::Lasts(_) => return panel::precise(value as f64 + 1e-4),
+        Dial::From | Dial::To | Dial::Span => return panel::precise(value as f64 + 1e-4),
         _ => {}
     }
     if dial == Dial::Size { format!("{} pt", (value * 10.0).round() / 10.0) } else { format!("{}%", value.round()) }
@@ -2489,7 +2492,8 @@ fn draw_rows(c: &mut Canvas, s: &mut State, hits: &mut Hits, rows: &[Row], x: f3
                 art::named(c, s, hits, x, y, w, name, &super::merge::shown(*num, value), part, 0, art::LOW, Knob::Num(*num));
             }
             Row::Slider(name, dial) => {
-                let track = rect(x + 10.0, y + 29.0 + art::LOW, w - 20.0, 4.0);
+                let end = art::end(art::look_of(s, Knob::Dial(*dial)));
+                let track = rect(x + end, y + 29.0 + art::tall(s, Knob::Dial(*dial), art::LOW), w - end * 2.0, 4.0);
                 let part = s.dial_part(*dial);
                 for (value, name) in super::film::stops(*dial) {
                     let at = super::film::part_of(*dial, *value);
@@ -2509,7 +2513,10 @@ fn draw_rows(c: &mut Canvas, s: &mut State, hits: &mut Hits, rows: &[Row], x: f3
                 c.text(name, rect(x, y, w, 22.0), Regular, 12.5, Left, c.t.ink(DIM + 0.15));
                 y = super::merge::part(c, s, hits, x, y + 28.0, w);
             }
-            Row::Metadata => y = panel::metadata(c, s, hits, x, y, w, None),
+            Row::Metadata => {
+                let all = panel::all_metadata(c, s, w);
+                y = panel::metadata(c, s, hits, x, y, w, all.as_ref(), if s.files.len() > 1 { "These files have none" } else { "This file has none" });
+            }
             Row::PageColor => {
                 let row = super::merge::Row::Color("Page color", Paint::Page, super::merge::PAPER_COLORS);
                 y = super::merge::row(c, s, hits, x, y, w, row);
@@ -2630,7 +2637,7 @@ fn draw_rows(c: &mut Canvas, s: &mut State, hits: &mut Hits, rows: &[Row], x: f3
                 y += h + 16.0;
             }
         }
-        y += row.height();
+        y += row.height(s);
     }
     y
 }
