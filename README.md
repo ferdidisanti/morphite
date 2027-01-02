@@ -36,10 +36,10 @@ The format menu opens when you add files. "Ask for the format" in Settings, Gene
 
 The drop area shows a picture of each file with its name and size. Every picture keeps its own shape. One file fills the area, and more files get smaller until you need to scroll. Click a file to select it. Press Space for a large preview.
 
-The sidebar has the recent files. The cross on a row takes that file off the list, and "Clear all" empties it. The files stay on your disk. The details sidebar on the right is about the selected file:
+The sidebar lists the recent files under the tool that made them, Convert or Compress. The arrow on a tool row folds its list away. The cross on a file takes it off the list, and the cross on a tool row empties that list. The files stay on your disk. The details sidebar on the right is about the selected file:
 
 - Preview: the image, the PDF page or the video frame. Drag the line on the picture to compare before and after. For images this works before you convert. In the large preview, the mouse wheel zooms up to 1600%, and dragging moves the picture.
-- Options for the target: quality, size, frame rate, bit rate, part of a video, or pages of a PDF. The size and the frame rate stop at the values of the selected file. Every slider shows its value. Click the number to type another one. The marks under a slider show its steps. "Keep each file under" lowers the quality and the size until the file fits.
+- Options for the target: quality, size, frame rate, bit rate, part of a video, or pages of a PDF. The size slider limits the width or the height, as you choose with Max width and Max height. The other side follows, so the picture keeps its shape. The size and the frame rate stop at the values of the selected file. Every slider shows its value. Click the number to type another one. The marks under a slider show its steps. "Keep each file under" lowers the quality and the size until the file fits.
 - Result: the effect on quality and the expected size. Morphite converts up to three files, or short samples of a video, to estimate the size.
 - Details: resolution, codec, length, and the metadata in the file, such as the GPS location or the author. Morphite reads EXIF, XMP and PNG text in pictures, the details of a camera in HEIC and RAW photos, the tags of video and sound, and the properties of PDF, Office, OpenDocument and RTF files.
 
@@ -51,7 +51,18 @@ Compress in the sidebar makes files smaller and keeps their format. It works wit
 2. Choose Quality or File size, and move the slider.
 3. Press Enter or click the button.
 
-Quality 75 is the first value. Lower numbers make smaller files. At the highest quality, a PNG keeps every pixel and only gets packed better. Below that, a PNG keeps up to 256 colors. File size keeps each file under a limit such as 500 KB or 8 MB. You can type the unit after the number: 300k or 2m.
+Quality 75 is the first value. Lower numbers make smaller files. File size keeps each file under a limit such as 500 KB or 8 MB. You can type the unit after the number: 300k or 2m.
+
+The Method section of the details sidebar sets how each kind of file gets smaller. It shows the kinds that you added. Settings, Compress sets the same choices.
+
+| Kind | Methods |
+|---|---|
+| JPG | Re-encode follows the quality. Optimize keeps every pixel: it drops thumbnails and data of other programs, and writes Huffman tables made for the file, like jpegtran. It saves about 10 to 20% |
+| PNG | Fewer colors follows the quality: from 256 colors at 95 down to 16 at 10. Optimize keeps every pixel and only packs the file better |
+| WebP | Lossy follows the quality. Lossless keeps every pixel |
+| Video | Auto keeps H.265 videos as H.265 and makes the rest H.264. H.264 plays everywhere. H.265 makes smaller files for newer players. AV1 makes the smallest files and takes the longest |
+
+A method that keeps every pixel ignores the quality. File size always loses detail, because a limit needs it. A JPG that gets a new size is encoded again. GIF, AVIF and sound have one method each.
 
 A new file gets "-small" in its name, such as photo-small.jpg. If the new file would not be smaller, Morphite keeps the original and saves nothing. The bar shows the size of all files before and after, and each file shows its own sizes. Compress has its own page in the settings: the first quality, the folder for new files, the name, its own accent color, and a switch to start as soon as you add files. "Show Compress" in Settings, General hides it from the sidebar.
 
@@ -94,7 +105,7 @@ Or, to make files smaller:
 morphite --compress --under 500 photo.jpg clip.mp4
 ```
 
-`--under` is the limit in KB. Without it, `--compress` uses quality 75, and `--quality` changes that.
+`--under` is the limit in KB. Without it, `--compress` uses quality 75, and `--quality` changes that. `--lossless` picks Optimize for JPG and PNG and Lossless for WebP. `--codec h264`, `h265` or `av1` picks the video format.
 
 PowerShell does not wait for the program to finish. Add `| Out-Host` to make it wait.
 
@@ -103,6 +114,7 @@ The options of the details sidebar work here too:
 | Option | Example |
 |---|---|
 | `--quality` | `--quality 80`, from 10 to 100. Without it, Morphite uses the highest quality |
+| `--width`, `--height` | `--width 1920`, the largest width or height in pixels |
 | `--size` | `--size 1080`, the longest side of an image or the short side of a video |
 | `--fps`, `--kbps`, `--dpi` | `--fps 30` |
 | `--limit` | `--limit 10`, in MB |

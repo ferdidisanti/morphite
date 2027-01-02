@@ -7,8 +7,9 @@ use crate::formats::{Engines, Family, Fmt};
 pub struct Options {
     /// 10 to 100. At 100 nothing is lost that the format can keep.
     pub quality: u32,
-    /// For images the longest side, for video the shortest one, in pixels.
+    /// The largest size in pixels. `axis` says which side it limits.
     pub side: u32,
+    pub axis: Axis,
     pub fps: u32,
     pub kbps: u32,
     pub dpi: u32,
@@ -22,11 +23,44 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Self {
-        Options { quality: 0, side: 0, fps: 0, kbps: 0, dpi: 300, limit: 0, goal: 0, range: None }
+        Options { quality: 0, side: 0, axis: Axis::Auto, fps: 0, kbps: 0, dpi: 300, limit: 0, goal: 0, range: None }
     }
 }
 
+/// The side that the size option limits.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Axis {
+    /// The longest side of a picture and the shortest side of a video, such as 1080 in 1920 x 1080.
+    Auto,
+    Width,
+    Height,
+}
+
+/// The sizes that the size slider offers.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Sizes {
+    Picture,
+    VideoWidth,
+    VideoHeight,
+}
+
 impl Options {
+    /// The size of a picture of `w` x `h` pixels after the size option. It never gets larger.
+    pub fn fit(&self, w: u32, h: u32, video: bool) -> (u32, u32) {
+        let now = match self.axis {
+            Axis::Width => w,
+            Axis::Height => h,
+            Axis::Auto if video => w.min(h),
+            Axis::Auto => w.max(h),
+        };
+        if self.side == 0 || now <= self.side {
+            return (w, h);
+        }
+        let scale = self.side as f64 / now as f64;
+        let side = |v: u32| ((v as f64 * scale).round() as u32).max(1);
+        (side(w), side(h))
+    }
+
     pub fn limit_bytes(&self) -> u64 {
         if self.goal > 0 { self.goal as u64 * 1000 } else { self.limit as u64 * 1_000_000 }
     }
@@ -79,10 +113,10 @@ pub enum Control {
 
 impl Control {
     /// The stops of the slider, from the smallest file to the largest. At 0 the original value stays.
-    /// `long` is true if the size means the longest side.
-    pub fn stops(self, to: Fmt, long: bool) -> &'static [u32] {
+    pub fn stops(self, to: Fmt, sizes: Sizes) -> &'static [u32] {
         match self {
-            Control::Side if long => &[250, 500, 750, 1000, 1500, 2000, 3000, 4000, 6000, 8000, 0],
+            Control::Side if sizes == Sizes::Picture => &[250, 500, 750, 1000, 1500, 2000, 3000, 4000, 6000, 8000, 0],
+            Control::Side if sizes == Sizes::VideoWidth => &[256, 426, 640, 854, 1280, 1920, 2560, 3840, 0],
             Control::Side => &[144, 240, 360, 480, 720, 1080, 1440, 2160, 0],
             Control::Fps => &[10, 12, 15, 20, 24, 25, 30, 50, 60, 0],
             Control::Kbps => &[64, 96, 128, 160, 192, 224, 256, 320, 0],
@@ -96,8 +130,8 @@ impl Control {
     }
 
     /// The stops for a file that has the value `full`, or 0 if that is not known. A larger value would only waste space.
-    pub fn stops_below(self, to: Fmt, long: bool, full: u32) -> Vec<u32> {
-        let all = self.stops(to, long);
+    pub fn stops_below(self, to: Fmt, sizes: Sizes, full: u32) -> Vec<u32> {
+        let all = self.stops(to, sizes);
         if full == 0 || !matches!(self, Control::Side | Control::Fps) {
             return all.to_vec();
         }
@@ -229,6 +263,7 @@ pub fn only(options: &Options, shown: &[Control]) -> Options {
     Options {
         quality: if on(Control::Quality) { options.quality } else { first.quality },
         side: if on(Control::Side) { options.side } else { first.side },
+        axis: options.axis,
         fps: if on(Control::Fps) { options.fps } else { first.fps },
         kbps: if on(Control::Kbps) { options.kbps } else { first.kbps },
         dpi: if on(Control::Dpi) { options.dpi } else { first.dpi },
@@ -276,11 +311,12 @@ mod tests {
     #[test]
     fn stops_end_below_the_size_of_the_file() {
         let (jpg, mp4) = (by_name("jpg").unwrap(), by_name("mp4").unwrap());
-        assert_eq!(Control::Side.stops_below(jpg, true, 1238), [250, 500, 750, 1000, 0]);
-        assert_eq!(Control::Side.stops_below(jpg, true, 300), [70, 150, 220, 0]);
-        assert_eq!(Control::Side.stops_below(jpg, true, 0).len(), 11);
-        assert_eq!(Control::Side.stops_below(mp4, false, 720), [144, 240, 360, 480, 0]);
-        assert_eq!(Control::Fps.stops_below(mp4, false, 25), [10, 12, 15, 20, 24, 0]);
+        assert_eq!(Control::Side.stops_below(jpg, Sizes::Picture, 1238), [250, 500, 750, 1000, 0]);
+        assert_eq!(Control::Side.stops_below(jpg, Sizes::Picture, 300), [70, 150, 220, 0]);
+        assert_eq!(Control::Side.stops_below(jpg, Sizes::Picture, 0).len(), 11);
+        assert_eq!(Control::Side.stops_below(mp4, Sizes::VideoHeight, 720), [144, 240, 360, 480, 0]);
+        assert_eq!(Control::Side.stops_below(mp4, Sizes::VideoWidth, 1280), [256, 426, 640, 854, 0]);
+        assert_eq!(Control::Fps.stops_below(mp4, Sizes::VideoHeight, 25), [10, 12, 15, 20, 24, 0]);
     }
 
     #[test]
@@ -293,10 +329,21 @@ mod tests {
 
     #[test]
     fn typed_values_lie_between_the_stops() {
-        let stops = Control::Fps.stops(by_name("mp4").unwrap(), false);
+        let stops = Control::Fps.stops(by_name("mp4").unwrap(), Sizes::VideoHeight);
         assert_eq!((place_of(stops, 10), place_of(stops, 0), place_of(stops, 5)), (0.0, 1.0, 0.0));
         assert!(place_of(stops, 24) < place_of(stops, 27) && place_of(stops, 27) < place_of(stops, 30));
         assert!(place_of(stops, 120) > place_of(stops, 60) && place_of(stops, 120) < 1.0);
-        assert_eq!(place_of(Control::Dpi.stops(by_name("png").unwrap(), true), 900), 1.0);
+        assert_eq!(place_of(Control::Dpi.stops(by_name("png").unwrap(), Sizes::Picture), 900), 1.0);
+    }
+
+    #[test]
+    fn the_size_limits_the_chosen_side() {
+        let o = |side, axis| Options { side, axis, ..Default::default() };
+        assert_eq!(o(1000, Axis::Width).fit(4000, 3000, false), (1000, 750));
+        assert_eq!(o(1000, Axis::Height).fit(4000, 3000, false), (1333, 1000));
+        assert_eq!(o(1000, Axis::Auto).fit(4000, 3000, false), (1000, 750));
+        assert_eq!(o(720, Axis::Auto).fit(1920, 1080, true), (1280, 720));
+        assert_eq!(o(5000, Axis::Width).fit(4000, 3000, false), (4000, 3000));
+        assert_eq!(o(0, Axis::Height).fit(4000, 3000, false), (4000, 3000));
     }
 }

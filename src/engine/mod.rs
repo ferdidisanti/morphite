@@ -3,6 +3,7 @@
 pub mod archive;
 mod data;
 mod image;
+mod jpegopt;
 pub mod media;
 mod meta;
 mod office;
@@ -212,13 +213,21 @@ fn convert(file: &Path, plan: &Plan, cancel: &AtomicBool, progress: &(dyn Fn(f32
         if settings.on(crate::settings::Flag::Suffix) {
             stem += "-small";
         }
+        // A method that keeps every pixel ignores the quality. A size limit always needs a lossy one.
+        if limit == 0 && lossless_method(settings, from) {
+            options.quality = 100;
+        }
     }
     let options = &options;
     let out_dir = settings.out_dir.clone().unwrap_or_else(|| src.parent().unwrap_or(Path::new(".")).to_path_buf());
     let work = make_work_dir(&out_dir)?;
     let job = Job { src, from, to, stem, work: work.0.clone(), settings, options, cancel, progress };
     job.check()?;
-    let note = dispatch(&job)?;
+    let note = if job.shrinks() && from.id == "jpg" && options.quality == 100 && options.side == 0 && lossless_method(settings, from) {
+        image::optimize_jpeg(&job)?
+    } else {
+        dispatch(&job)?
+    };
     job.check()?;
 
     let mut made: Vec<PathBuf> = std::fs::read_dir(job.work.join("out"))
@@ -234,6 +243,17 @@ fn convert(file: &Path, plan: &Plan, cancel: &AtomicBool, progress: &(dyn Fn(f32
     }
     let files = made.iter().map(|p| place(p, &out_dir)).collect::<Res<Vec<_>>>()?;
     Ok(Outcome { files, note })
+}
+
+/// True if Compress keeps every pixel of this format.
+pub fn lossless_method(settings: &Settings, from: Fmt) -> bool {
+    let num = match from.id {
+        "jpg" => Num::JpgMethod,
+        "png" => Num::PngMethod,
+        "webp" => Num::WebpMethod,
+        _ => return false,
+    };
+    settings.num(num) == 1
 }
 
 fn dispatch(job: &Job) -> Res<Option<String>> {

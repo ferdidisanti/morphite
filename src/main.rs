@@ -6,14 +6,20 @@ mod keys;
 mod settings;
 mod ui;
 
-use engine::options::Options;
+use engine::options::{Axis, Options};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
 
-const USAGE: &str = "Usage: morphite --to FORMAT | --compress [--under KB] [--out FOLDER] [--strip] [--quiet] [--office]
-       [--quality 10-100] [--size PIXELS] [--fps N] [--kbps N] [--dpi N] [--limit MB] [--range FIRST-LAST] FILE...";
+const USAGE: &str = "Usage: morphite --to FORMAT | --compress [--under KB] [--lossless] [--codec h264|h265|av1]
+       [--out FOLDER] [--strip] [--quiet] [--office] [--quality 10-100] [--size PIXELS] [--width PIXELS]
+       [--height PIXELS] [--fps N] [--kbps N] [--dpi N] [--limit MB] [--range FIRST-LAST] FILE...";
+
+fn set_axis(options: &mut Options, axis: Axis) -> bool {
+    options.axis = axis;
+    true
+}
 
 fn main() -> ExitCode {
     let raw: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
@@ -50,6 +56,8 @@ fn command_line(args: Vec<String>) -> ExitCode {
         let known = match a.as_str() {
             "--quality" => number(&mut options.quality) && (10..=100).contains(&options.quality),
             "--size" => number(&mut options.side),
+            "--width" => number(&mut options.side) && set_axis(&mut options, Axis::Width),
+            "--height" => number(&mut options.side) && set_axis(&mut options, Axis::Height),
             "--fps" => number(&mut options.fps),
             "--kbps" => number(&mut options.kbps),
             "--dpi" => number(&mut options.dpi) && (10..=1200).contains(&options.dpi),
@@ -62,7 +70,7 @@ fn command_line(args: Vec<String>) -> ExitCode {
             return ExitCode::from(2);
         }
         match a.as_str() {
-            "--quality" | "--size" | "--fps" | "--kbps" | "--dpi" | "--limit" | "--under" => {}
+            "--quality" | "--size" | "--width" | "--height" | "--fps" | "--kbps" | "--dpi" | "--limit" | "--under" => {}
             "--compress" => compress = true,
             "--range" => {
                 let range = args.next();
@@ -74,6 +82,19 @@ fn command_line(args: Vec<String>) -> ExitCode {
             "--strip" => settings.set_flag(settings::Flag::Strip, true),
             "--office" => settings.set_num(settings::Num::Office, 1),
             "--quiet" => settings.set_flag(settings::Flag::Quiet, true),
+            "--lossless" => {
+                for num in [settings::Num::JpgMethod, settings::Num::PngMethod, settings::Num::WebpMethod] {
+                    settings.set_num(num, 1);
+                }
+            }
+            "--codec" => {
+                let pick = args.next().and_then(|c| ["h264", "h265", "av1"].iter().position(|n| c.eq_ignore_ascii_case(n)));
+                let Some(pick) = pick else {
+                    eprintln!("{USAGE}");
+                    return ExitCode::from(2);
+                };
+                settings.set_num(settings::Num::VideoCodec, pick as i32 + 1);
+            }
             _ if a.starts_with("--") => {
                 eprintln!("{USAGE}");
                 return ExitCode::from(2);

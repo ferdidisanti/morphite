@@ -32,6 +32,10 @@ pub enum Flag {
     CompressStart,
     /// Adds "-small" to the name of a compressed file.
     Suffix,
+    /// Hides the recent files of Convert in the sidebar.
+    FoldConvert,
+    /// Hides the recent files of Compress in the sidebar.
+    FoldCompress,
 }
 
 /// What the main window does with the files.
@@ -42,7 +46,7 @@ pub enum Tool {
     Compress,
 }
 
-const FLAGS: [(&str, bool); 16] = [
+const FLAGS: [(&str, bool); 18] = [
     ("quiet", false),
     ("strip_metadata", false),
     ("lossless_only", false),
@@ -59,6 +63,8 @@ const FLAGS: [(&str, bool); 16] = [
     ("compress", true),
     ("compress_start", false),
     ("compress_suffix", true),
+    ("fold_convert", false),
+    ("fold_compress", false),
 ];
 
 /// Settings that hold a number. Choices store the index of the option. The order matches `NUMS`.
@@ -88,6 +94,16 @@ pub enum Num {
     Quality,
     /// Compresses to a quality (0) or to a size (1).
     CompressBy,
+    /// How Compress makes a JPG smaller: 0 encodes it again, 1 keeps every pixel.
+    JpgMethod,
+    /// How Compress makes a PNG smaller: 0 uses fewer colors, 1 keeps every pixel.
+    PngMethod,
+    /// How Compress makes a WebP smaller: 0 loses detail, 1 keeps every pixel.
+    WebpMethod,
+    /// The video format of compressed videos: 0 picks one, then H.264, H.265 and AV1.
+    VideoCodec,
+    /// The size slider limits the width (0) or the height (1).
+    SideBy,
 }
 
 pub struct Range {
@@ -115,7 +131,7 @@ const fn stepped(step: i32, range: Range) -> Range {
     Range { step, ..range }
 }
 
-const NUMS: [Range; 18] = [
+const NUMS: [Range; 23] = [
     range("background", 0, 2, 0, ""),
     range("image_fit", 0, 2, 0, ""),
     range("image_blur", 0, 60, 0, " px"),
@@ -134,6 +150,11 @@ const NUMS: [Range; 18] = [
     range("details_width", 248, 420, 264, " px"),
     stepped(5, range("compress_quality", 10, 100, 75, "")),
     range("compress_by", 0, 1, 0, ""),
+    range("jpg_method", 0, 1, 0, ""),
+    range("png_method", 0, 1, 0, ""),
+    range("webp_method", 0, 1, 0, ""),
+    range("video_codec", 0, 3, 0, ""),
+    range("side_by", 0, 1, 0, ""),
 ];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -345,27 +366,38 @@ impl Num {
     }
 }
 
-/// A finished conversion in the sidebar.
+/// A finished file in the sidebar.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Recent {
     /// Seconds since 1970.
     pub time: u64,
+    /// The tool that made the file.
+    pub tool: Tool,
     pub from: String,
     pub path: PathBuf,
 }
 
 pub const MAX_RECENT: usize = 30;
 
+/// Reads lines of `time|tool|from|path`. Lines from before 0.9 have no tool and come from Convert.
 fn parse_recent(text: &str) -> Vec<Recent> {
     let line = |l: &str| {
-        let mut parts = l.splitn(3, '|');
-        Some(Recent { time: parts.next()?.parse().ok()?, from: parts.next()?.into(), path: parts.next()?.into() })
+        let parts: Vec<&str> = l.splitn(4, '|').collect();
+        let (tool, rest) = match parts.as_slice() {
+            [_, "compress", ..] if parts.len() == 4 => (Tool::Compress, &parts[2..]),
+            [_, "convert", ..] if parts.len() == 4 => (Tool::Convert, &parts[2..]),
+            // A path cannot hold "|", so an old line splits into three parts.
+            _ => (Tool::Convert, &parts[1..]),
+        };
+        let [from, path] = rest else { return None };
+        Some(Recent { time: parts[0].parse().ok()?, tool, from: (*from).into(), path: path.into() })
     };
     text.lines().filter_map(line).take(MAX_RECENT).collect()
 }
 
 fn format_recent(list: &[Recent]) -> String {
-    list.iter().map(|r| format!("{}|{}|{}\n", r.time, r.from, Path::display(&r.path))).collect()
+    let tool = |t: Tool| if t == Tool::Compress { "compress" } else { "convert" };
+    list.iter().map(|r| format!("{}|{}|{}|{}\n", r.time, tool(r.tool), r.from, Path::display(&r.path))).collect()
 }
 
 pub fn load_recent() -> Vec<Recent> {
@@ -426,7 +458,12 @@ mod tests {
 
     #[test]
     fn recent_files_round_trip() {
-        let list = vec![Recent { time: 5, from: "PNG".into(), path: "C:/a|b.jpg".into() }];
+        let list = vec![
+            Recent { time: 5, tool: Tool::Compress, from: "PNG".into(), path: "C:/a|b.png".into() },
+            Recent { time: 6, tool: Tool::Convert, from: "PNG".into(), path: "C:/c.jpg".into() },
+        ];
         assert_eq!(parse_recent(&format_recent(&list)), list);
+        let old = Recent { time: 7, tool: Tool::Convert, from: "PNG".into(), path: "C:/d.jpg".into() };
+        assert_eq!(parse_recent("7|PNG|C:/d.jpg\n"), [old]);
     }
 }
