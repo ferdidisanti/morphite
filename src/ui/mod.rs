@@ -5,6 +5,7 @@ mod gfx;
 mod loader;
 mod panel;
 mod state;
+mod usage;
 mod view;
 
 use crate::engine::options::{Control, Options};
@@ -45,6 +46,8 @@ const CARET_TIMER: usize = 1;
 const GUESS_TIMER: usize = 2;
 /// Shows the name of a button after the mouse rests on it.
 const TIP_TIMER: usize = 3;
+/// Reads how busy the PC is.
+const USAGE_TIMER: usize = 4;
 /// Sent by the worker thread. `lparam` owns a boxed `Event`.
 const WM_FILE_DONE: u32 = WM_APP + 1;
 /// Sent by the worker thread. `wparam` is the progress in 1/1000.
@@ -245,6 +248,9 @@ pub fn run(mode: Mode) -> Result<()> {
         };
         ui.apply();
         ui.refresh_disk();
+        ui.state.usage.refresh();
+        // The first number for the processor needs two readings, so the second one comes soon.
+        SetTimer(Some(main), USAGE_TIMER, 500, None);
         UI.with(|u| *u.borrow_mut() = Some(ui));
         place_in_center(main, size);
         let _ = ShowWindow(main, SW_SHOW);
@@ -2093,6 +2099,16 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                     ui.hide_tip();
                     ui.state.tip = true;
                     ui.redraw();
+                });
+                return LRESULT(0);
+            }
+            WM_TIMER if wparam.0 == USAGE_TIMER => {
+                SetTimer(Some(hwnd), USAGE_TIMER, 2000, None);
+                with(|ui| {
+                    let s = &mut ui.state;
+                    if s.usage.refresh() && s.details_shown && s.usage_seen && !IsIconic(hwnd).as_bool() {
+                        redraw(hwnd);
+                    }
                 });
                 return LRESULT(0);
             }

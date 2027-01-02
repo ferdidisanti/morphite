@@ -309,6 +309,9 @@ pub struct State {
     pub page_room: f32,
     /// Free and total bytes on the disk that receives the files.
     pub disk: (u64, u64),
+    pub usage: super::usage::Usage,
+    /// True if the processor and memory lines are on screen.
+    pub usage_seen: bool,
     pub backdrop: Option<Backdrop>,
     pub fonts: Vec<String>,
     pub font_anchor: Rect,
@@ -555,6 +558,8 @@ impl State {
             page_scroll: 0.0,
             page_room: 0.0,
             disk: (0, 0),
+            usage: Default::default(),
+            usage_seen: false,
             backdrop: None,
             fonts: vec![],
             font_anchor: Rect::default(),
