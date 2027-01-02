@@ -157,6 +157,12 @@ pub fn sink(cmd: &mut Command) -> Res<(Child, Group)> {
     spawn(cmd.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()))
 }
 
+/// Starts a program that reads questions from standard input and writes answers to standard output.
+pub fn talk(cmd: &mut Command) -> Res<(Child, Group)> {
+    // The user waits for the answers.
+    spawn(cmd.stdin(Stdio::piped()).stderr(Stdio::null()).creation_flags(CREATE_NO_WINDOW.0))
+}
+
 /// Waits until the program ends, but not longer than this many milliseconds.
 fn wait(child: &Child, most: u32) {
     unsafe { WaitForSingleObject(HANDLE(child.as_raw_handle()), most) };
