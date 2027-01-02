@@ -15,6 +15,7 @@ pub mod pages;
 mod palette;
 pub mod parts;
 mod pdf;
+pub mod player;
 pub mod preview;
 mod process;
 pub mod setup;

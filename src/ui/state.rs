@@ -81,6 +81,9 @@ pub enum Hit {
     LookZoom(i32),
     /// Opens or closes the large preview.
     Large(bool),
+    /// Plays or stops the preview.
+    Play,
+    Mute,
     /// Goes to the next or the previous file.
     Step(i32),
     Paint(Paint, u32),
@@ -119,6 +122,8 @@ pub enum Knob {
     Place,
     /// The zoom of the large preview.
     Zoom,
+    /// The shape of a merged video.
+    Shape,
     /// The line between before and after.
     Split,
     /// The place of the enlarged picture.
@@ -310,6 +315,14 @@ impl TileDrag {
         let slot = i + after as usize;
         (slot != self.index && slot != self.index + 1).then_some(slot)
     }
+}
+
+/// The preview while it plays.
+#[derive(Default)]
+pub struct Playing {
+    pub place: f64,
+    /// The last picture of a video.
+    pub picture: Option<Pixels>,
 }
 
 /// What the preview knows about the file that Merge would make.
@@ -531,6 +544,9 @@ pub struct State {
     pub panel_changed: bool,
     /// The page or the second that the user chose for the preview.
     pub chosen_place: Option<f64>,
+    pub playing: Option<Playing>,
+    /// The loudness of a sound over time, for the preview.
+    pub wave: Option<(PathBuf, Vec<f32>)>,
     pub before: Option<Loaded>,
     pub after: Option<Loaded>,
     /// Before and after, only while the user looks closely.
@@ -797,6 +813,8 @@ impl State {
             panel_room: 0.0,
             panel_changed: false,
             chosen_place: None,
+            playing: None,
+            wave: None,
             before: None,
             after: None,
             full: [None, None],
@@ -1428,8 +1446,63 @@ impl State {
         self.current_facts().map_or((0.0, 0.0), |f| if f.pages > 0 { (1.0, f.pages as f64) } else { (0.0, f.seconds) })
     }
 
+    /// The seconds that the preview can play, or 0.
+    pub fn play_length(&self) -> f64 {
+        if self.in_pages() {
+            return 0.0;
+        }
+        let seconds = if self.merge() {
+            self.draft.as_ref().filter(|d| d.problem.is_none()).map_or(0.0, |d| d.seconds)
+        } else {
+            self.current_facts().map_or(0.0, |f| f.seconds)
+        };
+        if seconds > 0.2 { seconds } else { 0.0 }
+    }
+
+    /// The selected file is a sound, or Merge joins sounds.
+    pub fn sounds(&self) -> bool {
+        let sound = |f: &PathBuf| detect(f).is_some_and(|f| f.cat == Cat::Audio);
+        if self.merge() { self.merge_kind() == Some(Kind::Audio) } else { self.files.get(self.selected).is_some_and(sound) }
+    }
+
+    /// The volume of the preview, from 0 to 100.
+    pub fn volume(&self) -> u32 {
+        if self.settings.on(Flag::Muted) { 0 } else { self.settings.num(Num::Volume) as u32 }
+    }
+
+    /// The stops of a slider whose setting has no even steps.
+    pub fn num_stops(&self, num: Num) -> Option<Vec<i32>> {
+        Some(match num {
+            Num::MergeSheet => self.sheet_stops().into_iter().map(|n| n as i32).collect(),
+            Num::MergeFrame => media::FRAMES.iter().map(|f| f.0).collect(),
+            Num::MergeFps => media::RATES.iter().map(|r| r.0).collect(),
+            _ => return None,
+        })
+    }
+
+    /// The width, the height and the frame rate of the merged video, as soon as all files are known.
+    pub fn merged_frame(&self) -> Option<((u32, u32), f64)> {
+        let known = |(i, f): (usize, &PathBuf)| {
+            let f = self.facts.get(f).filter(|f| f.size.0 > 0)?;
+            let (w, h) = f.size;
+            Some((if self.part(i).1 % 2 == 0 { (w, h) } else { (h, w) }, if f.fps > 0.0 && f.fps <= 120.0 { f.fps } else { 30.0 }))
+        };
+        let all: Vec<_> = self.files.iter().enumerate().map(known).collect::<Option<_>>()?;
+        let sizes: Vec<_> = all.iter().map(|a| a.0).collect();
+        let choice = self.settings.num(Num::MergeFps);
+        let fps = match media::RATES.iter().find(|r| r.0 == choice).map_or(0, |r| r.2) {
+            0 if choice == 4 => all.iter().map(|a| a.1).fold(1.0, f64::max),
+            0 => all.first()?.1,
+            fixed => fixed as f64,
+        };
+        Some((media::frame_size(&sizes, self.settings.num(Num::MergeFrame), self.settings.num(Num::MergeShape)), fps))
+    }
+
     /// The page (from 0) or the second that the preview shows.
     pub fn place(&self) -> f64 {
+        if let Some(p) = &self.playing {
+            return p.place;
+        }
         if self.merge() {
             let place = self.chosen_place.or(self.draft.as_ref().map(|d| d.place)).unwrap_or(0.0);
             // While the document scrolls, the place can be inside a page.
