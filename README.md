@@ -40,20 +40,20 @@ PDFs, pictures and documents become one PDF. Videos become one video, and audios
 Merge has two editors. Click the preview to open them.
 
 <details>
-<summary><b>Video editor</b></summary>
-
-A timeline where you split, trim, speed up and mirror clips, and change their sound and colors. Drag one of 15 transitions between two clips, and put text and drawings on top.
-
-![The video editor with three clips and two transitions on the timeline](assets/video-editor.png)
-
-</details>
-
-<details>
 <summary><b>PDF editor</b></summary>
 
 Draw, write and highlight on the pages. Turn them, color the paper, add page numbers and put up to 16 pages on a sheet.
 
 ![The PDF editor with numbered steps, a highlighted line, an arrow and a note](assets/pdf-editor.png)
+
+</details>
+
+<details>
+<summary><b>Video editor</b></summary>
+
+A timeline where you split, trim, speed up and mirror clips, and change their sound and colors. Drag one of 15 transitions between two clips, and put text and drawings on top.
+
+![The video editor with three clips and two transitions on the timeline](assets/video-editor.png)
 
 </details>
 
