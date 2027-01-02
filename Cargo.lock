@@ -659,7 +659,7 @@ dependencies = [
 
 [[package]]
 name = "morphite"
-version = "0.48.1"
+version = "0.48.2"
 dependencies = [
  "morphite-app",
  "winresource",
@@ -667,7 +667,7 @@ dependencies = [
 
 [[package]]
 name = "morphite-app"
-version = "0.48.1"
+version = "0.48.2"
 dependencies = [
  "image",
  "libdeflater",
