@@ -195,14 +195,17 @@ pub fn document(c: &mut Canvas, s: &mut State, hits: &mut Hits, view: Rect, larg
 
 /// Draws the loudness of a sound over time. The mouse goes to another place on it.
 /// The part that is over has the accent color. In a merge, that is the part of the selected file.
-fn wave(c: &mut Canvas, s: &State, hits: &mut Hits, view: Rect, all: &[f32], seconds: f64) {
+pub fn wave(c: &mut Canvas, s: &State, hits: &mut Hits, view: Rect, all: &[f32], seconds: f64) {
     if seconds <= 0.0 || all.is_empty() {
         return;
     }
     let h = view.h.min(320.0);
     let r = rect(view.x, view.y + (view.h - h) / 2.0, view.w, h);
     c.fill(r, small_radius(c), c.t.ink(0.04));
-    hits.add(r, Hit::Slide(Knob::Place));
+    // In a merge, a click opens the editor.
+    if !s.merge() {
+        hits.add(r, Hit::Slide(Knob::Place));
+    }
     let inner = r.inset(8.0, 8.0);
     let at = |second: f64| inner.x + inner.w * (second / seconds).clamp(0.0, 1.0) as f32;
     let place = s.place();
@@ -1111,7 +1114,7 @@ pub fn large_preview(c: &mut Canvas, s: &mut State, hits: &mut Hits) {
         s.leaf_wants[0] = vec![0];
     }
     let height = c.h - TITLE_HEIGHT - editor::BAR;
-    let film = s.film() && s.draft.as_ref().is_none_or(|d| d.problem.is_none());
+    let film = s.timed() && s.draft.as_ref().is_none_or(|d| d.problem.is_none());
     if film || s.merge() && s.in_pages() && s.draft.as_ref().is_some_and(|d| d.problem.is_none() && d.pages > 0) {
         editor::editor(c, s, hits);
         let side = s.editor.side.w;

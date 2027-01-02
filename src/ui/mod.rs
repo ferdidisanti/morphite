@@ -9,6 +9,7 @@ mod merge;
 mod panel;
 mod presets;
 mod state;
+mod tape;
 mod view;
 
 use crate::engine::draft::{Ask, At, Drafts, Drawn, Look as Drawing};
@@ -549,6 +550,7 @@ impl Ui {
                 s.full[after as usize] = Some((path, place, picture));
             }
             (Want::Still(path, n, _), Got::Still(picture)) => _ = s.stills.insert((path, n), picture),
+            (Want::Tape(path), Got::Tape(all)) if s.files.contains(&path) => _ = s.tapes.insert(path, all),
             (Want::Wave(path), Got::Wave(all)) if s.film() => _ = s.waves.insert(path, all),
             (Want::Wave(path), Got::Wave(all)) if s.files.get(s.selected) == Some(&path) => s.wave = Some((path, all)),
             _ => {}
@@ -691,7 +693,10 @@ impl Ui {
                     _ => vec![],
                 };
                 let (loud, shot) = match d.look {
-                    Drawing::Sound(loud) => (loud, None),
+                    Drawing::Sound(heard) => {
+                        s.ears = heard.ears.into_iter().collect();
+                        (heard.loud, None)
+                    }
                     Drawing::Picture(p) if d.pages > 0 => {
                         s.leaves.retain(|n, _| *n < d.pages);
                         let list = if d.limit == loader::LEAF { &mut s.leaves } else { &mut s.sharp };
@@ -907,12 +912,12 @@ impl Ui {
         let s = &mut self.state;
         let Some(playing) = s.playing.take() else { return true };
         // The user can have another file by now.
-        let same = if s.film() {
+        let same = if s.timed() {
             // A change of the clips does not move the place.
             true
         } else if s.merge() { played.0 == s.merge_items() && played.2.0 == s.selected } else { s.files.get(s.selected) == played.0.first().map(|i| &i.path) };
         if same {
-            let fine = if s.film() { 100.0 } else { 10.0 };
+            let fine = if s.timed() { 100.0 } else { 10.0 };
             s.chosen_place = Some((playing.place * fine).round() / fine).map(|p| p.min((s.play_length() - 0.1).max(0.0)));
             if let Some(picture) = playing.picture {
                 let path = if s.merge() { PathBuf::new() } else { played.0[0].path.clone() };
@@ -935,11 +940,17 @@ impl Ui {
         }
         let again = now.as_ref().is_some_and(|n| n.0 == played.0 && n.1 == played.1);
         // While the mouse holds a slider, the old result plays on.
-        if again && self.drag.is_some() && now.is_some_and(|n| n.2 == played.2) {
+        if again && self.drag.is_some() && now.as_ref().is_some_and(|n| n.2 == played.2) {
+            return;
+        }
+        // A sound with other options goes on from the same moment, so that the user hears the change at once.
+        // While the mouse still holds a slider, the old one plays on.
+        let tuned = self.state.tape() && now.as_ref().is_some_and(|n| n.0.len() == played.0.len() && n.0.iter().zip(&played.0).all(|(a, b)| a.path == b.path && a.part == b.part));
+        if tuned && self.drag.is_some() {
             return;
         }
         self.stop_player();
-        if again {
+        if again || tuned {
             self.play();
         }
     }
@@ -956,6 +967,11 @@ impl Ui {
                     p.place = place.min(length);
                     if let Some((before, after)) = picture {
                         (p.picture, p.after) = (Some(before), after);
+                    }
+                    if let Some(new) = player.meter() {
+                        let fall = |old: f32, new: f32, by: f32| new.max(old - by);
+                        p.meter.sides = [0, 1].map(|i| fall(p.meter.sides[i], new.sides[i], 0.035));
+                        p.meter.bands = std::array::from_fn(|i| fall(p.meter.bands[i], new.bands[i], 0.04));
                     }
                     p.waits = player.waits();
                     let same = p.place > 0.0 && matches!(self.player.as_ref(), Some((_, played)) if !played.3.is_empty()) && !two_sounds;
@@ -2513,7 +2529,7 @@ impl Ui {
                 });
                 self.redraw();
             }
-            _ if bare && self.state.edits() && editor::TOOLS.iter().any(|t| t.1 as u16 == key.0) => {
+            _ if bare && self.state.edits() && !self.state.tape() && editor::TOOLS.iter().any(|t| t.1 as u16 == key.0) => {
                 self.state.pick_tool(editor::TOOLS.into_iter().find(|t| t.1 as u16 == key.0)?.0);
                 self.redraw();
             }
@@ -2574,7 +2590,7 @@ impl Ui {
         let s = &mut self.state;
         let ctrl = pressed.ctrl && !pressed.alt;
         let picked = s.editor.picked.is_some();
-        let film = s.film();
+        let film = s.timed();
         let step = if pressed.shift { 10.0 } else { 1.0 };
         match key {
             VK_Z if ctrl => s.undo_ink(pressed.shift),
@@ -2587,6 +2603,7 @@ impl Ui {
             VK_S if film => {
                 self.edit_ink(Do::Split);
             }
+            VK_SPACE if film && !ctrl && !pressed.alt && !pressed.shift => _ = self.click(0, Hit::Play),
             VK_B if film && ctrl => self.edit_ink(Do::Split),
             VK_Q if film && !ctrl && !pressed.alt => self.edit_ink(Do::CutLeft),
             VK_W if film && !ctrl && !pressed.alt => self.edit_ink(Do::CutRight),
@@ -3393,7 +3410,7 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                     if !s.large || s.menu.is_some() || s.page.is_some() || ui.drag.is_some() {
                         return;
                     }
-                    if s.film() && s.editor.film.area.contains(x, y) {
+                    if s.timed() && s.editor.film.area.contains(x, y) {
                         s.scroll_film(delta * 90.0);
                     } else if s.scrolls() && !s.editor.side.contains(x, y) && !s.editor.options.contains(x, y) {
                         s.lens.center.0 += delta * 90.0 / s.scroll.wide.max(1.0);
@@ -3418,7 +3435,7 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                     } else if ui.state.large && ui.state.editor.side.contains(x, y) {
                         let e = &mut ui.state.editor;
                         e.side_at = (e.side_at - delta * 110.0).clamp(0.0, e.side_room);
-                    } else if ui.state.large && ui.state.film() && ui.state.editor.film.area.contains(x, y) {
+                    } else if ui.state.large && ui.state.timed() && ui.state.editor.film.area.contains(x, y) {
                         if wparam.0 & 8 != 0 {
                             ui.state.zoom_film(1.25f64.powf(delta as f64), Some(x));
                         } else if ui.drag.is_none() {

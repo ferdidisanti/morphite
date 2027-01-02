@@ -34,8 +34,7 @@ pub struct Ask {
 
 pub enum Look {
     Picture(Pixels),
-    /// The loudness from 0 to 1, from the start to the end.
-    Sound(Vec<f32>),
+    Sound(media::tape::Heard),
 }
 
 pub struct Drawn {
@@ -186,8 +185,9 @@ impl Desk {
                 Ok(Drawn { look: Look::Picture(pixels(shot.picture)), place: shot.place, pages: 0, seconds: shot.seconds, starts: shot.starts, sizes: vec![], cells: vec![], puts: vec![], content: 0, limit: ask.limit })
             }
             Some(Kind::Audio) => {
-                let (loud, seconds, starts) = self.reel.sound(&ask.items, &ask.settings, cancel)?;
-                Ok(Drawn { look: Look::Sound(loud), place: 0.0, pages: 0, seconds, starts, sizes: vec![], cells: vec![], puts: vec![], content: 0, limit: ask.limit })
+                let mut heard = media::tape::listen_all(&ask.items, &ask.settings, cancel)?;
+                let (seconds, starts) = (heard.seconds, std::mem::take(&mut heard.starts));
+                Ok(Drawn { look: Look::Sound(heard), place: 0.0, pages: 0, seconds, starts, sizes: vec![], cells: vec![], puts: vec![], content: 0, limit: ask.limit })
             }
             None => Err("No preview for these files".into()),
         }

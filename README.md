@@ -37,7 +37,7 @@ PDFs, pictures and documents become one PDF. Videos become one video, and audios
 
 ![Merge with a PDF and three pictures, and the preview of the new PDF](assets/merge.png)
 
-Merge has two editors. Click the preview to open them.
+Merge has three editors. Click the preview to open them.
 
 <details>
 <summary><b>PDF editor</b></summary>
@@ -54,6 +54,15 @@ Draw, write and highlight on the pages. Turn them, color the paper, add page num
 A timeline where you split, trim, speed up and mirror clips, and change their sound and colors. Drag one of 15 transitions between two clips, and put text and drawings on top.
 
 ![The video editor with three clips and two transitions on the timeline](assets/video-editor.png)
+
+</details>
+
+<details>
+<summary><b>Audio editor</b></summary>
+
+The same timeline for sounds. Split, trim, fade and reverse them, take out the pauses with one click, and change volume, tone, pitch and speed. It has six transitions, effects such as echo and phone, and a live view of the frequencies.
+
+![The audio editor with a tune that fades into an interview](assets/audio-editor.png)
 
 </details>
 
