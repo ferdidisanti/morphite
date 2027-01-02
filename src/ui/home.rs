@@ -113,7 +113,7 @@ pub fn center(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
     let mut words = words(s, hits);
     let mut said = words.0.as_ref().map_or(0.0, |t| c.measure(&t.0, Medium, 12.5) + if done { 28.0 } else { 0.0 });
     if let Some(time) = words.1.as_ref().filter(|_| done) {
-        said += c.measure(time, Regular, 12.0) + 12.0;
+        said += c.measure(time, Medium, 12.5) + 14.0;
     }
     // The folders leave the text some room, and the others go to the next row.
     let row_w = w - 2.0 * INSET;
@@ -127,7 +127,7 @@ pub fn center(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
     if done && said > left {
         // The files are already in their folder, so the result takes the place of the folders.
         places.clear();
-        (left, tag, chips_w, chips_h) = (left + chips_w, 0.0, 0.0, CHIP);
+        (left, tag, chips_w, chips_h) = (left + chips_w + 10.0, 0.0, 0.0, CHIP);
     }
     let mut long = said > left;
     if long && matches!(s.status, Status::Idle) {
@@ -400,18 +400,25 @@ fn now(s: &State) -> (String, Hit, Option<f32>) {
 
 /// The height that the button needs below the options of an editor, with what happened above it.
 pub fn export_height(s: &State) -> f32 {
-    if matches!(s.status, Status::Done(_) | Status::Failed(_)) { 88.0 } else { 66.0 }
+    match s.status {
+        Status::Done(_) if s.took.is_some() => 106.0,
+        Status::Done(_) | Status::Failed(_) => 88.0,
+        _ => 66.0,
+    }
 }
 
 /// The button that makes the file, below the options of an editor.
 pub fn export(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect) {
     c.fill(rect(r.x + 1.0, r.y, r.w - 1.0, 1.0), 0.0, c.t.ink(0.10));
     let (text, color) = match &s.status {
-        Status::Done(text) => (timed(s, text).0, GREEN),
+        Status::Done(text) => (text.clone(), GREEN),
         Status::Failed(text) => (text.clone(), WARM),
         _ => (String::new(), GREEN),
     };
     c.text(&text, rect(r.x + 14.0, r.y + 8.0, r.w - 28.0, 20.0), Regular, 12.0, Center, c.t.status(color));
+    if let Some(time) = time(s) {
+        c.text(&time, rect(r.x + 14.0, r.y + 26.0, r.w - 28.0, 20.0), Regular, 12.0, Center, c.t.ink(DIM));
+    }
     let (mut text, hit, part) = now(s);
     let mut go = rect(r.x + 14.0, r.y + r.h - 54.0, r.w - 28.0, 42.0);
     if hit == Hit::Reveal && !s.merge() {
@@ -446,6 +453,7 @@ pub fn small_export(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect) {
 }
 
 /// Writes what happens or happened. The second text needs room for all of it.
+/// After a job it is the time, which always shows. A long result gets shorter for it.
 fn say(c: &mut Canvas, words: Words, r: Rect, done: bool) {
     let (Some((first, color)), second) = words else { return };
     let color = color.map_or(c.t.ink(TEXT), |k| c.t.status(k));
@@ -456,7 +464,13 @@ fn say(c: &mut Canvas, words: Words, r: Rect, done: bool) {
         c.icon(glyph::CHECK, rect(x, r.y, 18.0, r.h), 9.5, color);
         x += 26.0;
     }
-    let wide = c.measure(&first, Medium, 12.5) + 2.0;
+    let mut wide = c.measure(&first, Medium, 12.5) + 2.0;
+    if let Some(time) = second.as_ref().filter(|_| done) {
+        let own = c.measure(time, Medium, 12.5) + 2.0;
+        wide = wide.min(r.x + r.w - x - 10.0 - own).max(0.0);
+        c.text(&first, rect(x, r.y, wide, r.h), Medium, 12.5, Left, color);
+        return c.text(time, rect(x + wide + 10.0, r.y, own, r.h), Medium, 12.5, Left, c.t.ink(DIM));
+    }
     c.text(&first, rect(x, r.y, r.x + r.w - x, r.h), Medium, 12.5, Left, color);
     if let Some(second) = second {
         x += wide + 10.0;
@@ -466,13 +480,10 @@ fn say(c: &mut Canvas, words: Words, r: Rect, done: bool) {
     }
 }
 
-/// The result with the time that it took. The second text is the time alone, if it can stand after the first one.
-fn timed(s: &State, text: &str) -> (String, Option<String>) {
-    let Some(time) = s.took.map(|t| format!("in {}", duration(t))) else { return (text.into(), None) };
-    match text.split_once(". ") {
-        Some((first, rest)) => (format!("{first} {time}. {rest}"), None),
-        None => (format!("{text} {time}"), Some(time)),
-    }
+/// How long the finished job took.
+fn time(s: &State) -> Option<String> {
+    let took = s.took.filter(|_| matches!(s.status, Status::Done(_)))?;
+    Some(format!("Done in {}", duration(took)))
 }
 
 type Words = (Option<(String, Option<Color>)>, Option<String>);
@@ -496,10 +507,7 @@ fn words(s: &State, hits: &Hits) -> Words {
     let say = |text: String| (Some((text, None)), None);
     match &s.status {
         Status::Failed(text) => return (Some((text.clone(), Some(WARM))), None),
-        Status::Done(text) => {
-            let (all, time) = timed(s, text);
-            return (Some((if time.is_some() { text.clone() } else { all }, Some(GREEN))), time);
-        }
+        Status::Done(text) => return (Some((text.clone(), Some(GREEN))), time(s)),
         Status::Working { .. } => return say(match s.tool {
             Tool::Compress => "Compressing".into(),
             Tool::Merge => "Merging".into(),
