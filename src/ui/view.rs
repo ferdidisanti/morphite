@@ -220,6 +220,7 @@ pub fn main_window(c: &mut Canvas, s: &mut State, maximized: bool, hits: &mut Hi
     let all = rect(0.0, 0.0, c.w, c.h);
     background(c, s, all);
     s.leaf_wants = [vec![], vec![]];
+    s.sharp_wants.clear();
     s.scroll.area = Rect::default();
 
     // Without room for both sides, the details stay.
