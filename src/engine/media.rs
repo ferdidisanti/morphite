@@ -265,8 +265,10 @@ fn smaller_of(job: &Job, seconds: f64, [first, second]: [&[String]; 2], out: &Pa
 }
 
 fn run_one(job: &Job, seconds: f64, args: &[String], out: &Path) -> Res<()> {
-    let ffmpeg = process::ffmpeg().ok_or("FFmpeg is missing")?;
-    let mut cmd = process::command(ffmpeg);
+    run_with(job, seconds, args, out, process::command(process::ffmpeg().ok_or("FFmpeg is missing")?))
+}
+
+fn run_with(job: &Job, seconds: f64, args: &[String], out: &Path, mut cmd: std::process::Command) -> Res<()> {
     cmd.args(["-hide_banner", "-v", "error", "-nostats", "-progress", "pipe:1", "-y"]);
     cmd.args(args);
     if job.settings.on(Flag::Quiet) {
