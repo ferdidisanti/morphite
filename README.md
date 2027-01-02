@@ -58,21 +58,21 @@ PDFs, pictures and documents become one PDF. Drag the files into the order that 
 
 ### GIF Maker
 
-A video or a picture becomes a GIF, and the preview shows the real result while you change it. Every one of the 70 effects appears on your own file, such as VHS, rain, glow, watercolor and broken glass. Trim, crop, speed up or play it both ways, write a caption with emoji, add subtitles, or remove a green screen. You can also put several effects into one GIF.
+A video or a picture becomes a GIF, and the preview shows the real result while you change it. The side panel shows 69 effects on your own file, such as VHS, rain, glow, watercolor and broken glass, and 8 color filters. Trim, crop, speed up or play it both ways, or remove a green screen.
 
-![GIF Maker with dunes in the duotone effect and the row of effects on the same video](assets/gif.png)
+![GIF Maker with dunes in the duotone effect and the side panel with the effects on the same video](assets/gif.png)
 
 ### ASCII Maker
 
-Pictures and videos drawn with letters, dots, tiles or particles. It has 14 styles and 20 ready looks that you see on your own file, and options for colors, light, edges and effects such as an old curved monitor. Save a PNG, JPG, WebP or text file, or a video in up to 4K with its sound.
+Pictures and videos drawn with letters, dots, tiles or particles. It has 14 styles and 20 presets that you see on your own file, and options for colors, light, edges and effects such as an old curved monitor. Save a PNG, JPG, WebP or text file, or a video in up to 4K with its sound.
 
-![ASCII Maker with a landscape made of letters and the row of ready looks](assets/ascii.png)
+![ASCII Maker with a landscape made of letters and the side panel with the presets](assets/ascii.png)
 
 ### Image Editor
 
-Crop, turn and straighten a picture, and change its light, colors and detail. The row below the preview shows 16 filters on your own picture. Each file has its own changes with undo and redo, and one click gives the light and colors to all files. A picture that you only crop or turn keeps its exact pixels in a PNG. The original always stays as it is.
+Crop, turn and straighten a picture, and change its light, colors and detail. The side panel shows 16 filters on your own picture. You can zoom in and out, also while you crop. Each file has its own changes with undo and redo, and one click gives the light and colors to all files. A picture that you only crop or turn keeps its exact pixels in a PNG. The original always stays as it is.
 
-![Image Editor with a landscape in the Golden filter and the line with five handles for the light](assets/image-editor.png)
+![Image Editor with a landscape in the Golden filter and the side panel with all filters](assets/image-editor.png)
 
 ### Video Editor
 
@@ -142,7 +142,7 @@ The installer is the same file as the program. It installs when its name contain
 ## Code
 
 - `src/formats.rs`: the format list and the rules for what converts to what
-- `src/engine/`: one file per group of formats, `studio.rs` for GIF Maker and ASCII Maker, `photo.rs` for Image Editor, `letters.rs` for their letters and captions, `merge.rs` for PDF Maker, Video Editor and Audio Editor, `effects.rs` for the effects of clips, `pages.rs` for its pages, `ink.rs` for the drawings on them, `draft.rs` for the preview of the new PDF, `options.rs` for the options, `preview.rs` for thumbnails, file details and the expected size, `parts.rs` for downloads and `setup.rs` for the installer
+- `src/engine/`: one file per group of formats, `studio.rs` for GIF Maker and ASCII Maker, `photo.rs` for Image Editor, `letters.rs` for the letters of ASCII Maker, `merge.rs` for PDF Maker, Video Editor and Audio Editor, `effects.rs` for the effects of clips, `pages.rs` for its pages, `ink.rs` for the drawings on them, `draft.rs` for the preview of the new PDF, `options.rs` for the options, `preview.rs` for thumbnails, file details and the expected size, `parts.rs` for downloads and `setup.rs` for the installer
 - `pixels/`: a package with the parts that read, change and write pixels (JPG, WebP, PNG, GIF, the effects, the ASCII styles and the changes of Image Editor), built for speed
 - `app/`: the package file of the code in `src/`, built for size
 - `src/ui/`: the window, drawn with Direct2D on the CPU. `home.rs` is the middle of the window, `art.rs` has the drawings and the sliders, `gallery.rs` is the file view, `panel.rs` is the details sidebar and the large preview, `side.rs` has the options of Convert and Compress, `studio.rs` is the editor of GIF Maker, ASCII Maker and Image Editor, `photo.rs` has the frame, the history and the options of Image Editor, `editor.rs` is the PDF editor, `film.rs` and `tape.rs` are Video Editor and Audio Editor, and `compare.rs` is Compare

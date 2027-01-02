@@ -280,6 +280,14 @@ impl State {
         Some((side(x, r.x, r.w), side(y, r.y, r.h)))
     }
 
+    /// True if a drag from this place moves the enlarged picture and not the frame: next to the frame, or inside it while
+    /// a part of it is out of sight.
+    pub fn crop_pans(&self, at: (f32, f32)) -> bool {
+        let (v, r) = (self.lens.view.inset(-1.0, -1.0), self.frame());
+        let inside = v.contains(r.x, r.y) && v.contains(r.x + r.w, r.y + r.h);
+        self.crops() && self.lens.zoom > 1.0 && self.crop_grip(at).is_none_or(|side| side == (0, 0) && !inside)
+    }
+
     /// The mouse holds the frame and is at this place.
     pub fn drag_crop(&mut self, at: (f32, f32)) {
         let p = self.lens.place;
@@ -313,8 +321,15 @@ impl State {
 pub fn frame(c: &mut Canvas, s: &State, hits: &mut Hits) {
     let (p, r) = (s.lens.place, s.frame());
     // A click that just misses a handle must not close the editor.
-    hits.add(p.inset(-44.0, -44.0), Hit::Modal);
-    hits.add(p.inset(-14.0, -14.0), Hit::Slide(Knob::Crop));
+    let v = s.lens.view;
+    let near = |d: f32| {
+        // An enlarged picture goes past the view, and the bars around it keep their clicks.
+        let (x, y) = ((p.x - d).max(v.x - 16.0), (p.y - d).max(v.y - 16.0).max(TITLE_HEIGHT));
+        rect(x, y, (p.x + p.w + d).min(v.x + v.w + 16.0) - x, (p.y + p.h + d).min(v.y + v.h + 16.0) - y)
+    };
+    hits.add(near(44.0), Hit::Modal);
+    hits.add(near(14.0), Hit::Slide(Knob::Crop));
+    c.clip(v.inset(-4.0, -4.0));
     let shade = BLACK.alpha(0.58);
     for part in [
         rect(p.x, p.y, p.w, r.y - p.y),
@@ -344,6 +359,7 @@ pub fn frame(c: &mut Canvas, s: &State, hits: &mut Hits) {
         let (w, h) = if across { (long, 3.5) } else { (3.5, long) };
         c.fill(rect(x - w / 2.0, y - h / 2.0, w, h), 1.75, WHITE);
     }
+    c.unclip();
 }
 
 /// The parts of the light from dark to bright, in the order of the handles.
@@ -369,8 +385,9 @@ pub fn rows(s: &State, tab: usize) -> Vec<Row> {
             Slide("Saturation", Num::PhotoSaturation),
             Slide("Hue", Num::PhotoHue),
         ],
-        2 => {
-            let mut rows = vec![Extras(vec![
+        2 => vec![Slide("Strength", Num::PhotoFilterPart), Samples],
+        3 => vec![
+            Extras(vec![
                 ("Clarity", Num::PhotoClarity, 35),
                 ("Sharpen", Num::PhotoSharpen, 40),
                 ("Less noise", Num::PhotoSmooth, 40),
@@ -378,15 +395,9 @@ pub fn rows(s: &State, tab: usize) -> Vec<Row> {
                 ("Dark edges", Num::PhotoVignette, 40),
                 ("Grain", Num::PhotoGrain, 30),
                 ("Fade", Num::PhotoFade, 30),
-            ])];
-            if s.settings.num(Num::PhotoFilter) > 0 {
-                rows.push(Slide("Strength of the filter", Num::PhotoFilterPart));
-            } else {
-                rows.push(Note("The filters are below the preview. They work together with all sliders."));
-            }
-            rows
-        }
-        3 => vec![Shapes, Slide("Straighten", Num::PhotoLevel), Turns],
+            ]),
+        ],
+        4 => vec![Shapes, Slide("Straighten", Num::PhotoLevel), Turns],
         _ => {
             let mut rows = vec![Pick("Format", Num::PhotoFormat, formats())];
             if s.studio_to().is_some_and(|t| matches!(t.id, "jpg" | "webp" | "avif")) {
@@ -399,11 +410,6 @@ pub fn rows(s: &State, tab: usize) -> Vec<Row> {
             rows
         }
     }
-}
-
-/// True if the preview of a file can be enlarged now.
-pub fn zooms(s: &State) -> bool {
-    s.photo() && s.large && !s.crops() && !s.files.is_empty()
 }
 
 #[cfg(test)]

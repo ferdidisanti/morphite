@@ -203,7 +203,7 @@ pub fn layout_button(c: &mut Canvas, hits: &mut Hits, r: Rect, right: bool, on: 
 
 /// The select box. Returns its area.
 pub fn select_box(c: &mut Canvas, hits: &mut Hits, x: f32, y: f32, label: Option<&str>, open: bool, hit: Hit) -> Rect {
-    let text = label.unwrap_or("select");
+    let text = label.unwrap_or(if hit == Hit::Source { "Any format" } else { "Choose" });
     let width = c.measure(text, Medium, 15.0) + 44.0;
     let r = rect(x, y, width, 34.0);
     let hover = hits.add(r, hit);
@@ -233,6 +233,13 @@ pub fn list_width(c: &mut Canvas, text: &str) -> f32 {
 pub fn list_button(c: &mut Canvas, hits: &mut Hits, x: f32, y: f32, icon: char, text: &str, hit: Hit) -> f32 {
     let r = rect(x, y, list_width(c, text), 30.0);
     let hover = hits.add(r, hit);
+    if hit == Hit::Modal {
+        c.stroke(r, round(r), c.t.ink(0.10));
+        let ink = c.t.ink(FAINT);
+        c.icon(icon, if text.is_empty() { r } else { rect(r.x + 12.0, r.y, 16.0, r.h) }, 13.0, ink);
+        c.text(text, rect(r.x + 33.0, r.y, r.w - 34.0, r.h), Medium, 12.5, Left, ink);
+        return r.w;
+    }
     let warm = c.ease_on(("list", hit), hover);
     // The one that takes files away warns with its color.
     let away = hit == Hit::ClearFiles;
@@ -331,8 +338,7 @@ pub fn main_window(c: &mut Canvas, s: &mut State, maximized: bool, hits: &mut Hi
     s.editor.options = Rect::default();
 
     // Without room for both sides, the details stay.
-    // Without files there is nothing to set.
-    let details = !s.files.is_empty() && s.settings.on(Flag::Panel) && c.w >= PANEL_MIN + CENTER;
+    let details = s.settings.on(Flag::Panel) && c.w >= PANEL_MIN + CENTER;
     let used = if details { PANEL_MIN } else { 0.0 };
     let left = s.settings.on(Flag::Sidebar) && c.w >= used + SIDE_MIN + CENTER;
     // In a small window both get thinner before one of them goes away. The left one gives way first.
@@ -410,7 +416,7 @@ pub fn main_window(c: &mut Canvas, s: &mut State, maximized: bool, hits: &mut Hi
         if s.compare() {
             icon_button(c, hits, rect(end - 44.0, 8.0, 36.0, 28.0), glyph::REMOVE, 12.0, Hit::Large(false));
         }
-    } else if s.page.is_none() && !s.files.is_empty() {
+    } else if s.page.is_none() {
         layout_button(c, hits, rect(x - 44.0, 8.0, 36.0, 28.0), true, details, Hit::Toggle(Flag::Panel));
     }
     c.t.ink = ink;
@@ -452,7 +458,6 @@ pub fn tip_text(s: &State, hit: Hit) -> Option<String> {
         Hit::Photo(PhotoDo::Undo(false)) => ("Undo  (Ctrl+Z)", None),
         Hit::Photo(PhotoDo::Undo(true)) => ("Redo  (Ctrl+Y)", None),
         Hit::LookZoom(0) if s.photo() => ("Show the whole picture", None),
-        Hit::DropLines => ("Take the subtitles away", None),
         Hit::Step(-1) => ("Previous file", Some(Action::Previous)),
         Hit::Step(_) => ("Next file", Some(Action::Next)),
         Hit::AddFolder => ("Add a folder for new files", None),

@@ -1,4 +1,4 @@
-//! Letters as pixels: the cells of ASCII Maker, and the captions of GIF Maker. Windows draws them, with colored emoji.
+//! Letters as pixels: the cells of ASCII Maker. Windows draws them.
 
 use super::paint;
 use morphite_pixels::frame::{Frame, Glyphs};
@@ -10,7 +10,6 @@ use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::*;
 use windows::core::{HSTRING, Result, w};
-use windows_numerics::Vector2;
 
 struct Tools {
     d2d: ID2D1Factory,
@@ -85,9 +84,6 @@ fn color(c: u32, a: f32) -> D2D1_COLOR_F {
 
 /// The fonts of ASCII Maker. Windows has all of them.
 pub const MONO: [&str; 3] = ["Consolas", "Courier New", "Cascadia Mono"];
-/// The fonts of captions, and which of them are bold.
-pub const CAPTIONS: [(&str, bool); 3] = [("Segoe UI", true), ("Impact", false), ("Consolas", true)];
-
 /// How many sizes and styles stay in memory. A preview goes through all presets again and again.
 const KEPT: usize = 40;
 type Key = (String, usize, usize, usize);
@@ -134,57 +130,6 @@ fn draw_cells(t: &Tools, chars: &[char], w: usize, h: usize, family: &str) -> Re
     Ok(picture.px.iter().map(|p| p[3]).collect())
 }
 
-/// How a caption looks.
-#[derive(Clone, PartialEq, Debug)]
-pub struct Caption {
-    pub text: String,
-    /// In pixels.
-    pub size: f32,
-    pub color: u32,
-    /// A place in `CAPTIONS`.
-    pub font: usize,
-    pub outline: bool,
-    /// The lines break here. `None` keeps the text in one line.
-    pub wide: Option<f32>,
-}
-
-/// Draws a caption. The picture is as large as the text.
-pub fn caption(c: &Caption) -> Option<Frame> {
-    if c.text.trim().is_empty() {
-        return None;
-    }
-    TOOLS.with(|t| draw_caption(t, c)).ok()
-}
-
-fn draw_caption(t: &Tools, c: &Caption) -> Result<Frame> {
-    let (family, bold) = CAPTIONS[c.font.min(2)];
-    let format = t.format(family, bold, c.size.max(2.0))?;
-    let edge = if c.outline { (c.size * 0.065).max(1.0) } else { 0.0 };
-    let text: Vec<u16> = c.text.replace("\r\n", "\n").encode_utf16().collect();
-    unsafe {
-        if c.wide.is_none() {
-            format.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
-        }
-        let layout = t.write.CreateTextLayout(&text, &format, c.wide.unwrap_or(16.0).max(16.0), 1e5)?;
-        let mut m = DWRITE_TEXT_METRICS::default();
-        layout.GetMetrics(&mut m)?;
-        let (w, h) = ((m.width + 2.0 * edge).ceil() + 4.0, (m.height + 2.0 * edge).ceil() + 2.0);
-        let at = Vector2 { X: edge + 2.0 - m.left, Y: edge + 1.0 };
-        t.paint(w.clamp(1.0, 16000.0) as usize, h.clamp(1.0, 16000.0) as usize, |target| {
-            if edge > 0.0 {
-                let dark = target.CreateSolidColorBrush(&color(0x0A0A0C, 1.0), None)?;
-                for i in 0..16 {
-                    let (s, k) = (i as f32 / 16.0 * std::f32::consts::TAU).sin_cos();
-                    target.DrawTextLayout(Vector2 { X: at.X + k * edge, Y: at.Y + s * edge }, &layout, &dark, D2D1_DRAW_TEXT_OPTIONS_NONE);
-                }
-            }
-            let brush = target.CreateSolidColorBrush(&color(c.color, 1.0), None)?;
-            target.DrawTextLayout(at, &layout, &brush, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
-            Ok(())
-        })
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -196,17 +141,5 @@ mod tests {
         assert_eq!(ink(0), 0);
         assert!(ink(1) > 0 && ink(1) < ink(4) && ink(4) < ink(9));
         assert!(Arc::ptr_eq(&g, &cells(" .:-=+*#%@", 11, 22, 0)));
-    }
-
-    #[test]
-    fn captions_break_and_have_an_edge() {
-        let c = Caption { text: "Hello there \u{1F600}".into(), size: 40.0, color: 0xFFFFFF, font: 0, outline: true, wide: None };
-        let one = caption(&c).unwrap();
-        let two = caption(&Caption { wide: Some(140.0), ..c.clone() }).unwrap();
-        assert!(one.w > one.h * 3 && two.h > one.h * 3 / 2, "{} {} {} {}", one.w, one.h, two.w, two.h);
-        assert!(one.px.iter().any(|p| p[3] > 250 && p[0] < 20) && one.px.iter().any(|p| *p == [255; 4]));
-        // The emoji keeps its colors.
-        assert!(one.px.iter().any(|p| p[3] > 250 && p[0] > 200 && p[2] < 120));
-        assert!(caption(&Caption { text: " ".into(), ..c }).is_none());
     }
 }

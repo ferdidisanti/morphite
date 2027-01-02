@@ -206,8 +206,6 @@ enum Roll {
     Sidebar,
     Details,
     Files,
-    /// The strip of GIF Maker and ASCII Maker.
-    Strip,
     Film,
     FilmZoom(f32),
     Zoom(f32, f32),
@@ -230,8 +228,6 @@ enum Later {
     Switch(PathBuf, &'static str),
     PickImage,
     PickPaint(Paint),
-    /// A file with subtitles.
-    PickLines,
     /// A color for the drawings.
     MixInk,
     /// A color for the bars of one clip or for the paper of one page.
@@ -752,11 +748,11 @@ impl Ui {
         redraw(self.main);
     }
 
-    /// Draws the pictures of the strip again if the file, its place or an option changed.
+    /// Draws the samples in the options again if the file, its place or an option changed.
     fn samples_now(&mut self) {
         let s = &self.state;
-        // The strip waits while the mouse holds a slider and while files are made.
-        if self.drag.is_some() || s.running.is_some() || s.page.is_some() || s.studio.shown.is_none() || !s.large || s.studio.strip.w == 0.0 {
+        // They wait while the mouse holds a slider and while files are made.
+        if self.drag.is_some() || s.running.is_some() || s.page.is_some() || s.studio.shown.is_none() || !s.samples_shown() {
             return;
         }
         let Some(path) = s.files.get(s.selected).cloned() else { return };
@@ -1389,10 +1385,8 @@ impl Ui {
     fn wheel(&self, x: f32, y: f32, delta: f32, ctrl: bool, shift: bool) -> Option<(Roll, f32)> {
         let s = &self.state;
         if s.studio() && s.large && s.menu.is_none() && s.page.is_none() {
-            // Only the preview of Image Editor can get larger.
             return match () {
-                _ if photo::zooms(s) && s.lens.view.contains(x, y) => self.drag.is_none().then_some((Roll::Zoom(x, y), delta * 1.2f32.ln())),
-                _ if s.studio.strip.contains(x, y) => Some((Roll::Strip, -delta * 130.0)),
+                _ if s.lens.view.inset(-16.0, -16.0).contains(x, y) => self.drag.is_none().then_some((Roll::Zoom(x, y), delta * 1.2f32.ln())),
                 _ if s.editor.options.contains(x, y) => Some((Roll::Options, -delta * 70.0)),
                 _ => None,
             };
@@ -1483,7 +1477,6 @@ impl Ui {
             Roll::Aside => s.lens.center.0 += by / s.scroll.wide.max(1.0),
             Roll::Sidebar => to(&mut s.side_scroll, s.side_room),
             Roll::Details => to(&mut s.panel_scroll, s.panel_room),
-            Roll::Strip => to(&mut s.studio.strip_at, s.studio.strip_room),
             Roll::Files => to(&mut s.files_scroll, s.files_room),
             Roll::Film => s.scroll_film(by),
             Roll::FilmZoom(x) => s.zoom_film(by.exp() as f64, Some(x)),
@@ -1617,13 +1610,6 @@ impl Ui {
             return;
         }
         self.hide_menu();
-        let (lines, files) = if self.state.tool == Tool::Gif { studio::part_lines(files) } else { (None, files) };
-        if let Some(lines) = lines {
-            self.state.settings.subtitles = Some(lines);
-            if files.is_empty() {
-                return self.options_changed();
-            }
-        }
         let any = self.state.add_files(files);
         self.files_came(any);
     }
@@ -2103,7 +2089,6 @@ impl Ui {
         let text = match knob {
             Knob::Num(Num::PdfSheet) => s.sheet().to_string(),
             Knob::Num(num) => studio::typed(num, s.settings.num(num)),
-            Knob::Caption => s.settings.caption.clone(),
             Knob::Letters => s.settings.letters.clone(),
             Knob::Name if s.merge() => s.merge_name(),
             Knob::Name if s.files.is_empty() => return,
@@ -2127,7 +2112,7 @@ impl Ui {
             Knob::Split | Knob::Pan | Knob::Ink | Knob::Pages | Knob::Options | Knob::Edge(_) | Knob::Paper | Knob::Crop | Knob::Both(..) | Knob::Lift(_) | Knob::Join(_) | Knob::Effect(..) | Knob::Pad | Knob::Tones | Knob::Spot | Knob::Track | Knob::TrackZoom => return,
         };
         // A text that shows in the preview grows at its end.
-        let fresh = !matches!(knob, Knob::Caption | Knob::Letters);
+        let fresh = !matches!(knob, Knob::Letters);
         s.edit = Some(Edit { knob, end, text, fresh });
         s.caret = true;
         unsafe {
@@ -2149,7 +2134,7 @@ impl Ui {
             }
             return;
         }
-        if matches!(edit.knob, Knob::Caption | Knob::Letters) {
+        if edit.knob == Knob::Letters {
             // The preview had each letter at once. Now the size follows.
             if self.state.settings.letters.is_empty() {
                 self.state.settings.letters = Settings::default().letters;
@@ -2246,7 +2231,7 @@ impl Ui {
             // 2 is twice the speed, and so is 200.
             Knob::Dial(Dial::Speed) if value <= 30.0 => s.set_dial(Dial::Speed, value as f32 * 100.0),
             Knob::Dial(d) => s.set_dial(d, value as f32),
-            Knob::Split | Knob::Pan | Knob::Ink | Knob::Pages | Knob::Options | Knob::Edge(_) | Knob::Name | Knob::Part | Knob::Preset(_) | Knob::Caption | Knob::Letters | Knob::Paper | Knob::Crop | Knob::Both(..) | Knob::Lift(_) | Knob::Join(_) | Knob::Effect(..) | Knob::Pad | Knob::Tones | Knob::Spot | Knob::Track | Knob::TrackZoom => {}
+            Knob::Split | Knob::Pan | Knob::Ink | Knob::Pages | Knob::Options | Knob::Edge(_) | Knob::Name | Knob::Part | Knob::Preset(_) | Knob::Letters | Knob::Paper | Knob::Crop | Knob::Both(..) | Knob::Lift(_) | Knob::Join(_) | Knob::Effect(..) | Knob::Pad | Knob::Tones | Knob::Spot | Knob::Track | Knob::TrackZoom => {}
         }
     }
 
@@ -2270,7 +2255,7 @@ impl Ui {
             self.state.outdate();
         }
         self.save_settings();
-        if self.state.studio() && self.state.running.is_none() && matches!(paint, Paint::GifText | Paint::AsciiInk | Paint::AsciiBack) {
+        if self.state.studio() && self.state.running.is_none() && matches!(paint, Paint::AsciiInk | Paint::AsciiBack) {
             self.options_changed();
         }
     }
@@ -2311,10 +2296,10 @@ impl Ui {
             Knob::Pan => {
                 let (from, center, top) = self.pan;
                 // A small tremble of the hand is still a click.
-                if (s.editor.blank || s.eye.taps) && (x - from.0).hypot(y - from.1) < 4.0 {
+                if (s.editor.blank || s.eye.taps || s.studio.taps) && (x - from.0).hypot(y - from.1) < 4.0 {
                     return;
                 }
-                (s.editor.blank, s.eye.taps) = (false, false);
+                (s.editor.blank, s.eye.taps, s.studio.taps) = (false, false, false);
                 if s.scrolls() {
                     s.lens.center.0 = center.0 - (x - from.0) / s.scroll.wide.max(1.0);
                     return s.scroll_to(top - (y - from.1));
@@ -2370,6 +2355,9 @@ impl Ui {
         }
         // The area is 8 wider than the track on both sides.
         let part = ((x - r.x - 8.0) / (r.w - 16.0)).clamp(0.0, 1.0);
+        // In the makers, the place is a point of the chosen part of the film.
+        let film = s.studio.part;
+        let part = if knob == Knob::Place && s.studio() && film.w > 0.0 { ((x - film.x) / film.w).clamp(0.0, 1.0) } else { part };
         // The end of a sound fades from the right side.
         let part = if knob == Knob::Dial(Dial::Fall) { 1.0 - part } else { part };
         s.held = Some((knob, part));
@@ -2413,7 +2401,7 @@ impl Ui {
             Knob::Zoom => s.zoom_look(MAX_LENS.powf(part), None),
             Knob::Dial(d) => s.slide_dial(d, part),
             Knob::TrackZoom => s.show_film(part),
-            Knob::Split | Knob::Pan | Knob::Ink | Knob::Pages | Knob::Options | Knob::Edge(_) | Knob::Name | Knob::Part | Knob::Preset(_) | Knob::Caption | Knob::Letters | Knob::Paper | Knob::Crop | Knob::Both(..) | Knob::Lift(_) | Knob::Join(_) | Knob::Effect(..) | Knob::Pad | Knob::Tones | Knob::Spot | Knob::Track => {}
+            Knob::Split | Knob::Pan | Knob::Ink | Knob::Pages | Knob::Options | Knob::Edge(_) | Knob::Name | Knob::Part | Knob::Preset(_) | Knob::Letters | Knob::Paper | Knob::Crop | Knob::Both(..) | Knob::Lift(_) | Knob::Join(_) | Knob::Effect(..) | Knob::Pad | Knob::Tones | Knob::Spot | Knob::Track => {}
         }
     }
 
@@ -2459,6 +2447,7 @@ impl Ui {
                 self.state.drop_effect();
             }
             Knob::Pan if std::mem::take(&mut self.state.eye.taps) => self.state.choose_spot(self.pan.0),
+            Knob::Pan if std::mem::take(&mut self.state.studio.taps) => self.state.studio.playing = !self.state.studio.playing,
             // A click next to the pages or the video goes back to the files.
             Knob::Pan if std::mem::take(&mut self.state.editor.blank) => self.show_large(false),
             Knob::Dial(_) | Knob::Pad | Knob::Tones | Knob::Spot => self.state.end_dial(),
@@ -2496,6 +2485,10 @@ impl Ui {
     /// The cursor over the pages of the large preview.
     fn ink_cursor(&self) -> Option<PCWSTR> {
         let s = &self.state;
+        let pans = matches!(self.drag, Some((Knob::Pan, _))) || self.hover[0] == Hit::Look || self.hover[0] == Hit::Slide(Knob::Crop) && self.drag.is_none() && s.crop_pans(s.editor.mouse);
+        if s.studio() && s.large && s.lens.zoom > 1.0 && pans {
+            return Some(IDC_SIZEALL);
+        }
         if s.crops() && (self.hover[0] == Hit::Slide(Knob::Crop) || matches!(self.drag, Some((Knob::Crop, _)))) {
             return Some(match s.crop_grip(s.editor.mouse) {
                 Some((0, 0)) => IDC_SIZEALL,
@@ -2764,21 +2757,11 @@ impl Ui {
                 }
             }
             Hit::Photo(_) => {}
-            Hit::Kind(kind) => (self.state.studio.kind, self.state.studio.strip_at) = (kind, 0.0),
-            Hit::Sample(_) | Hit::Effects(_) => {
-                match hit {
-                    Hit::Sample(i) => self.state.take_sample(i),
-                    _ => self.state.take_all(hit == Hit::Effects(true)),
-                }
+            Hit::Kind(kind) => self.state.studio.kind = kind,
+            Hit::Sample(i) => {
+                self.state.take_sample(i);
                 self.state.studio.original = false;
                 self.save_settings();
-                if self.state.running.is_none() {
-                    self.options_changed();
-                }
-            }
-            Hit::PickLines => return Some(Later::PickLines),
-            Hit::DropLines => {
-                self.state.settings.subtitles = None;
                 if self.state.running.is_none() {
                     self.options_changed();
                 }
@@ -3109,15 +3092,20 @@ impl Ui {
             redraw(self.main);
             return None;
         }
+        if self.state.large && !self.state.merge() && self.state.menu.is_none() && self.state.page.is_none() && !pressed.ctrl && !pressed.alt {
+            match key {
+                VK_OEM_PLUS | VK_ADD => self.zoom_look(1),
+                VK_OEM_MINUS | VK_SUBTRACT => self.zoom_look(-1),
+                VK_0 | VK_NUMPAD0 => self.zoom_look(0),
+                _ => {}
+            }
+        }
         if self.state.photo() && self.state.menu.is_none() && self.state.page.is_none() {
             let ctrl = pressed.ctrl && !pressed.alt;
             match key {
                 VK_Z if ctrl => return self.click(0, Hit::Photo(PhotoDo::Undo(pressed.shift))),
                 VK_Y if ctrl => return self.click(0, Hit::Photo(PhotoDo::Undo(true))),
                 VK_RETURN if self.state.crops() => return self.click(0, Hit::StudioTab(0)),
-                VK_OEM_PLUS | VK_ADD if !ctrl && photo::zooms(&self.state) => self.zoom_look(1),
-                VK_OEM_MINUS | VK_SUBTRACT if !ctrl && photo::zooms(&self.state) => self.zoom_look(-1),
-                VK_0 | VK_NUMPAD0 if !ctrl && photo::zooms(&self.state) => self.zoom_look(0),
                 _ => {}
             }
         }
@@ -3406,7 +3394,6 @@ impl Ui {
                 // Windows does not allow these in a name.
                 Knob::Name => (!c.is_control() && !r#"<>:"/\|?*"#.contains(c), 120),
                 Knob::Preset(_) => (!c.is_control() && c != '|', presets::LONGEST),
-                Knob::Caption => (!c.is_control(), 200),
                 Knob::Letters => (!c.is_control(), 100),
                 Knob::Part => (c.is_ascii_digit() || ",;- ".contains(c), 60),
                 // Only some numbers can be below zero.
@@ -3430,7 +3417,6 @@ impl Ui {
                 edit.text.push(c);
             }
             match edit.knob {
-                Knob::Caption => self.state.settings.caption = edit.text.clone(),
                 Knob::Letters => self.state.settings.letters = edit.text.clone(),
                 _ => {}
             }
@@ -3491,7 +3477,7 @@ impl Ui {
         self.draft_from = self.draft_id + 1;
         let files: Vec<PathBuf> = state.batch.iter().map(|i| state.files[*i].clone()).collect();
         let edits = if state.photo() { state.photo_edits() } else { vec![] };
-        let studio = state.studio().then(|| (engine::studio::Order { edits, ..state.studio_order() }, state.names.clone(), state.studio_place()));
+        let studio = state.studio().then(|| (engine::studio::Order { edits, ..state.studio_order() }, state.names.clone()));
         let total = if merge { 1 } else { files.len() };
         let cancel = Arc::new(AtomicBool::new(false));
         self.state.running = Some(cancel.clone());
@@ -3538,7 +3524,7 @@ impl Ui {
                 }
             };
             match studio {
-                Some((order, names, at)) => engine::studio::make_all(&files, &order, &names, at, &cancel, &tell),
+                Some((order, names)) => engine::studio::make_all(&files, &order, &names, &cancel, &tell),
                 None => engine::run_batch(&files, &plan, &cancel, &tell),
             }
             post(WM_BATCH_DONE, 0, 0);
@@ -3729,15 +3715,6 @@ fn finish(hwnd: HWND, later: Option<Option<Later>>) {
                 ui.save_settings();
             });
         }
-        Some(Later::PickLines) => {
-            let picked = pick(hwnd, Some(("Subtitles", vec!["srt", "vtt", "ass"])), 1).ok().and_then(|mut f| f.pop());
-            if picked.is_some() {
-                with(|ui| {
-                    ui.state.settings.subtitles = picked;
-                    ui.options_changed();
-                });
-            }
-        }
         Some(Later::PickPaint(paint)) => {
             let now = with(|ui| {
                 let t = ui.theme();
@@ -3749,7 +3726,7 @@ fn finish(hwnd: HWND, later: Option<Option<Later>>) {
             });
             if let Some(color) = now.and_then(|c| pick_color(hwnd, c)) {
                 with(|ui| {
-                    if matches!(paint, Paint::Preview | Paint::Page | Paint::Bars | Paint::GifText | Paint::AsciiInk | Paint::AsciiBack) {
+                    if matches!(paint, Paint::Preview | Paint::Page | Paint::Bars | Paint::AsciiInk | Paint::AsciiBack) {
                         ui.state.mix_backdrop(paint, color);
                     } else {
                         ui.state.settings.set_paint(paint, color);
@@ -4106,9 +4083,15 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                 });
                 let held = with(|ui| {
                     let knob = match hit? {
+                        Hit::Slide(Knob::Crop) if ui.state.crop_pans(ui.point(lparam)) => {
+                            (ui.state.editor.blank, ui.state.studio.taps) = (false, false);
+                            Knob::Pan
+                        }
                         Hit::Slide(knob) => knob,
-                        Hit::Look if ui.state.photo() => {
-                            (ui.state.editor.blank, ui.state.eye.taps) = (false, false);
+                        Hit::Look if ui.state.studio() => {
+                            // A click plays or stops a film, and a drag moves its picture.
+                            ui.state.editor.blank = false;
+                            ui.state.studio.taps = ui.state.stage().is_some_and(|s| s.count > 1);
                             Knob::Pan
                         }
                         Hit::Look => match ui.press_ink(lparam) {
@@ -4135,9 +4118,9 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
             // The wheel button moves the document with every tool.
             WM_MBUTTONDOWN => {
                 let held = with(|ui| {
-                    let over = ui.state.looks() && ui.drag.is_none() && ui.hit(0, lparam) == Hit::Look;
+                    let over = ui.state.looks() && ui.drag.is_none() && matches!(ui.hit(0, lparam), Hit::Look | Hit::Slide(Knob::Crop));
                     if over {
-                        (ui.state.editor.blank, ui.state.eye.taps) = (false, false);
+                        (ui.state.editor.blank, ui.state.eye.taps, ui.state.studio.taps) = (false, false, false);
                         ui.hold_slider(Knob::Pan, lparam);
                     }
                     over
@@ -4175,10 +4158,6 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                 with(|ui| {
                     let (x, y) = on_screen(hwnd, lparam);
                     let s = &mut ui.state;
-                    if s.studio() && s.large && s.studio.strip.contains(x, y) && s.page.is_none() {
-                        s.studio.strip_at = (s.studio.strip_at + delta * 60.0).clamp(0.0, s.studio.strip_room);
-                        return ui.redraw();
-                    }
                     if !s.large || s.menu.is_some() || s.page.is_some() || ui.drag.is_some() {
                         return;
                     }

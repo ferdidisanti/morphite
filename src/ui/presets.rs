@@ -406,7 +406,7 @@ pub const FOOTER: f32 = 54.0;
 
 /// True if the details have something to save, to set or to reset.
 pub fn has_footer(s: &State) -> bool {
-    s.preset_scope().is_some() && (!s.files.is_empty() || !s.preset_rows().is_empty()) || s.options_changed()
+    s.preset_scope().is_some() || s.options_changed()
 }
 
 /// Draws the button of the presets and the one that resets the options.
