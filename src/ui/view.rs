@@ -1,5 +1,6 @@
 //! Draws the window and the menus. Each function also records which areas can be clicked.
 
+use super::editor::Do;
 use super::gfx::{Align::*, Canvas, Color, Font::*, Rect, rect};
 use super::state::{Choice, Expected, FOLDER_ACTIONS, Hit, Knob, METHODS, Menu, MenuKind, Phase, Setup, State, Status, Task, ago, file_size, folder_name, less, quality_place, QUALITY_STEPS};
 use super::{gallery, panel};
@@ -167,7 +168,7 @@ pub fn icon_button(c: &mut Canvas, hits: &mut Hits, r: Rect, icon: char, size: f
 }
 
 /// A button with a small drawing of a window and its side panel.
-fn layout_button(c: &mut Canvas, hits: &mut Hits, r: Rect, right: bool, on: bool, hit: Hit) {
+pub fn layout_button(c: &mut Canvas, hits: &mut Hits, r: Rect, right: bool, on: bool, hit: Hit) {
     let hover = hits.add(r, hit);
     if hover {
         c.fill(r, small_radius(c), c.t.ink(0.10));
@@ -280,6 +281,10 @@ pub fn main_window(c: &mut Canvas, s: &mut State, maximized: bool, hits: &mut Hi
     let x = window_buttons(c, hits, &[(glyph::CLOSE, Hit::Close), (size, Hit::Maximize), (glyph::MINIMIZE, Hit::Minimize)]);
     if s.large && s.page.is_none() {
         icon_button(c, hits, rect(x - 44.0, 8.0, 36.0, 28.0), glyph::REMOVE, 12.0, Hit::Large(false));
+        if s.edits() {
+            let on = s.settings.on(Flag::EditorOptions);
+            layout_button(c, hits, rect(x - 84.0, 8.0, 36.0, 28.0), true, on, Hit::Do(Do::Options));
+        }
     } else if s.page.is_none() {
         layout_button(c, hits, rect(x - 44.0, 8.0, 36.0, 28.0), true, details, Hit::Toggle(Flag::Panel));
     }
@@ -311,9 +316,8 @@ pub fn tip_text(s: &State, hit: Hit) -> Option<String> {
         Hit::Forget(_) | Hit::RemoveFile(_) => ("Take off the list", None),
         Hit::Start if s.can_start() => (tool_verb(s.tool), Some(Action::Convert)),
         Hit::Turn(_) => ("Turn right", None),
-        Hit::Ink(tool) => return Some(format!("{}  ({})", tool.about().0, tool.about().2)),
-        Hit::InkMenu => ("Color and size", None),
-        Hit::InkUndo => return Some("Undo  (Ctrl+Z)".into()),
+        Hit::Do(what) => return super::editor::tip(s, what),
+        Hit::Large(false) => ("Close the preview", None),
         Hit::Stop => ("Cancel", Some(Action::Cancel)),
         _ => return None,
     };
@@ -1005,11 +1009,11 @@ pub fn font_menu(c: &mut Canvas, s: &State, menu: &Menu, hits: &mut Hits) {
         }
         let text = rect(r.x + 10.0, r.y, r.w - 40.0, r.h);
         if name.is_empty() {
-            c.text("Windows default", text, Regular, 14.0, Left, c.t.ink(TEXT));
+            c.text(if s.font_for_text { "Segoe UI" } else { "Windows default" }, text, Regular, 14.0, Left, c.t.ink(TEXT));
         } else {
             c.sample(name, name, text, 14.0, c.t.ink(TEXT));
         }
-        if s.settings.font == **name {
+        if (if s.font_for_text { s.text_font() } else { s.settings.font.as_str() }) == **name {
             c.icon(glyph::CHECK, rect(r.x + r.w - 26.0, r.y, 18.0, r.h), 11.0, c.t.ink(TEXT));
         }
     }

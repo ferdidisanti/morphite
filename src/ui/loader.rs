@@ -43,7 +43,7 @@ pub const LEAF: u32 = 900;
 /// The longest side for the zoom. A picture of this size uses about 100 MB.
 pub const FULL: u32 = 6000;
 /// The longest side of a page among the small ones.
-pub const TINY: u32 = 256;
+pub const TINY: u32 = 400;
 const THREADS: usize = 3;
 
 #[derive(Default)]

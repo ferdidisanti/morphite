@@ -5,7 +5,7 @@ use super::loader::{Shot, Want};
 use super::view::{ROW, list_area};
 use crate::engine::options::{self, Axis, Control, Options, Sizes};
 use crate::engine::parts::Part;
-use super::editor::{Editor, InkTool};
+use super::editor::{Dial, Do, Editor};
 use crate::engine::preview::{Facts, Pixels};
 use crate::engine::merge::{self, Kind};
 use crate::engine::{media, pages};
@@ -73,12 +73,8 @@ pub enum Hit {
     Record(Action),
     /// The picture in the large preview.
     Look,
-    /// A tool, a color and a size for the drawings, and what opens the colors.
-    Ink(InkTool),
-    InkColor(u32),
-    InkSize(usize),
-    InkMenu,
-    InkUndo,
+    /// A button of the editor.
+    Do(Do),
     /// A small page at the side of the large preview.
     Thumb(usize),
     /// Changes the zoom of the large preview. 0 shows the whole picture.
@@ -129,6 +125,10 @@ pub enum Knob {
     Pan,
     /// The drawing that the mouse makes.
     Ink,
+    /// A number in the options of the drawings.
+    Dial(Dial),
+    /// The edge of the small pages.
+    Pages,
     /// The name of the merged file. This one and the next are text, not sliders.
     Name,
     /// The pages or the time that Merge takes from the selected file.
@@ -185,6 +185,8 @@ pub struct Lens {
 }
 
 pub const MAX_LENS: f32 = 16.0;
+/// A document can also get smaller than the view.
+const MIN_ZOOM: f32 = 0.2;
 
 impl Default for Lens {
     fn default() -> Self {
@@ -351,6 +353,8 @@ pub struct Scroll {
     pub pages: Vec<(f32, f32)>,
     /// The width of the widest page.
     pub wide: f32,
+    /// The space for the bar below the last page.
+    pub pad: f32,
     /// The page that the counter shows.
     pub page: usize,
 }
@@ -501,6 +505,9 @@ pub struct State {
     /// The pages that need more pixels, with the longest side.
     pub sharp_wants: Vec<(u32, u32)>,
     pub scroll: Scroll,
+    /// The menu of the fonts is for a text on a page, and the fonts that have outlines.
+    pub font_for_text: bool,
+    pub text_fonts: Vec<String>,
     /// The drawings on the merged PDF and their tools.
     pub editor: Editor,
     pub options: Options,
@@ -767,6 +774,8 @@ impl State {
             leaf_wants: [vec![], vec![]],
             sharp: HashMap::new(),
             editor: Editor::default(),
+            font_for_text: false,
+            text_fonts: vec![],
             sharp_wants: vec![],
             scroll: Scroll::default(),
             options: Options::default(),
@@ -1058,13 +1067,22 @@ impl State {
         self.scroll.area.w > 0.0
     }
 
+    /// The zoom in percent. For a document, 100 shows a page in its real size.
+    pub fn shown_zoom(&self) -> f32 {
+        let size = self.draft.as_ref().and_then(|d| d.sizes.get(self.scroll.page));
+        match (size, self.scroll.pages.get(self.scroll.page)) {
+            (Some((_, h)), Some((_, shown))) if self.scrolls() => shown / (h * 96.0 / 72.0).max(1.0) * 100.0,
+            _ => self.lens.zoom * 100.0,
+        }
+    }
+
     /// Changes the zoom of the large preview. The point under `at` stays there, or else the middle.
     pub fn zoom_look(&mut self, zoom: f32, at: Option<(f32, f32)>) {
         if !self.scrolls() {
             return self.lens.zoom_to(zoom, at);
         }
         let (doc, lens) = (&mut self.scroll, &mut self.lens);
-        let k = zoom.clamp(1.0, MAX_LENS) / lens.zoom;
+        let k = zoom.clamp(MIN_ZOOM, MAX_LENS) / lens.zoom;
         lens.zoom *= k;
         let middle = (doc.area.x + doc.area.w / 2.0, doc.area.y + doc.area.h / 2.0);
         let (x, y) = at.unwrap_or(middle);
@@ -1080,7 +1098,7 @@ impl State {
             *p = (top, p.1 * k);
             top += p.1 + PAGE_GAP;
         }
-        doc.room = (top - doc.area.h).max(0.0);
+        doc.room = (top + doc.pad - doc.area.h).max(0.0);
         let goal = doc.pages.get(i).map_or(0.0, |(top, h)| top + part * h);
         self.scroll_to(goal - (y - self.scroll.area.y));
     }
@@ -1665,7 +1683,8 @@ impl State {
     /// The font menu. The first row is the Windows font, with an empty name.
     pub fn font_rows(&self, menu: &Menu) -> Vec<&String> {
         let q = menu.query.trim().to_lowercase();
-        self.fonts.iter().filter(|f| q.is_empty() || f.to_lowercase().contains(&q)).collect()
+        let fonts = if self.font_for_text { &self.text_fonts } else { &self.fonts };
+        fonts.iter().filter(|f| q.is_empty() || f.to_lowercase().contains(&q)).collect()
     }
 
     /// True if every file can become this format.
@@ -2097,7 +2116,7 @@ mod tests {
         let mut s = State::new(Settings::default());
         let pages: Vec<(f32, f32)> = (0..3).map(|i| (PAGE_GAP + i as f32 * (400.0 + PAGE_GAP), 400.0)).collect();
         let area = Rect { x: 0.0, y: 100.0, w: 600.0, h: 420.0 };
-        s.scroll = Scroll { area, at: 500.0, room: 812.0, pages, wide: 300.0, page: 1 };
+        s.scroll = Scroll { area, at: 500.0, room: 812.0, pages, wide: 300.0, pad: 0.0, page: 1 };
         // The mouse is over the second page, at 192 of its 400 points.
         s.zoom_look(2.0, Some((300.0, 200.0)));
         let (top, h) = s.scroll.pages[1];

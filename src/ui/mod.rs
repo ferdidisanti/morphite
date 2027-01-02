@@ -25,7 +25,7 @@ use state::{
     Choice, Draft, Drag, Edit, Leaf, Expected, Hit, Knob, Last, MAX_LENS, Mark, MenuKind, Phase, Setup, State, Status, Task, parse_number, quality_at,
 };
 use crate::engine::ink::Kind;
-use editor::{InkTool, Press};
+use editor::{Do, InkTool, Move, Press};
 use std::cell::RefCell;
 use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
@@ -35,9 +35,9 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::DwmDefWindowProc;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Com::*;
-use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
+use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock};
 use windows::Win32::System::Ole::CF_UNICODETEXT;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::*;
@@ -768,7 +768,7 @@ impl Ui {
         if !s.large {
             s.lens.zoom = 1.0;
             s.sharp.clear();
-            s.pick_tool(InkTool::Hand);
+            s.pick_tool(InkTool::Select);
             s.full = [None, None];
             s.need_full = false;
             self.full_request = usize::MAX;
@@ -896,6 +896,9 @@ impl Ui {
                 self.state.fonts = vec![String::new()];
                 self.state.fonts.extend(self.gfx.families());
             }
+            if self.state.font_for_text && self.state.text_fonts.is_empty() {
+                self.state.text_fonts = self.state.fonts.iter().filter(|f| f.is_empty() || engine::ink::has_font(f)).cloned().collect();
+            }
         } else if kind != MenuKind::Folder && self.state.running.is_some() {
             return;
         } else {
@@ -940,6 +943,7 @@ impl Ui {
                 let _ = ShowWindow(self.popup, SW_HIDE);
                 let _ = KillTimer(Some(self.main), CARET_TIMER);
             }
+            self.blink();
             self.redraw();
         }
     }
@@ -966,8 +970,13 @@ impl Ui {
         let menu = self.state.menu.as_ref()?;
         let kind = menu.kind;
         if kind == MenuKind::Font {
-            self.state.settings.font = self.state.font_rows(menu).get(row)?.to_string();
+            let font = self.state.font_rows(menu).get(row)?.to_string();
             self.hide_menu();
+            if self.state.font_for_text {
+                self.state.set_font(font);
+                return None;
+            }
+            self.state.settings.font = font;
             self.save_settings();
             return None;
         }
@@ -1308,6 +1317,8 @@ impl Ui {
     fn zoom_look(&mut self, step: i32) {
         let next = match step {
             0 => 1.0,
+            // A document has smaller steps, because it can be read at each of them.
+            _ if self.state.scrolls() => self.state.lens.zoom * 1.25f32.powi(step),
             _ => self.state.lens.zoom * 1.5f32.powi(step),
         };
         self.state.zoom_look(next, None);
@@ -1354,8 +1365,9 @@ impl Ui {
             Knob::Option(control) => Some(s.value(control)).filter(|v| *v > 0).map_or(String::new(), |v| v.to_string()),
             Knob::Place if s.in_pages() => (s.place() + 1.0).to_string(),
             Knob::Place => panel::precise(s.place()),
-            Knob::Zoom => (s.lens.zoom * 100.0).round().to_string(),
-            Knob::Split | Knob::Pan | Knob::Ink | Knob::Edge(_) => return,
+            Knob::Zoom => s.shown_zoom().round().to_string(),
+            Knob::Dial(d) => ((s.dial(d) * 10.0).round() / 10.0).to_string(),
+            Knob::Split | Knob::Pan | Knob::Ink | Knob::Pages | Knob::Edge(_) => return,
         };
         s.edit = Some(Edit { knob, end, text, fresh: true });
         s.caret = true;
@@ -1432,8 +1444,9 @@ impl Ui {
             }
             Knob::Place if pages => s.chosen_place = Some(whole.clamp(1.0, last) - 1.0),
             Knob::Place => s.chosen_place = Some(value.clamp(first, (last - 0.1).max(0.0))),
-            Knob::Zoom => s.zoom_look(value as f32 / 100.0, None),
-            Knob::Split | Knob::Pan | Knob::Ink | Knob::Edge(_) | Knob::Name | Knob::Part => {}
+            Knob::Zoom => s.zoom_look(s.lens.zoom * value as f32 / s.shown_zoom().max(0.1), None),
+            Knob::Dial(d) => s.set_dial(d, value as f32),
+            Knob::Split | Knob::Pan | Knob::Ink | Knob::Pages | Knob::Edge(_) | Knob::Name | Knob::Part => {}
         }
     }
 
@@ -1475,16 +1488,25 @@ impl Ui {
         let s = &mut self.state;
         redraw(self.main);
         match knob {
-            Knob::Ink => return s.drag_ink(x, y),
+            Knob::Ink => return s.drag_ink(x, y, shift_down()),
             Knob::Split => return s.lens.split = ((x - s.lens.shown.x) / s.lens.shown.w.max(1.0)).clamp(0.0, 1.0),
             Knob::Pan => {
                 let (from, center, top) = self.pan;
+                // A small tremble of the hand is still a click.
+                if s.editor.blank && (x - from.0).hypot(y - from.1) < 4.0 {
+                    return;
+                }
+                s.editor.blank = false;
                 if s.scrolls() {
                     s.lens.center.0 = center.0 - (x - from.0) / s.scroll.wide.max(1.0);
                     return s.scroll_to(top - (y - from.1));
                 }
                 let p = s.lens.place;
                 return s.lens.center = (center.0 - (x - from.0) / p.w, center.1 - (y - from.1) / p.h);
+            }
+            Knob::Pages => {
+                s.held = Some((knob, 0.0));
+                return s.settings.set_num(Num::PagesWidth, x.round() as i32);
             }
             Knob::Edge(right) => {
                 let mut client = RECT::default();
@@ -1535,7 +1557,8 @@ impl Ui {
             }
             Knob::Place => s.chosen_place = Some(if pages { place - 1.0 } else { place.min((last - 0.1).max(0.0)) }),
             Knob::Zoom => s.zoom_look(MAX_LENS.powf(part), None),
-            Knob::Split | Knob::Pan | Knob::Ink | Knob::Edge(_) | Knob::Name | Knob::Part => {}
+            Knob::Dial(d) => s.slide_dial(d, part),
+            Knob::Split | Knob::Pan | Knob::Ink | Knob::Pages | Knob::Edge(_) | Knob::Name | Knob::Part => {}
         }
     }
 
@@ -1554,7 +1577,10 @@ impl Ui {
                 self.number_changed(num);
             }
             Knob::Ink => self.state.drop_ink(),
-            Knob::Edge(_) => self.save_settings(),
+            // A click next to the pages goes back to the files.
+            Knob::Pan if std::mem::take(&mut self.state.editor.blank) => self.show_large(false),
+            Knob::Dial(_) => self.state.end_dial(),
+            Knob::Edge(_) | Knob::Pages => self.save_settings(),
             Knob::Option(_) if self.state.options != self.old_options => self.options_changed(),
             _ => {}
         }
@@ -1563,16 +1589,37 @@ impl Ui {
     /// The mouse goes down on the large preview.
     fn press_ink(&mut self, lparam: LPARAM) -> Press {
         let (x, y) = self.point(lparam);
-        let press = self.state.press_ink(x, y);
+        let press = self.state.press_ink(x, y, shift_down());
         if press == Press::Held {
             self.drag = Some((Knob::Ink, Rect::default()));
         }
+        self.blink();
+        redraw(self.main);
+        press
+    }
+
+    /// Lets the caret of a text on a page blink, starting visible.
+    fn blink(&mut self) {
         if self.state.editor.typing.is_some() {
             self.state.caret = true;
             unsafe { SetTimer(Some(self.main), CARET_TIMER, GetCaretBlinkTime().clamp(200, 2000), None) };
         }
-        redraw(self.main);
-        press
+    }
+
+    fn edit_ink(&mut self, what: Do) {
+        let flag = match what {
+            Do::Pages => Flag::EditorPages,
+            Do::Options => Flag::EditorOptions,
+            Do::Font => {
+                self.state.font_for_text = true;
+                return self.show_menu(MenuKind::Font);
+            }
+            _ => return self.state.act_ink(what),
+        };
+        let on = self.state.settings.on(flag);
+        self.state.settings.set_flag(flag, !on);
+        self.state.editor.open = None;
+        self.save_settings();
     }
 
     fn hold_slider(&mut self, knob: Knob, lparam: LPARAM) {
@@ -1580,12 +1627,16 @@ impl Ui {
         if matches!(knob, Knob::Option(_) | Knob::Num(Num::Quality)) && self.state.running.is_some() {
             return;
         }
-        if let Knob::Edge(right) = knob {
+        if let Some(num) = match knob {
+            Knob::Edge(true) => Some(Num::PanelWidth),
+            Knob::Edge(false) => Some(Num::SideWidth),
+            Knob::Pages => Some(Num::PagesWidth),
+            _ => None,
+        } {
             let now = std::time::Instant::now();
             let wait = unsafe { GetDoubleClickTime() } as u128;
             if self.edge_click.replace(now).is_some_and(|last| (now - last).as_millis() < wait) {
                 self.edge_click = None;
-                let num = if right { Num::PanelWidth } else { Num::SideWidth };
                 self.state.settings.set_num(num, Settings::default().num(num));
                 self.save_settings();
                 return self.redraw();
@@ -1633,7 +1684,10 @@ impl Ui {
             // A click on an open menu's button closes it.
             Hit::Source if open != Some(MenuKind::Source) => self.show_menu(MenuKind::Source),
             Hit::Target if open != Some(MenuKind::Target) => self.show_menu(MenuKind::Target),
-            Hit::Fonts if open != Some(MenuKind::Font) => self.show_menu(MenuKind::Font),
+            Hit::Fonts if open != Some(MenuKind::Font) => {
+                self.state.font_for_text = false;
+                self.show_menu(MenuKind::Font);
+            }
             Hit::Source | Hit::Target | Hit::Fonts => {}
             Hit::Tool(tool) => self.open_tool(tool),
             Hit::Turn(i) if self.state.running.is_none() => {
@@ -1651,11 +1705,8 @@ impl Ui {
                 self.state.outdate();
             }
             Hit::Turn(_) | Hit::ResetMerge => {}
-            Hit::Ink(tool) => self.state.pick_tool(tool),
-            Hit::InkColor(color) => self.state.set_ink_color(color),
-            Hit::InkSize(size) => self.state.set_ink_size(size),
-            Hit::InkMenu => self.state.editor.menu = !self.state.editor.menu,
-            Hit::InkUndo => self.state.undo_ink(false),
+            Hit::Do(Do::Font) if open == Some(MenuKind::Font) => {}
+            Hit::Do(what) => self.edit_ink(what),
             Hit::Thumb(page) => self.state.chosen_place = Some(page as f64),
             Hit::ShowResult(on) => self.state.show_result = on,
             Hit::Fold(tool) => {
@@ -1869,6 +1920,7 @@ impl Ui {
             self.record(action, pressed);
             return None;
         }
+        self.state.editor.skip_enter = key == VK_RETURN && (self.state.edit.is_some() || self.state.menu.is_some());
         if self.state.edit.is_some() {
             match key {
                 VK_RETURN | VK_TAB => self.commit_edit(),
@@ -1885,29 +1937,14 @@ impl Ui {
             }
             return None;
         }
-        if self.state.editor.typing.is_some() {
-            if key == VK_ESCAPE {
-                self.state.finish_text();
-                redraw(self.main);
-            } else if key == VK_V && pressed.ctrl && !pressed.alt {
-                let text = clipboard_text(self.main).replace("\r\n", "\n");
-                self.state.type_text(|t| t.extend(text.chars().filter(|c| *c == '\n' || !c.is_control()).take(5000)));
-                redraw(self.main);
-            }
+        let writes = self.state.editor.typing.is_some() && self.state.menu.is_none();
+        if writes {
+            self.text_key(key, pressed);
             return None;
         }
-        if self.state.edits() && self.state.menu.is_none() && self.state.page.is_none() {
-            let undo = pressed.ctrl && !pressed.alt && key == VK_Z;
-            if undo || pressed.ctrl && !pressed.alt && key == VK_Y {
-                self.state.undo_ink(!undo || pressed.shift);
-                redraw(self.main);
-                return None;
-            }
-            if key == VK_ESCAPE && (self.state.editor.tool != InkTool::Hand || self.state.editor.menu) {
-                self.state.pick_tool(InkTool::Hand);
-                redraw(self.main);
-                return None;
-            }
+        if self.state.edits() && self.state.menu.is_none() && self.state.page.is_none() && self.editor_key(key, pressed) {
+            redraw(self.main);
+            return None;
         }
         let (found, row) = self.state.settings.keys.find(pressed).map_or((None, 0), |(a, row)| (Some(a), row));
         let bare = !pressed.ctrl && !pressed.alt;
@@ -1971,9 +2008,8 @@ impl Ui {
                 });
                 self.redraw();
             }
-            _ if bare && self.state.edits() && editor::TOOLS.iter().any(|t| t.about().2 as u16 == key.0) => {
-                let tool = editor::TOOLS.into_iter().find(|t| t.about().2 as u16 == key.0)?;
-                self.state.pick_tool(tool);
+            _ if bare && self.state.edits() && editor::TOOLS.iter().any(|t| t.1 as u16 == key.0) => {
+                self.state.pick_tool(editor::TOOLS.into_iter().find(|t| t.1 as u16 == key.0)?.0);
                 self.redraw();
             }
             VK_OEM_PLUS | VK_ADD if self.state.large => self.zoom_look(1),
@@ -1982,6 +2018,74 @@ impl Ui {
             _ => {}
         }
         None
+    }
+
+    /// A key while the user writes on a page. Letters arrive in `type_char`.
+    fn text_key(&mut self, key: VIRTUAL_KEY, pressed: Combo) {
+        let s = &mut self.state;
+        let ctrl = pressed.ctrl && !pressed.alt;
+        let way = match key {
+            VK_LEFT if ctrl => Some(Move::WordLeft),
+            VK_RIGHT if ctrl => Some(Move::WordRight),
+            VK_HOME if ctrl => Some(Move::Start),
+            VK_END if ctrl => Some(Move::Last),
+            VK_LEFT => Some(Move::Left),
+            VK_RIGHT => Some(Move::Right),
+            VK_UP => Some(Move::Up),
+            VK_DOWN => Some(Move::Down),
+            VK_HOME => Some(Move::Home),
+            VK_END => Some(Move::End),
+            _ => None,
+        };
+        match key {
+            _ if way.is_some() => s.move_caret(way.unwrap_or(Move::Left), pressed.shift),
+            VK_ESCAPE if s.editor.open.is_some() => s.editor.open = None,
+            VK_ESCAPE => s.finish_text(),
+            VK_DELETE => s.delete_text(if ctrl { Move::WordRight } else { Move::Right }),
+            VK_A if ctrl => s.choose_all_text(),
+            VK_B if ctrl => s.act_ink(Do::Bold),
+            VK_I if ctrl => s.act_ink(Do::Italic),
+            VK_U if ctrl => s.act_ink(Do::Under),
+            VK_Z if ctrl => s.undo_ink(false),
+            VK_C | VK_X if ctrl => {
+                let Some(text) = s.editor.can_copy() else { return };
+                if key == VK_X {
+                    s.insert_text("");
+                }
+                copy_text(self.main, &text);
+            }
+            VK_V if ctrl => {
+                let text = clipboard_text(self.main).replace("\r\n", "\n");
+                let text: String = text.chars().filter(|c| *c == '\n' || !c.is_control()).take(5000).collect();
+                s.insert_text(&text);
+            }
+            _ => return,
+        }
+        self.blink();
+        redraw(self.main);
+    }
+
+    /// A key for the drawings. Returns false if it does something else.
+    fn editor_key(&mut self, key: VIRTUAL_KEY, pressed: Combo) -> bool {
+        let s = &mut self.state;
+        let ctrl = pressed.ctrl && !pressed.alt;
+        let picked = s.editor.picked.is_some();
+        let step = if pressed.shift { 10.0 } else { 1.0 };
+        match key {
+            VK_Z if ctrl => s.undo_ink(pressed.shift),
+            VK_Y if ctrl => s.undo_ink(true),
+            VK_ESCAPE if s.editor.open.is_some() => s.editor.open = None,
+            VK_ESCAPE if picked => s.editor.picked = None,
+            VK_ESCAPE if s.editor.tool != InkTool::Select => s.pick_tool(InkTool::Select),
+            // Without a drawing, these keys must not take a file off the list.
+            VK_DELETE | VK_BACK => s.remove_ink(),
+            VK_LEFT if picked => s.nudge_ink(-step, 0.0),
+            VK_RIGHT if picked => s.nudge_ink(step, 0.0),
+            VK_UP if picked => s.nudge_ink(0.0, -step),
+            VK_DOWN if picked => s.nudge_ink(0.0, step),
+            _ => return false,
+        }
+        true
     }
 
     /// Runs a shortcut.
@@ -2050,16 +2154,16 @@ impl Ui {
     }
 
     fn type_char(&mut self, c: char) {
-        if self.state.editor.typing.is_some() {
-            self.state.type_text(|t| match c {
-                '\u{8}' => drop(t.pop()),
-                // Ctrl+Backspace deletes the last word.
-                '\u{7F}' => t.truncate(t.trim_end().rfind(char::is_whitespace).map_or(0, |i| i + 1)),
-                '\r' | '\n' => t.push('\n'),
-                c if !c.is_control() => t.push(c),
-                _ => {}
-            });
-            self.state.caret = true;
+        if self.state.editor.typing.is_some() && self.state.edit.is_none() && self.state.menu.is_none() {
+            match c {
+                '\u{8}' => self.state.delete_text(Move::Left),
+                '\u{7F}' => self.state.delete_text(Move::WordLeft),
+                '\r' if std::mem::take(&mut self.state.editor.skip_enter) => return,
+                '\r' => self.state.insert_text("\n"),
+                c if !c.is_control() => self.state.insert_text(c.encode_utf8(&mut [0; 4])),
+                _ => return,
+            }
+            self.blink();
             return redraw(self.main);
         }
         if let Some(edit) = &mut self.state.edit {
@@ -2447,6 +2551,28 @@ fn pick(hwnd: HWND, filter: Option<(&str, Vec<&str>)>, many: bool) -> Result<Vec
     }
 }
 
+/// Puts a text on the clipboard.
+fn copy_text(hwnd: HWND, text: &str) {
+    unsafe {
+        let wide: Vec<u16> = text.replace('\n', "\r\n").encode_utf16().chain([0]).collect();
+        let Ok(memory) = GlobalAlloc(GMEM_MOVEABLE, wide.len() * 2) else { return };
+        let start = GlobalLock(memory) as *mut u16;
+        if start.is_null() || OpenClipboard(Some(hwnd)).is_err() {
+            return;
+        }
+        std::ptr::copy_nonoverlapping(wide.as_ptr(), start, wide.len());
+        let _ = GlobalUnlock(memory);
+        let _ = EmptyClipboard();
+        // From here on the memory belongs to Windows.
+        let _ = SetClipboardData(CF_UNICODETEXT.0 as u32, Some(HANDLE(memory.0)));
+        let _ = CloseClipboard();
+    }
+}
+
+fn shift_down() -> bool {
+    unsafe { GetKeyState(VK_SHIFT.0 as i32) < 0 }
+}
+
 /// The text on the clipboard, or nothing.
 fn clipboard_text(hwnd: HWND) -> String {
     unsafe {
@@ -2581,11 +2707,12 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                 });
             }
             WM_SETCURSOR if lparam.0 as u16 as u32 == HTCLIENT => {
-                let edge = with(|ui| matches!(ui.hover[0], Hit::Slide(Knob::Edge(_))));
+                let edge = with(|ui| matches!(ui.hover[0], Hit::Slide(Knob::Edge(_) | Knob::Pages)));
                 let tool = with(|ui| ui.state.editor.tool).filter(|_| with(|ui| ui.hover[0] == Hit::Look && ui.state.edits()) == Some(true));
                 let own = match tool {
                     Some(InkTool::Draw(Kind::Text)) => Some(IDC_IBEAM),
                     Some(InkTool::Draw(_) | InkTool::Eraser) => Some(IDC_CROSS),
+                    Some(InkTool::Select) if with(|ui| ui.state.over_ink()) == Some(true) => Some(IDC_SIZEALL),
                     _ => None,
                 };
                 if let Some(Ok(cursor)) = own.map(|c| LoadCursorW(None, c)) {
@@ -2606,7 +2733,13 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                     } else if ui.state.folder_drag.is_some() {
                         ui.drag_folder(lparam);
                     } else {
-                        ui.mouse_move(0, hwnd, ui.hit(0, lparam));
+                        let hit = ui.hit(0, lparam);
+                        ui.state.editor.mouse = ui.point(lparam);
+                        // The circle of the eraser follows the mouse.
+                        if hit == Hit::Look && ui.state.editor.tool == InkTool::Eraser {
+                            redraw(hwnd);
+                        }
+                        ui.mouse_move(0, hwnd, hit);
                     }
                 });
                 return LRESULT(0);
@@ -2645,6 +2778,25 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                 } else if let Some(hit) = hit {
                     finish(hwnd, with(|ui| ui.click(0, hit)));
                 }
+                return LRESULT(0);
+            }
+            // The wheel button moves the document with every tool.
+            WM_MBUTTONDOWN => {
+                let held = with(|ui| {
+                    let over = ui.state.large && ui.drag.is_none() && ui.hit(0, lparam) == Hit::Look;
+                    if over {
+                        ui.state.editor.blank = false;
+                        ui.hold_slider(Knob::Pan, lparam);
+                    }
+                    over
+                });
+                if held == Some(true) {
+                    SetCapture(hwnd);
+                }
+                return LRESULT(0);
+            }
+            WM_MBUTTONUP => {
+                let _ = ReleaseCapture();
                 return LRESULT(0);
             }
             WM_RBUTTONDOWN => {
@@ -2686,7 +2838,10 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                         if ui.drag.is_none() {
                             let s = &mut ui.state;
                             // A document scrolls, and zooms with Ctrl (the 8), as in a PDF reader.
-                            if s.scrolls() && wparam.0 & 8 == 0 {
+                            if s.scrolls() && wparam.0 & 4 != 0 {
+                                // Shift moves it to the side.
+                                s.lens.center.0 -= delta * 90.0 / s.scroll.wide.max(1.0);
+                            } else if s.scrolls() && wparam.0 & 8 == 0 {
                                 s.scroll_pages(-delta * 120.0);
                             } else {
                                 s.zoom_look(s.lens.zoom * 1.2f32.powf(delta), Some((x, y)));
@@ -2736,10 +2891,10 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
             WM_TIMER if wparam.0 == CARET_TIMER => {
                 with(|ui| {
                     ui.state.caret = !ui.state.caret;
-                    if ui.state.edit.is_some() || ui.state.editor.typing.is_some() {
-                        redraw(hwnd);
-                    } else if ui.state.menu.is_some() {
+                    if ui.state.menu.is_some() {
                         redraw(ui.popup);
+                    } else if ui.state.edit.is_some() || ui.state.editor.typing.is_some() {
+                        redraw(hwnd);
                     } else if ui.state.page.is_some() && ui.state.find.on {
                         redraw(hwnd);
                     } else {

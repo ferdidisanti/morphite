@@ -280,26 +280,33 @@ pub fn join(sources: Vec<Source>, layout: &Layout) -> Result<Joined, String> {
 
     let mut puts: Vec<Vec<Put>> = vec![vec![]; pages.len()];
     let places: HashMap<ObjectId, usize> = pages.iter().enumerate().map(|(i, p)| (p.id, i)).collect();
-    let mut drawn: HashMap<ObjectId, String> = HashMap::new();
+    let mut drawn: HashMap<ObjectId, (String, HashSet<i32>)> = HashMap::new();
     for (id, file, page, m, size) in from {
         let go = moves.get(&id);
         let to = go.and_then(|g| g.to).unwrap_or(id);
         let m = go.map_or(m, |g| both(m, g.m));
         for ink in own[file].2.iter().filter(|i| i.page == page) {
-            *drawn.entry(to).or_default() += &ink.commands(m);
+            let page = drawn.entry(to).or_default();
+            page.0 += &ink.commands(m);
+            page.1.insert(ink.percent());
         }
         if let Some(i) = places.get(&to) {
             puts[*i].push(Put { file, page, m: both(m, seen(&out, to)), size: (size.0 as f32, size.1 as f32) });
         }
     }
-    if !drawn.is_empty() {
-        let mut look = Dictionary::new();
-        look.set("Type", "ExtGState");
-        look.set("CA", 0.4);
-        let look = out.add_object(look);
-        for (id, commands) in drawn {
-            wrap(&mut out, id, "q\n".into(), format!("\nQ\n{commands}")).map_err(broken)?;
-            add_resource(&mut out, id, b"ExtGState", "MorphiteMarker", look).map_err(broken)?;
+    // One look for each strength of a see-through color.
+    let mut looks: HashMap<i32, ObjectId> = HashMap::new();
+    for (id, (commands, percents)) in drawn {
+        wrap(&mut out, id, "q\n".into(), format!("\nQ\n{commands}")).map_err(broken)?;
+        for percent in percents.into_iter().filter(|p| *p < 100) {
+            let look = *looks.entry(percent).or_insert_with(|| {
+                let mut look = Dictionary::new();
+                look.set("Type", "ExtGState");
+                look.set("CA", percent as f32 / 100.0);
+                look.set("ca", percent as f32 / 100.0);
+                out.add_object(look)
+            });
+            add_resource(&mut out, id, b"ExtGState", &format!("MorphiteInk{percent}"), look).map_err(broken)?;
         }
     }
 
@@ -1188,7 +1195,7 @@ mod tests {
 
     #[test]
     fn drawings_follow_their_page() {
-        let ink = |kind| Ink { page: 1, kind, color: 0xFF0000, size: 2.0, points: vec![(10.0, 20.0), (30.0, 40.0)], text: String::new(), letters: Default::default(), turn: 0 };
+        let ink = |kind| Ink { page: 1, kind, color: 0xFF0000, alpha: if kind == ink::Kind::Pen { 1.0 } else { 0.4 }, size: 2.0, round: 1.0, unit: 1.0, points: vec![(10.0, 20.0), (30.0, 40.0)], ..Default::default() };
         let sources = |turn| vec![source(1, ""), Source { turn, inks: vec![ink(ink::Kind::Pen), ink(ink::Kind::Marker)], ..source(3, "2-3") }];
         // Page 2 of the file is 101 by 200 points and page 2 of the new file.
         let at = |all: &Joined, page: usize, i: usize| ink::moved(all.puts[page][i].m, (10.0, 20.0));
@@ -1208,7 +1215,7 @@ mod tests {
         // Only the page with the drawings has them.
         let (doc, _) = made(sources(0), &plain());
         let text = |page| String::from_utf8(doc.get_page_content(doc.get_pages()[&page])).unwrap();
-        assert!(text(2).contains("1.0000 0.0000 0.0000 RG") && text(2).contains("/MorphiteMarker gs") && !text(3).contains("RG"), "{}", text(2));
+        assert!(text(2).contains("1.0000 0.0000 0.0000 RG") && text(2).contains("/MorphiteInk40 gs") && !text(3).contains("RG"), "{}", text(2));
     }
 
     #[test]
