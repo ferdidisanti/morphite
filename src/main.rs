@@ -16,7 +16,7 @@ const USAGE: &str = "Usage: morphite --to FORMAT | --compress [--under KB] [--lo
        [--out FOLDER] [--strip] [--quiet] [--office] [--quality 10-100] [--size PIXELS] [--width PIXELS]
        [--height PIXELS] [--fps N] [--kbps N] [--dpi N] [--limit MB] [--range FIRST-LAST] FILE...
        morphite --merge --to FORMAT [--name NAME] [--set OPTION=VALUE] FILE [--part 1-3,8|0:05-1:20] [--turn 90]
-       [--color RRGGBB] [--join TYPE:SECONDS:DIRECTION] FILE...";
+       [--color RRGGBB] [--join TYPE:SECONDS:DIRECTION] [--sound bass=6,pitch=-2,effect=echo] FILE...";
 
 fn set_axis(options: &mut Options, axis: Axis) -> bool {
     options.axis = axis;
@@ -53,7 +53,7 @@ fn command_line(args: Vec<String>) -> ExitCode {
     let (mut to, mut compress, mut merge, mut files) = (None, false, false, vec![]);
     let mut options = Options::default();
     let (mut name, mut parts) = (String::new(), vec![]);
-    let (mut joins, mut colors) = (vec![], vec![]);
+    let (mut joins, mut colors, mut sounds) = (vec![], vec![], vec![]);
     let mut args = args.into_iter();
     while let Some(a) = args.next() {
         let mut number = |slot: &mut u32| args.next().and_then(|n| n.parse().ok()).map(|n| *slot = n).is_some();
@@ -83,7 +83,7 @@ fn command_line(args: Vec<String>) -> ExitCode {
                 options.range = ends.and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)));
             }
             "--name" => name = args.next().unwrap_or_default(),
-            // These four belong to the file before them.
+            // These five belong to the file before them.
             "--part" => parts.push((files.len(), args.next().unwrap_or_default(), 0)),
             "--turn" => {
                 let turn: i32 = args.next().and_then(|t| t.parse().ok()).unwrap_or(0);
@@ -91,11 +91,22 @@ fn command_line(args: Vec<String>) -> ExitCode {
             }
             "--join" => {
                 let text = args.next().unwrap_or_default();
-                let Some(join) = engine::merge::Join::read(&text) else {
+                // Sounds have their own transitions.
+                let sound = files.last().and_then(|f: &PathBuf| formats::detect(f)).is_some_and(|f| f.family == formats::Family::Audio);
+                let Some(join) = (if sound { engine::merge::Join::read_sound(&text) } else { engine::merge::Join::read(&text) }) else {
                     eprintln!("{text} is not a transition");
                     return ExitCode::from(2);
                 };
                 joins.push((files.len(), join));
+            }
+            "--sound" => {
+                let text = args.next().unwrap_or_default();
+                let mut touch = engine::merge::Touch::default();
+                if !text.split(',').all(|t| t.split_once('=').is_some_and(|(k, v)| touch.set(k.trim(), v.trim()))) {
+                    eprintln!("{text} is not a change of a sound");
+                    return ExitCode::from(2);
+                }
+                sounds.push((files.len(), touch));
             }
             "--color" => {
                 let text = args.next().unwrap_or_default();
@@ -159,6 +170,11 @@ fn command_line(args: Vec<String>) -> ExitCode {
         for (after, join) in joins {
             if let Some(item) = usize::checked_sub(after, 1).and_then(|i| items.get_mut(i)) {
                 item.join = Some(join);
+            }
+        }
+        for (after, touch) in sounds {
+            if let Some(item) = usize::checked_sub(after, 1).and_then(|i| items.get_mut(i)) {
+                item.touch = touch;
             }
         }
         // The bars of a video, or the paper of all pages of a file.

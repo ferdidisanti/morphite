@@ -17,6 +17,8 @@ pub enum Want {
     Full(PathBuf, f64, bool),
     /// The loudness of a sound over time.
     Wave(PathBuf),
+    /// The same for the timeline of a sound.
+    Tape(PathBuf),
     /// A small picture for the timeline: its number and its place in milliseconds.
     Still(PathBuf, u32, u32),
 }
@@ -27,6 +29,7 @@ pub enum Got {
     Shot(Option<Shot>),
     Full(Option<Backdrop>),
     Wave(Vec<f32>),
+    Tape(crate::engine::media::tape::Wave),
     Still(Option<Backdrop>),
 }
 
@@ -80,6 +83,7 @@ impl Loader {
                         Want::Shot(..) => Got::Shot(None),
                         Want::Full(..) => Got::Full(None),
                         Want::Wave(_) => Got::Wave(vec![]),
+                        Want::Tape(_) => Got::Tape(Arc::default()),
                         Want::Still(..) => Got::Still(None),
                     });
                     send(want, got);
@@ -117,6 +121,7 @@ fn load(want: &Want) -> Got {
         Want::Shot(path, place, _) => Got::Shot(preview::picture(path, LARGE, *place).map(Shot::new)),
         Want::Full(path, place, _) => Got::Full(preview::picture(path, FULL, *place)),
         Want::Wave(path) => Got::Wave(crate::engine::media::loudness(path).unwrap_or_default()),
+        Want::Tape(path) => Got::Tape(crate::engine::media::tape::wave(path).unwrap_or_default()),
         Want::Still(path, _, place) => Got::Still(crate::engine::media::still(path, *place as f64 / 1000.0, super::film::STILL).map(preview::pixels)),
     }
 }
