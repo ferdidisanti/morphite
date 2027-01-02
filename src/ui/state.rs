@@ -377,10 +377,10 @@ pub struct Lens {
     pub shown: Rect,
 }
 
-/// A picture can also get smaller than the view.
-const MIN_LENS: f32 = 0.25;
+/// A picture is never smaller than the view.
+const MIN_LENS: f32 = 1.0;
 pub const MAX_LENS: f32 = 16.0;
-/// A document can also get smaller than the view.
+/// Only a document can get smaller than the view.
 const MIN_ZOOM: f32 = 0.2;
 
 impl Default for Lens {
@@ -2899,7 +2899,9 @@ mod tests {
         assert!((before.0 - after.0).abs() < 0.001 && (before.1 - after.1).abs() < 0.001, "{before:?} {after:?}");
         assert_eq!((l.shown.w, l.shown.h), (400.0, 300.0));
         l.zoom_to(0.1, None);
-        assert_eq!((l.zoom, l.place.x, l.place.w), (MIN_LENS, 160.0, 100.0));
+        l.arrange(l.view, 2.0);
+        // It stops where the whole picture shows.
+        assert_eq!((l.zoom, l.place.x, l.place.w), (1.0, 10.0, 400.0));
     }
 
     #[test]
