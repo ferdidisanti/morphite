@@ -3,6 +3,10 @@
 ## Project
 
 - It is a Windows app that converts files offline. It uploads nothing.
+- It is written in Rust with the GNU toolchain. The build needs `windres` or `rc.exe`. Build it with `cargo build --release`.
+- `src/` has the code.
+- For work on the code, run `scripts/get-ffmpeg.ps1` once to put FFmpeg in `dist`.
+- Run the tests with `cargo test --workspace`. `dist` must be in `PATH`, or the tests that need FFmpeg fail.
 
 ## Workflow
 

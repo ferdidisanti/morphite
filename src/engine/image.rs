@@ -1,0 +1,513 @@
+//! Image conversion. Uses the `image` crate first, then the Windows codecs, then FFmpeg.
+
+use super::{Job, Res, engines, err, media, pdf, process};
+use crate::formats::Family;
+use image::codecs::{bmp, gif, hdr, ico, jpeg, openexr, png, qoi, tga, tiff, webp};
+use image::metadata::Orientation;
+use image::{AnimationDecoder, DynamicImage, ExtendedColorType, ImageDecoder, ImageEncoder, ImageFormat, ImageReader};
+use std::fs::File;
+use std::io::{BufReader, BufWriter, Write};
+use std::path::Path;
+use windows::Win32::Foundation::GENERIC_READ;
+use windows::Win32::Graphics::Imaging::*;
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+use windows::core::HSTRING;
+
+/// A decoded picture with the metadata that travels with it.
+pub struct Pic {
+    pub img: DynamicImage,
+    pub icc: Option<Vec<u8>>,
+    pub exif: Option<Vec<u8>>,
+}
+
+impl Pic {
+    pub fn new(img: DynamicImage) -> Self {
+        Pic { img, icc: None, exif: None }
+    }
+}
+
+pub fn convert(job: &Job) -> Res<Option<String>> {
+    if job.to.family == Family::Video {
+        return media::convert(job);
+    }
+    let kind = sniff(job.src);
+    let animated = is_animated(job.src, kind);
+    if animated && engines().ffmpeg && matches!(job.to.id, "gif" | "webp" | "png" | "avif") {
+        return media::animation(job);
+    }
+    if job.to.id == "pdf" {
+        return to_pdf(job, kind, animated);
+    }
+
+    let mut note = None;
+    let total = each_picture(job, kind, animated, &mut |i, total, pic| {
+        let out = if total == 1 { job.out() } else { job.out_part(&number(i + 1, total)) };
+        if job.settings.strip_metadata {
+            pic.exif = None;
+        }
+        if is_deep(&pic.img) && matches!(job.to.id, "webp" | "avif" | "bmp" | "tga" | "qoi" | "ico" | "gif" | "jpg") {
+            note = Some("Reduced to 8 bits per channel".to_string());
+        }
+        save(job, pic, &out)?;
+        (job.progress)((i + 1) as f32 / total as f32);
+        Ok(())
+    })?;
+    if total > 1 {
+        note = Some(format!("{total} frames, one file each"));
+    }
+    Ok(note)
+}
+
+/// Pads page numbers so that files sort in order.
+pub fn number(n: usize, total: usize) -> String {
+    format!("{n:0width$}", width = total.to_string().len())
+}
+
+/// True for more than 8 bits per channel.
+fn is_deep(img: &DynamicImage) -> bool {
+    use DynamicImage::*;
+    !matches!(img, ImageLuma8(_) | ImageLumaA8(_) | ImageRgb8(_) | ImageRgba8(_))
+}
+
+/// Reads the format from the file content, because extensions can be wrong.
+fn sniff(path: &Path) -> Option<ImageFormat> {
+    ImageReader::open(path).ok()?.with_guessed_format().ok()?.format()
+}
+
+fn open(path: &Path) -> Res<BufReader<File>> {
+    Ok(BufReader::with_capacity(1 << 18, File::open(path).map_err(err("Cannot open the file"))?))
+}
+
+fn is_animated(path: &Path, kind: Option<ImageFormat>) -> bool {
+    let Ok(file) = open(path) else { return false };
+    match kind {
+        Some(ImageFormat::Gif) => {
+            gif::GifDecoder::new(file).is_ok_and(|d| d.into_frames().take(2).filter(Result::is_ok).count() > 1)
+        }
+        Some(ImageFormat::WebP) => webp::WebPDecoder::new(file).is_ok_and(|d| d.has_animation()),
+        Some(ImageFormat::Png) => png::PngDecoder::new(file).is_ok_and(|d| d.is_apng().unwrap_or(false)),
+        _ => false,
+    }
+}
+
+type OnPicture<'a> = &'a mut dyn FnMut(usize, usize, &mut Pic) -> Res<()>;
+
+/// Calls `f` with every frame or page. Only one picture is in memory at a time.
+fn each_picture(job: &Job, kind: Option<ImageFormat>, animated: bool, f: OnPicture) -> Res<usize> {
+    if animated {
+        let count = frames(job.src, kind)?.count();
+        for (i, frame) in frames(job.src, kind)?.enumerate() {
+            job.check()?;
+            let buffer = frame.map_err(err("Cannot read the image"))?.into_buffer();
+            f(i, count, &mut Pic::new(DynamicImage::ImageRgba8(buffer)))?;
+        }
+        return Ok(count);
+    }
+    match job.from.id {
+        "svg" => {
+            f(0, 1, &mut Pic::new(draw_svg(job.src)?))?;
+            return Ok(1);
+        }
+        "heic" | "raw" => {
+            return match wic_decoder(job.src) {
+                Ok(_) => each_wic_frame(job, f).or_else(|e| ffmpeg_picture(job, f).map_err(|_| e)),
+                Err(_) => ffmpeg_picture(job, f).map_err(|_| "No codec on this PC can read this photo".into()),
+            };
+        }
+        // The `image` crate reads the first page only.
+        "tiff" if wic_frame_count(job.src).is_ok_and(|n| n > 1) => return each_wic_frame(job, f),
+        _ => {}
+    }
+    match decode(job.src) {
+        Ok(mut pic) => f(0, 1, &mut pic).map(|_| 1),
+        Err(first) => each_wic_frame(job, f)
+            .or_else(|_| ffmpeg_picture(job, f))
+            .map_err(|_| format!("Cannot read the image: {first}")),
+    }
+}
+
+fn frames(path: &Path, kind: Option<ImageFormat>) -> Res<image::Frames<'static>> {
+    let bad = err("Cannot read the image");
+    let file = open(path)?;
+    Ok(match kind {
+        Some(ImageFormat::Gif) => gif::GifDecoder::new(file).map_err(bad)?.into_frames(),
+        Some(ImageFormat::WebP) => webp::WebPDecoder::new(file).map_err(bad)?.into_frames(),
+        _ => png::PngDecoder::new(file).and_then(|d| d.apng()).map_err(bad)?.into_frames(),
+    })
+}
+
+/// Decodes with the `image` crate. The EXIF rotation is applied to the pixels.
+pub fn decode(path: &Path) -> image::ImageResult<Pic> {
+    let mut reader = ImageReader::open(path)?;
+    if reader.format() != Some(ImageFormat::Tga) {
+        reader = reader.with_guessed_format()?;
+    }
+    reader.no_limits();
+    let mut decoder = reader.into_decoder()?;
+    let mut icc = decoder.icc_profile().ok().flatten();
+    let mut exif = decoder.exif_metadata().ok().flatten();
+    let orientation = exif
+        .as_mut()
+        .and_then(|chunk| Orientation::remove_from_exif_chunk(chunk))
+        .or_else(|| decoder.orientation().ok())
+        .unwrap_or(Orientation::NoTransforms);
+    let mut img = DynamicImage::from_decoder(decoder)?;
+    img.apply_orientation(orientation);
+    // The decoder turns CMYK into RGB, so a CMYK profile no longer describes the pixels.
+    let space: &[u8] = if img.color().has_color() { b"RGB " } else { b"GRAY" };
+    if icc.as_ref().is_some_and(|p| p.get(16..20) != Some(space)) {
+        icc = None;
+    }
+    Ok(Pic { img, icc, exif })
+}
+
+fn draw_svg(path: &Path) -> Res<DynamicImage> {
+    use resvg::{tiny_skia, usvg};
+    let data = std::fs::read(path).map_err(err("Cannot open the file"))?;
+    let mut options = usvg::Options { resources_dir: path.parent().map(Path::to_path_buf), ..Default::default() };
+    options.fontdb_mut().load_system_fonts();
+    let tree = usvg::Tree::from_data(&data, &options).map_err(err("Cannot read the SVG"))?;
+    // Small drawings are enlarged so that icons stay sharp.
+    let longest = tree.size().width().max(tree.size().height());
+    let scale = (2048.0 / longest).max(1.0);
+    let (w, h) = (
+        (tree.size().width() * scale).round().max(1.0) as u32,
+        (tree.size().height() * scale).round().max(1.0) as u32,
+    );
+    let mut map = tiny_skia::Pixmap::new(w, h).ok_or("The SVG is too large")?;
+    resvg::render(&tree, tiny_skia::Transform::from_scale(scale, scale), &mut map.as_mut());
+    let pixels = map
+        .pixels()
+        .iter()
+        .flat_map(|p| {
+            let c = p.demultiply();
+            [c.red(), c.green(), c.blue(), c.alpha()]
+        })
+        .collect();
+    Ok(image::RgbaImage::from_raw(w, h, pixels).ok_or("The SVG is too large")?.into())
+}
+
+fn wic_decoder(path: &Path) -> windows::core::Result<(IWICImagingFactory, IWICBitmapDecoder)> {
+    unsafe {
+        let factory: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+        let decoder =
+            factory.CreateDecoderFromFilename(&HSTRING::from(path), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)?;
+        Ok((factory, decoder))
+    }
+}
+
+fn wic_frame_count(path: &Path) -> windows::core::Result<u32> {
+    unsafe { wic_decoder(path)?.1.GetFrameCount() }
+}
+
+/// Decodes with the codecs built into Windows.
+fn each_wic_frame(job: &Job, f: OnPicture) -> Res<usize> {
+    let bad = err::<windows::core::Error>("Windows cannot read the image");
+    let (factory, decoder) = wic_decoder(job.src).map_err(&bad)?;
+    let count = unsafe { decoder.GetFrameCount() }.map_err(&bad)? as usize;
+    for i in 0..count {
+        job.check()?;
+        let mut pic = unsafe { wic_frame(&factory, &decoder, i as u32) }.map_err(&bad)?;
+        f(i, count, &mut pic)?;
+    }
+    Ok(count)
+}
+
+unsafe fn wic_frame(factory: &IWICImagingFactory, decoder: &IWICBitmapDecoder, i: u32) -> windows::core::Result<Pic> {
+    unsafe {
+        let frame = decoder.GetFrame(i)?;
+        let info: IWICPixelFormatInfo =
+            windows::core::Interface::cast(&factory.CreateComponentInfo(&frame.GetPixelFormat()?)?)?;
+        let channels = info.GetChannelCount()?.max(1);
+        let deep = info.GetBitsPerPixel()? / channels > 8;
+        let converter = factory.CreateFormatConverter()?;
+        let format = if deep { GUID_WICPixelFormat64bppRGBA } else { GUID_WICPixelFormat32bppRGBA };
+        converter.Initialize(&frame, &format, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom)?;
+        let (mut w, mut h) = (0, 0);
+        converter.GetSize(&mut w, &mut h)?;
+        let too_big = || windows::core::Error::from(windows::Win32::Foundation::E_OUTOFMEMORY);
+        let stride = w.checked_mul(if deep { 8 } else { 4 }).ok_or_else(too_big)?;
+        // WIC takes buffer sizes as 32-bit numbers, so large images are copied in strips.
+        let mut bytes = vec![0u8; stride as usize * h as usize];
+        let rows = (64 << 20) / stride.max(1) + 1;
+        for (n, strip) in bytes.chunks_mut(stride as usize * rows as usize).enumerate() {
+            let rect = WICRect {
+                X: 0,
+                Y: n as i32 * rows as i32,
+                Width: w as i32,
+                Height: (strip.len() / stride as usize) as i32,
+            };
+            converter.CopyPixels(&rect, stride, strip)?;
+        }
+        let img: DynamicImage = if deep {
+            let words = bytes.chunks_exact(2).map(|b| u16::from_ne_bytes([b[0], b[1]])).collect();
+            image::ImageBuffer::<image::Rgba<u16>, Vec<u16>>::from_raw(w, h, words).ok_or_else(too_big)?.into()
+        } else {
+            image::RgbaImage::from_raw(w, h, bytes).ok_or_else(too_big)?.into()
+        };
+        Ok(Pic { img: drop_opaque_alpha(img), icc: wic_profile(factory, &frame), exif: None })
+    }
+}
+
+unsafe fn wic_profile(factory: &IWICImagingFactory, frame: &IWICBitmapFrameDecode) -> Option<Vec<u8>> {
+    unsafe {
+        let mut contexts = [Some(factory.CreateColorContext().ok()?)];
+        let mut n = 0;
+        frame.GetColorContexts(&mut contexts, &mut n).ok()?;
+        let context = contexts[0].as_ref().filter(|_| n > 0)?;
+        if context.GetType().ok()? != WICColorContextProfile {
+            return None;
+        }
+        let mut len = 0;
+        let _ = context.GetProfileBytes(&mut [], &mut len);
+        let mut profile = vec![0; len as usize];
+        context.GetProfileBytes(&mut profile, &mut len).ok()?;
+        (profile.get(16..20) == Some(b"RGB ")).then_some(profile)
+    }
+}
+
+fn drop_opaque_alpha(img: DynamicImage) -> DynamicImage {
+    match &img {
+        DynamicImage::ImageRgba8(b) if b.pixels().all(|p| p[3] == 255) => img.to_rgb8().into(),
+        DynamicImage::ImageRgba16(b) if b.pixels().all(|p| p[3] == 65535) => img.to_rgb16().into(),
+        _ => img,
+    }
+}
+
+/// Lets FFmpeg write a PNG, then reads that.
+fn ffmpeg_picture(job: &Job, f: OnPicture) -> Res<usize> {
+    let png = job.temp("decoded.png");
+    let ffmpeg = process::ffmpeg().ok_or("FFmpeg is missing")?;
+    let mut cmd = process::command(ffmpeg);
+    cmd.args(["-v", "error"]).args(media::input(job.src)).args(["-frames:v", "1", "-update", "1"]).arg(&png);
+    process::run(job, &mut cmd, |_| {})?;
+    let mut pic = decode(&png).map_err(err("Cannot read the image"))?;
+    pic.img = drop_opaque_alpha(pic.img);
+    f(0, 1, &mut pic)?;
+    Ok(1)
+}
+
+fn srgb_to_linear(v: f32) -> f32 {
+    if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+}
+
+fn linear_to_srgb(v: f32) -> f32 {
+    if v <= 0.0031308 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 }
+}
+
+/// High range files hold linear light. All other formats here hold sRGB values.
+fn match_light(img: DynamicImage, want_float: bool) -> DynamicImage {
+    let is_float = matches!(img, DynamicImage::ImageRgb32F(_) | DynamicImage::ImageRgba32F(_));
+    if is_float == want_float {
+        return img;
+    }
+    let has_alpha = img.color().has_alpha();
+    let mut buffer = img.to_rgba32f();
+    for p in buffer.pixels_mut() {
+        for c in &mut p.0[..3] {
+            *c = if want_float { srgb_to_linear(*c) } else { linear_to_srgb(c.clamp(0.0, 1.0)) };
+        }
+    }
+    let float = DynamicImage::ImageRgba32F(buffer);
+    match (want_float, has_alpha) {
+        (true, true) => float,
+        (true, false) => float.to_rgb32f().into(),
+        (false, true) => float.to_rgba16().into(),
+        (false, false) => float.to_rgb16().into(),
+    }
+}
+
+/// Puts transparent pixels on white, for formats that have no transparency.
+fn flatten(img: DynamicImage) -> DynamicImage {
+    if !img.color().has_alpha() {
+        return img;
+    }
+    if is_deep(&img) {
+        let mut b = img.to_rgba16();
+        for p in b.pixels_mut() {
+            let a = p[3] as u64;
+            for c in &mut p.0[..3] {
+                *c = ((*c as u64 * a + 65535 * (65535 - a) + 32767) / 65535) as u16;
+            }
+        }
+        DynamicImage::ImageRgba16(b).to_rgb16().into()
+    } else {
+        let mut b = img.to_rgba8();
+        for p in b.pixels_mut() {
+            let a = p[3] as u32;
+            for c in &mut p.0[..3] {
+                *c = ((*c as u32 * a + 255 * (255 - a) + 127) / 255) as u8;
+            }
+        }
+        DynamicImage::ImageRgba8(b).to_rgb8().into()
+    }
+}
+
+/// Reduces to 8 bits. Gray stays gray when `keep_gray` is set.
+fn to_8bit(img: DynamicImage, keep_gray: bool) -> DynamicImage {
+    let c = img.color();
+    match (c.has_color() || !keep_gray, c.has_alpha()) {
+        (false, false) => img.into_luma8().into(),
+        (false, true) => img.into_luma_alpha8().into(),
+        (true, false) => img.into_rgb8().into(),
+        (true, true) => img.into_rgba8().into(),
+    }
+}
+
+/// Writes one picture. Takes the pixels out of `pic`.
+pub fn save(job: &Job, pic: &mut Pic, out: &Path) -> Res<()> {
+    let bad = err::<image::ImageError>("Cannot write the image");
+    let to = job.to.id;
+    let img = match_light(std::mem::take(&mut pic.img), matches!(to, "exr" | "hdr"));
+
+    if to == "avif" {
+        let png = job.temp("picture.png");
+        let file = BufWriter::new(File::create(&png).map_err(err("Cannot write the image"))?);
+        let img = to_8bit(img, false);
+        let has_alpha = img.color().has_alpha();
+        img.write_with_encoder(png_encoder(file, pic)).map_err(bad)?;
+        return media::still_avif(job, &png, has_alpha, out);
+    }
+
+    let mut w = BufWriter::with_capacity(1 << 18, File::create(out).map_err(err("Cannot write the image"))?);
+    match to {
+        "png" => img.write_with_encoder(png_encoder(&mut w, pic)),
+        "jpg" => {
+            let mut e = jpeg::JpegEncoder::new_with_quality(&mut w, 100);
+            attach(&mut e, pic);
+            to_8bit(flatten(img), true).write_with_encoder(e)
+        }
+        "webp" => {
+            if img.width() > 16383 || img.height() > 16383 {
+                return Err("WebP allows at most 16383 pixels per side".into());
+            }
+            let mut e = webp::WebPEncoder::new_lossless(&mut w);
+            attach(&mut e, pic);
+            to_8bit(img, false).write_with_encoder(e)
+        }
+        "tiff" => {
+            // This encoder has no gray plus alpha type.
+            let img = match img {
+                DynamicImage::ImageLumaA8(_) => img.to_rgba8().into(),
+                DynamicImage::ImageLumaA16(_) => img.to_rgba16().into(),
+                other => other,
+            };
+            let mut e = tiff::TiffEncoder::new(&mut w);
+            attach(&mut e, pic);
+            img.write_with_encoder(e)
+        }
+        "bmp" => to_8bit(img, false).write_with_encoder(bmp::BmpEncoder::new(&mut w)),
+        "gif" => {
+            let frame = image::Frame::new(to_8bit(img, false).to_rgba8());
+            gif::GifEncoder::new_with_speed(&mut w, 1).encode_frame(frame)
+        }
+        "ico" => save_icon(img, &mut w),
+        "tga" => to_8bit(img, true).write_with_encoder(tga::TgaEncoder::new(&mut w)),
+        "qoi" => to_8bit(img, false).write_with_encoder(qoi::QoiEncoder::new(&mut w)),
+        "ppm" => {
+            let img = flatten(img);
+            let (max, pixels) = if is_deep(&img) {
+                (65535, img.to_rgb16().into_raw().iter().flat_map(|v| v.to_be_bytes()).collect())
+            } else {
+                (255, img.to_rgb8().into_raw())
+            };
+            let header = format!("P6\n{} {}\n{max}\n", img.width(), img.height());
+            w.write_all(header.as_bytes()).and_then(|_| w.write_all(&pixels)).map_err(image::ImageError::IoError)
+        }
+        "hdr" => flatten_float(img).write_with_encoder(hdr::HdrEncoder::new(&mut w)),
+        "exr" => img.write_with_encoder(openexr::OpenExrEncoder::new(&mut w)),
+        _ => return Err("Unknown image format".into()),
+    }
+    .map_err(bad)?;
+    w.flush().map_err(err("Cannot write the image"))
+}
+
+/// Radiance files have no transparency. White is 1.0 in linear light.
+fn flatten_float(img: DynamicImage) -> DynamicImage {
+    let mut b = img.to_rgba32f();
+    for p in b.pixels_mut() {
+        let a = p[3];
+        for c in &mut p.0[..3] {
+            *c = *c * a + (1.0 - a);
+        }
+    }
+    DynamicImage::ImageRgba32F(b).to_rgb32f().into()
+}
+
+fn png_encoder<W: Write>(w: W, pic: &Pic) -> png::PngEncoder<W> {
+    let mut e = png::PngEncoder::new_with_quality(w, png::CompressionType::Default, png::FilterType::Adaptive);
+    attach(&mut e, pic);
+    e
+}
+
+/// Copies the color profile and EXIF when the format has a place for them.
+fn attach(e: &mut impl ImageEncoder, pic: &Pic) {
+    if let Some(icc) = &pic.icc {
+        let _ = e.set_icc_profile(icc.clone());
+    }
+    if let Some(exif) = &pic.exif {
+        let _ = e.set_exif_metadata(exif.clone());
+    }
+}
+
+/// Writes one icon file with every usual size up to the size of the picture.
+fn save_icon(img: DynamicImage, w: &mut impl Write) -> image::ImageResult<()> {
+    let img = to_8bit(img, false).to_rgba8();
+    let side = img.width().max(img.height());
+    let mut square = image::RgbaImage::new(side, side);
+    let (dx, dy) = ((side - img.width()) / 2, (side - img.height()) / 2);
+    image::imageops::replace(&mut square, &img, dx as i64, dy as i64);
+    let mut sizes: Vec<u32> = [256, 128, 64, 48, 32, 24, 16].into_iter().filter(|s| *s < side).collect();
+    if side <= 256 {
+        sizes.insert(0, side);
+    }
+    let frames = sizes
+        .iter()
+        .map(|&s| {
+            let filter = image::imageops::FilterType::Lanczos3;
+            let scaled = if s == side { square.clone() } else { image::imageops::resize(&square, s, s, filter) };
+            ico::IcoFrame::as_png(&scaled, s, s, ExtendedColorType::Rgba8)
+        })
+        .collect::<image::ImageResult<Vec<_>>>()?;
+    ico::IcoEncoder::new(w).encode_images(&frames)
+}
+
+fn to_pdf(job: &Job, kind: Option<ImageFormat>, animated: bool) -> Res<Option<String>> {
+    let write = err::<std::io::Error>("Cannot write the PDF");
+    let file = BufWriter::new(File::create(job.out()).map_err(&write)?);
+    let mut doc = pdf::Writer::new(file).map_err(&write)?;
+    if kind == Some(ImageFormat::Jpeg) {
+        let bytes = std::fs::read(job.src).map_err(err("Cannot open the file"))?;
+        if doc.jpeg_page(bytes, job.settings.strip_metadata).map_err(&write)? {
+            doc.finish().map_err(&write)?;
+            return Ok(Some("Original JPEG data, unchanged".into()));
+        }
+    }
+    let total = each_picture(job, kind, animated, &mut |i, total, pic| {
+        pic.img = match_light(std::mem::take(&mut pic.img), false);
+        doc.picture_page(pic).map_err(&write)?;
+        (job.progress)((i + 1) as f32 / total as f32);
+        Ok(())
+    })?;
+    doc.finish().map_err(&write)?;
+    Ok((total > 1).then(|| format!("{total} pages")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn light_round_trip_is_exact_at_8_bits() {
+        let img: DynamicImage =
+            image::RgbImage::from_fn(256, 1, |x, _| image::Rgb([x as u8, 255 - x as u8, (x * 7 % 256) as u8])).into();
+        let back = match_light(match_light(img.clone(), true), false);
+        assert_eq!(back.to_rgb8(), img.to_rgb8());
+    }
+
+    #[test]
+    fn transparent_becomes_white() {
+        let img = image::RgbaImage::from_pixel(1, 1, image::Rgba([9, 9, 9, 0]));
+        assert_eq!(flatten(img.into()).to_rgb8().get_pixel(0, 0).0, [255; 3]);
+    }
+}
