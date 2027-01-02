@@ -143,14 +143,9 @@ pub enum Hit {
     Off(Control),
     /// GIF Maker and ASCII Maker: the preview shows the file as it is.
     Original(bool),
-    /// A group of effects, and an effect or a look on the strip.
+    /// A group of effects, and a picture of the file with an effect, a filter or a preset.
     Kind(usize),
     Sample(usize),
-    /// Chooses all effects of the group, or none.
-    Effects(bool),
-    /// Chooses a file with subtitles, or takes it away.
-    PickLines,
-    DropLines,
     /// A button of Image Editor.
     Photo(PhotoDo),
     /// A tab in the options of GIF Maker, ASCII Maker or Image Editor.
@@ -194,9 +189,7 @@ pub enum Group {
     ClipVoice,
     /// The sections of GIF Maker, ASCII Maker and Image Editor. They are closed at first, and their bits are in
     /// `Num::StudioFolded`.
-    Filter = 32,
-    Font,
-    Repeat,
+    Repeat = 32,
     Key,
     Colors,
     Smaller,
@@ -256,8 +249,7 @@ pub enum Knob {
     TrackZoom,
     /// The inner edge of a sidebar. True for the right one.
     Edge(bool),
-    /// The caption of GIF Maker, and the user's own letters in ASCII Maker.
-    Caption,
+    /// The user's own letters in ASCII Maker.
     Letters,
     /// The frame in Image Editor.
     Crop,
@@ -354,6 +346,8 @@ pub struct Lens {
     pub shown: Rect,
 }
 
+/// A picture can also get smaller than the view.
+const MIN_LENS: f32 = 0.25;
 pub const MAX_LENS: f32 = 16.0;
 /// A document can also get smaller than the view.
 const MIN_ZOOM: f32 = 0.2;
@@ -382,7 +376,7 @@ impl Lens {
 
     /// Zooms so that the picture under `at` stays there.
     pub fn zoom_to(&mut self, zoom: f32, at: Option<(f32, f32)>) {
-        let zoom = zoom.clamp(1.0, MAX_LENS);
+        let zoom = zoom.clamp(MIN_LENS, MAX_LENS);
         let (v, p) = (self.view, self.place);
         let middle = (v.x + v.w / 2.0, v.y + v.h / 2.0);
         let (x, y) = at.unwrap_or(middle);
@@ -1152,6 +1146,11 @@ impl State {
         self.tool == Tool::Compress
     }
 
+    /// True in the tools that make one file from all files, also while they have none.
+    pub fn merge_tool(&self) -> bool {
+        tool_kind(self.tool).is_some()
+    }
+
     pub fn pdf(&self) -> bool {
         self.tool == Tool::Pdf
     }
@@ -1564,10 +1563,8 @@ impl State {
 
     pub fn can_start(&self) -> bool {
         let enough = if self.merge() { self.files.len() >= 2 || self.files.len() == 1 && self.edited() } else { !self.files.is_empty() };
-        // Several effects need at least one.
         let ready = match self.tool {
-            Tool::Compress | Tool::Ascii | Tool::Photo => true,
-            Tool::Gif => self.settings.num(Num::GifMany) == 0 || !self.studio.effects.is_empty(),
+            Tool::Compress | Tool::Gif | Tool::Ascii | Tool::Photo => true,
             Tool::Compare => false,
             Tool::Convert | Tool::Pdf | Tool::Video | Tool::Audio => self.target.is_some(),
         };
@@ -2588,11 +2585,6 @@ mod tests {
             assert_eq!((s.files.len(), s.to().map(|t| t.id), s.new_name(0).as_str()), (1, Some(to), name));
             assert!(s.can_start());
         }
-        s.set_tool(Tool::Gif);
-        s.settings.set_num(Num::GifMany, 1);
-        assert!(!s.can_start());
-        s.take_sample(3);
-        assert!(s.can_start());
     }
 
     #[test]
@@ -2741,7 +2733,7 @@ mod tests {
         assert!((before.0 - after.0).abs() < 0.001 && (before.1 - after.1).abs() < 0.001, "{before:?} {after:?}");
         assert_eq!((l.shown.w, l.shown.h), (400.0, 300.0));
         l.zoom_to(0.1, None);
-        assert_eq!((l.zoom, l.place.w), (1.0, 400.0));
+        assert_eq!((l.zoom, l.place.x, l.place.w), (MIN_LENS, 160.0, 100.0));
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! GIF Maker, ASCII Maker and the preview of Image Editor. FFmpeg decodes the video, Morphite draws every picture, and the preview uses the same code.
 
 use super::files::{self, Pic};
-use super::letters::{self, Caption};
+use super::letters;
 use super::options::Options;
 use super::{CANCELLED, Event, Job, Outcome, Res, end_pools, engines, err, image, make_work_dir, media, merge, paint, photo, place, pool, process};
 use super::preview::Pixels;
@@ -35,8 +35,6 @@ pub struct Order {
     pub settings: Settings,
     /// The first and the last second.
     pub range: Option<(f64, f64)>,
-    /// The effects of a GIF with several of them.
-    pub effects: Vec<usize>,
     /// Image Editor: the part that stays, and if the preview shows all of the picture while the user chooses it.
     pub crop: [f32; 4],
     pub whole: bool,
@@ -46,7 +44,7 @@ pub struct Order {
 
 impl Order {
     pub fn new(tool: Tool, settings: Settings) -> Order {
-        Order { tool, settings, range: None, effects: vec![], crop: photo::WHOLE, whole: false, edits: vec![] }
+        Order { tool, settings, range: None, crop: photo::WHOLE, whole: false, edits: vec![] }
     }
 
     fn num(&self, num: Num) -> i32 {
@@ -60,7 +58,6 @@ impl Order {
     /// The format of the new file. `moves` is true for a video and for an animation.
     pub fn to(&self, moves: bool) -> Fmt {
         let id = match self.tool {
-            Tool::Gif if self.num(Num::GifMany) == 2 => "jpg",
             Tool::Gif => ["gif", "mp4", "webp"][self.num(Num::GifFormat) as usize],
             // Its format depends on the file, so `photo::to` knows it.
             Tool::Photo => "png",
@@ -388,52 +385,6 @@ impl Reel {
     }
 }
 
-/// A line of a subtitle file, with its first and last second.
-type Line = (f64, f64, String);
-
-/// Reads SRT, VTT and ASS files.
-fn subtitles(path: &Path) -> Vec<Line> {
-    let Ok(bytes) = std::fs::read(path) else { return vec![] };
-    let text = morphite_pixels::data::decode_text(&bytes).replace('\r', "");
-    let time = |t: &str| -> Option<f64> { t.trim().replace(',', ".").split(':').try_fold(0.0, |all, part| Some(all * 60.0 + part.trim().parse::<f64>().ok()?)) };
-    let plain = |t: &str| {
-        let mut out = String::new();
-        let mut depth = 0;
-        for c in t.replace("\\N", "\n").replace("\\n", "\n").replace("\\h", " ").chars() {
-            match c {
-                '<' | '{' => depth += 1,
-                '>' | '}' if depth > 0 => depth -= 1,
-                _ if depth == 0 => out.push(c),
-                _ => {}
-            }
-        }
-        out.trim().to_string()
-    };
-    let mut lines: Vec<Line> = vec![];
-    if text.contains("[Events]") {
-        for line in text.lines().filter_map(|l| l.strip_prefix("Dialogue:")) {
-            let parts: Vec<&str> = line.splitn(10, ',').collect();
-            if let [_, from, to, .., words] = parts[..]
-                && let (Some(a), Some(b)) = (time(from), time(to))
-            {
-                lines.push((a, b, plain(words)));
-            }
-        }
-    } else {
-        for block in text.split("\n\n") {
-            let mut rows = block.lines().skip_while(|l| !l.contains("-->"));
-            let Some((from, to)) = rows.next().and_then(|l| l.split_once("-->")) else { continue };
-            // VTT can have a place after the time.
-            let to = to.split_whitespace().next().unwrap_or("");
-            if let (Some(a), Some(b)) = (time(from), time(to)) {
-                lines.push((a, b, plain(&rows.collect::<Vec<_>>().join("\n"))));
-            }
-        }
-    }
-    lines.retain(|l| !l.2.is_empty() && l.1 > l.0);
-    lines
-}
-
 /// The part of the settings that ASCII Maker draws with.
 pub fn look(s: &Settings) -> Look {
     let n = |num: Num| s.num(num);
@@ -534,61 +485,26 @@ fn clear_key(f: &Frame, key: i32, near: f32, soft: f32) -> Frame {
 struct Film {
     order: Order,
     cut: Cut,
-    /// The width of the real result, for the size of the caption in a small preview.
-    wide: usize,
-    lines: Vec<Line>,
-    /// The effects one after the other, each with its number of pictures.
-    scenes: Vec<(usize, usize)>,
-    drawn: Mutex<HashMap<String, Option<Arc<Frame>>>>,
-}
-
-/// The place of a picture in the result.
-struct Spot {
+    /// The effect of a GIF, and the number of pictures.
     effect: usize,
-    /// The number of the picture in its scene, and the pictures of the scene.
-    n: usize,
     count: usize,
 }
 
 impl Film {
     fn new(clip: &Clip, order: &Order, limit: u32) -> Film {
         let cut = Cut::new(clip, order, limit);
-        let once = match order.num(Num::GifMotion) {
+        let count = match order.num(Num::GifMotion) {
             2 if order.gif() => (cut.count * 2).saturating_sub(2).max(1),
             _ => cut.count,
         };
-        let mut scenes = vec![(if order.gif() { order.num(Num::GifEffect) as usize } else { 0 }, once)];
-        if order.gif() && order.num(Num::GifMany) == 1 && !order.effects.is_empty() {
-            let each = (order.num(Num::GifEach) as f64 / 10.0 * cut.fps).round().max(1.0) as usize;
-            scenes = order.effects.iter().map(|e| (*e, each)).collect();
-        }
-        if order.gif() && order.num(Num::GifMany) == 2 {
-            // The preview shows the effect that was chosen last.
-            scenes[0].0 = order.effects.last().map_or(0, |e| *e);
-        }
-        let lines = order.settings.subtitles.as_deref().filter(|_| order.gif()).map(subtitles).unwrap_or_default();
-        Film { wide: new_size(order, clip.size, clip.moves()).0, order: order.clone(), cut, lines, scenes, drawn: Mutex::default() }
-    }
-
-    fn count(&self) -> usize {
-        self.scenes.iter().map(|s| s.1).sum()
+        Film { effect: if order.gif() { order.num(Num::GifEffect) as usize } else { 0 }, order: order.clone(), cut, count }
     }
 
     fn seconds(&self) -> f64 {
-        self.count() as f64 / self.cut.fps
+        self.count as f64 / self.cut.fps
     }
 
-    fn spot(&self, mut i: usize) -> Spot {
-        for (effect, count) in &self.scenes {
-            if i < *count {
-                return Spot { effect: *effect, n: i, count: *count };
-            }
-            i -= count;
-        }
-        Spot { effect: self.scenes[0].0, n: 0, count: self.scenes[0].1 }
-    }
-
-    /// The picture of the file for the `n`th one of a scene.
+    /// The picture of the file for the `n`th one of the result.
     fn source(&self, n: usize) -> usize {
         let count = self.cut.count;
         match if self.order.gif() { self.order.num(Num::GifMotion) } else { 0 } {
@@ -605,13 +521,12 @@ impl Film {
     fn needed(&self, pictures: &[usize]) -> Vec<usize> {
         let mut all = vec![];
         for i in pictures {
-            let s = self.spot(*i);
-            let (back, first) = effects::needs(s.effect);
+            let (back, first) = effects::needs(self.effect);
             let (back, first) = if self.order.gif() { (back, first) } else { (0, false) };
             if first {
                 all.push(self.source(0));
             }
-            all.extend((s.n.saturating_sub(back)..=s.n).map(|n| self.source(n)));
+            all.extend((i.saturating_sub(back)..=*i).map(|n| self.source(n)));
         }
         let mut seen = std::collections::HashSet::new();
         all.retain(|i| seen.insert(*i));
@@ -628,9 +543,8 @@ impl Film {
     }
 
     fn one(&self, i: usize, found: &HashMap<usize, Arc<Frame>>) -> Frame {
-        let s = self.spot(i);
-        let own = &found[&self.source(s.n)];
-        let (t, long) = ((s.n as f64 / self.cut.fps) as f32, (s.count as f64 / self.cut.fps) as f32);
+        let own = &found[&self.source(i)];
+        let (t, long) = ((i as f64 / self.cut.fps) as f32, self.seconds() as f32);
         if !self.order.gif() {
             let font = self.order.num(Num::AsciiFont) as usize;
             let letters = |text: &str, w: usize, h: usize| letters::cells(text, w, h, font);
@@ -640,65 +554,12 @@ impl Film {
         let key = set.num(Num::GifKey);
         let keyed = (key > 0).then(|| clear_key(own, key, set.part(Num::GifKeyNear), set.part(Num::GifKeySoft)));
         let f = effects::filter(set.num(Num::GifFilter) as usize, keyed.as_ref().unwrap_or(own), set.part(Num::GifFilterPart));
-        let back = |k: usize| found.get(&self.source(s.n.saturating_sub(k))).unwrap_or(own).clone();
+        let back = |k: usize| found.get(&self.source(i.saturating_sub(k))).unwrap_or(own).clone();
         let letters = |text: &str, w: usize, h: usize| letters::cells(text, w, h, 0);
-        let m = Moment { t, long, n: s.n, fps: self.cut.fps as f32, strength: set.part(Num::GifStrength), back: &back, letters: &letters };
-        let mut f = effects::apply(s.effect, &f, &m);
-        self.write(&mut f, i, self.cut.second(self.source(s.n)));
-        f
+        let m = Moment { t, long, n: i, fps: self.cut.fps as f32, strength: set.part(Num::GifStrength), back: &back, letters: &letters };
+        effects::apply(self.effect, &f, &m)
     }
 
-    fn text(&self, c: Caption) -> Option<Arc<Frame>> {
-        let key = format!("{c:?}");
-        if let Some(f) = lock(&self.drawn).get(&key) {
-            return f.clone();
-        }
-        let made = letters::caption(&c).map(Arc::new);
-        lock(&self.drawn).insert(key, made.clone());
-        made
-    }
-
-    /// Puts the caption and the subtitles on a picture.
-    fn write(&self, f: &mut Frame, i: usize, second: f64) {
-        let set = &self.order.settings;
-        let (w, h) = (f.w as f32, f.h as f32);
-        let small = w / self.wide as f32;
-        let part = i as f32 / self.count() as f32;
-        let mut foot = h * 0.04;
-        let motion = set.num(Num::GifTextMove);
-        let caption = Caption {
-            text: set.caption.clone(),
-            size: set.num(Num::GifTextSize) as f32 * small,
-            color: set.paint(Paint::GifText),
-            font: set.num(Num::GifTextFont) as usize,
-            outline: set.on(Flag::GifOutline),
-            wide: (motion != 1).then_some(w * 0.94),
-        };
-        if let Some(t) = (!set.caption.trim().is_empty()).then(|| self.text(caption)).flatten() {
-            let (tw, th) = (t.w as f32, t.h as f32);
-            let place = set.num(Num::GifTextPlace);
-            let mut y = [h * 0.04, (h - th) / 2.0, h * 0.96 - th][place as usize];
-            let (mut x, mut a) = ((w - tw) / 2.0, 1.0);
-            match motion {
-                1 => x = w - (w + tw) * part,
-                2 => y = h - (h + th) * part,
-                3 => a = (part.min(1.0 - part) * 5.0).min(1.0),
-                4 => a = ((i as f64 / self.cut.fps * 2.0) as i64 % 2 == 0) as i32 as f32,
-                _ => {}
-            }
-            f.over(&t, x.round() as i32, y.round() as i32, a);
-            if place == 2 && motion != 2 {
-                foot += th;
-            }
-        }
-        for line in self.lines.iter().filter(|l| l.0 <= second && second < l.1) {
-            let c = Caption { text: line.2.clone(), size: (w.min(h) * 0.075).max(9.0), color: 0xFFFFFF, font: 0, outline: true, wide: Some(w * 0.92) };
-            if let Some(t) = self.text(c) {
-                f.over(&t, ((w - t.w as f32) / 2.0) as i32, (h - foot - t.h as f32) as i32, 1.0);
-                foot += t.h as f32;
-            }
-        }
-    }
 }
 
 /// How the settings want the GIF.
@@ -731,7 +592,7 @@ fn spread(all: usize, count: usize) -> Vec<usize> {
 
 fn make_gif(job: &Job, film: &Film, reel: &mut Reel, out: &Path) -> Res<()> {
     let look = gif_look(&film.order);
-    let count = film.count();
+    let count = film.count;
     let bytes = film.cut.to.0 * film.cut.to.1 * 4;
     let batch = ((192 << 20) / bytes).clamp(1, 32);
     let all: Vec<usize> = (0..count).collect();
@@ -786,7 +647,7 @@ fn make_gif(job: &Job, film: &Film, reel: &mut Reel, out: &Path) -> Res<()> {
 /// Writes a film or an animated WebP through FFmpeg.
 fn make_film(job: &Job, clip: &Clip, film: &Film, reel: &mut Reel, out: &Path) -> Res<()> {
     let (w, h) = film.cut.to;
-    let (count, fps) = (film.count(), film.cut.fps);
+    let (count, fps) = (film.count, film.cut.fps);
     let all: Vec<usize> = (0..count).collect();
     let batch = ((160 << 20) / (w * h * 4)).clamp(1, 32);
     let webp = job.to.id == "webp";
@@ -807,7 +668,7 @@ fn make_film(job: &Job, clip: &Clip, film: &Film, reel: &mut Reel, out: &Path) -
     let mut cmd = process::command(ffmpeg);
     cmd.args(["-hide_banner", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", &format!("{w}x{h}"), "-r", &format!("{fps}"), "-i", "pipe:0"]);
     let (motion, speed) = (if film.order.gif() { film.order.num(Num::GifMotion) } else { 0 }, film.cut.speed);
-    let sound = !webp && clip.sound && film.order.settings.on(Flag::KeepSound) && film.scenes.len() == 1 && motion == 0 && speed <= 4.0;
+    let sound = !webp && clip.sound && film.order.settings.on(Flag::KeepSound) && motion == 0 && speed <= 4.0;
     if sound {
         cmd.args(["-ss", &format!("{:.4}", film.cut.start), "-t", &format!("{:.4}", film.cut.end - film.cut.start)]).args(media::input(&clip.path));
         // One step of this filter goes down to half the speed.
@@ -864,7 +725,7 @@ fn save_still(job: &Job, f: Frame, out: &Path) -> Res<()> {
 }
 
 /// Makes the new file of one file.
-fn make(path: &Path, order: &Order, name: Option<&String>, at: f64, cancel: &AtomicBool, progress: &(dyn Fn(f32) + Sync)) -> Res<Outcome> {
+fn make(path: &Path, order: &Order, name: Option<&String>, cancel: &AtomicBool, progress: &(dyn Fn(f32) + Sync)) -> Res<Outcome> {
     let path = &std::path::absolute(path).map_err(err("Bad path"))?;
     if !path.is_file() {
         return Err("File not found".into());
@@ -887,24 +748,10 @@ fn make(path: &Path, order: &Order, name: Option<&String>, at: f64, cancel: &Ato
     let mut reel = Reel::new(clip.clone(), film.cut.clone(), 256 << 20);
     let out = job.out();
     pool(&settings).install(|| -> Res<()> {
-        if order.gif() && order.num(Num::GifMany) == 2 {
-            // One picture for each effect.
-            let i = ((at * film.cut.count as f64) as usize).min(film.cut.count - 1);
-            let list = if order.effects.is_empty() { vec![order.num(Num::GifEffect) as usize] } else { order.effects.clone() };
-            for (n, effect) in list.iter().enumerate() {
-                job.check()?;
-                let one = Order { settings: order.settings.with(&[(Num::GifEffect, *effect as i32), (Num::GifMany, 0), (Num::GifMotion, 0)], &[]), effects: vec![], ..order.clone() };
-                let film = Film { cut: film.cut.clone(), ..Film::new(&clip, &one, u32::MAX) };
-                let f = film.draw(&mut reel, &[i])?.remove(0);
-                save_still(&job, f, &job.out_part(effects::EFFECTS[*effect].name))?;
-                progress((n + 1) as f32 / list.len() as f32);
-            }
-            return Ok(());
-        }
         match to.id {
             "gif" => make_gif(&job, &film, &mut reel, &out),
             "mp4" => make_film(&job, &clip, &film, &mut reel, &out),
-            "webp" if film.count() > 1 => make_film(&job, &clip, &film, &mut reel, &out),
+            "webp" if film.count > 1 => make_film(&job, &clip, &film, &mut reel, &out),
             "txt" => {
                 let f = reel.get(0).ok_or("Cannot read this picture")?;
                 std::fs::write(&out, ascii::text(&look(&order.settings), &f, film.cut.to)).map_err(err("Cannot write the text"))
@@ -924,12 +771,12 @@ fn make(path: &Path, order: &Order, name: Option<&String>, at: f64, cancel: &Ato
 }
 
 /// Makes the new files of all files, one after the other. `at` is the place of the still pictures, from 0 to 1.
-pub fn make_all(files: &[PathBuf], order: &Order, names: &HashMap<PathBuf, String>, at: f64, cancel: &AtomicBool, tell: &(dyn Fn(Event) + Sync)) {
+pub fn make_all(files: &[PathBuf], order: &Order, names: &HashMap<PathBuf, String>, cancel: &AtomicBool, tell: &(dyn Fn(Event) + Sync)) {
     process::enter_worker_thread();
     let all = files.len().max(1) as f32;
     for (i, file) in files.iter().enumerate() {
         let report = |p: f32| tell(Event::Progress((i as f32 + p.clamp(0.0, 1.0)) / all));
-        let work = || make(file, order, names.get(file), at, cancel, &report);
+        let work = || make(file, order, names.get(file), cancel, &report);
         let made = if cancel.load(Ordering::Relaxed) {
             Err(CANCELLED.into())
         } else {
@@ -953,7 +800,7 @@ pub fn guess(path: &Path, order: &Order, cancel: &AtomicBool) -> Option<u64> {
     }
     let film = Film::new(&clip, order, u32::MAX);
     let mut reel = Reel::new(clip, film.cut.clone(), 128 << 20);
-    let count = film.count();
+    let count = film.count;
     let bytes = film.cut.to.0 * film.cut.to.1 * 4;
     if bytes > 64 << 20 {
         return None;
@@ -1108,7 +955,7 @@ fn run_stage(desk: &(Mutex<Desk>, Condvar), tell: &(dyn Fn() + Sync)) {
     let (mut at, mut since) = (0.0f64, None::<Instant>);
     let mut last = usize::MAX;
     loop {
-        let playing = scene.as_ref().is_some_and(|s| s.ask.playing && s.film.count() > 1);
+        let playing = scene.as_ref().is_some_and(|s| s.ask.playing && s.film.count > 1);
         let ask = {
             let mut d = lock(&desk.0);
             while !d.stop && d.id == id && !playing {
@@ -1134,11 +981,11 @@ fn run_stage(desk: &(Mutex<Desk>, Condvar), tell: &(dyn Fn() + Sync)) {
         };
         let changed = ask.is_some();
         if let Some(ask) = ask {
-            let part = scene.as_ref().map_or(0.0, |s| at / s.film.count() as f64);
+            let part = scene.as_ref().map_or(0.0, |s| at / s.film.count as f64);
             let kept = scene.take().filter(|s| s.ask.path == ask.path && (s.ask.order.tool == Tool::Photo) == (ask.order.tool == Tool::Photo));
             match renew(kept, &ask) {
                 Ok(s) => {
-                    let count = s.film.count() as f64;
+                    let count = s.film.count as f64;
                     // A change of the options stays at the same place.
                     at = part * count;
                     if ask.seek.0 != seek {
@@ -1155,7 +1002,7 @@ fn run_stage(desk: &(Mutex<Desk>, Condvar), tell: &(dyn Fn() + Sync)) {
             }
         }
         let Some(s) = scene.as_mut() else { continue };
-        let (count, fps) = (s.film.count(), s.film.cut.fps);
+        let (count, fps) = (s.film.count, s.film.cut.fps);
         if let Some(begin) = since {
             at = (at + begin.elapsed().as_secs_f64() * fps).rem_euclid(count as f64);
             since = Some(Instant::now());
@@ -1206,8 +1053,7 @@ fn renew(old: Option<Scene>, ask: &Ask) -> Res<Scene> {
     let mut order = ask.order.clone();
     if ask.original && order.gif() {
         // The same moments, without the changes to the pixels.
-        order.settings = order.settings.with(&[(Num::GifFilter, 0), (Num::GifEffect, 0), (Num::GifKey, 0), (Num::GifMany, 0)], &[]);
-        (order.settings.caption, order.settings.subtitles) = Default::default();
+        order.settings = order.settings.with(&[(Num::GifFilter, 0), (Num::GifEffect, 0), (Num::GifKey, 0)], &[]);
     }
     let clip = match &old {
         Some(s) => s.clip.clone(),
@@ -1241,7 +1087,7 @@ fn picture(s: &mut Scene, i: usize) -> Res<Pixels> {
         return Ok(window(&f));
     }
     if s.ask.original && !s.film.order.gif() {
-        let own = s.reel.get(s.film.source(s.film.spot(i).n)).ok_or("Cannot read this file")?;
+        let own = s.reel.get(s.film.source(i)).ok_or("Cannot read this file")?;
         return Ok(window(&own.resized(s.film.cut.to.0, s.film.cut.to.1)));
     }
     let mut f = s.film.draw(&mut s.reel, &[i])?.remove(0);
@@ -1259,14 +1105,6 @@ fn picture(s: &mut Scene, i: usize) -> Res<Pixels> {
                     Palette::of(&c, most)
                 }
                 Colors::Whole => {
-                    if s.palette.is_none() && s.film.scenes.len() > 1 {
-                        // Each effect has its own colors, so one picture of each counts.
-                        let starts = s.film.scenes.iter().scan(0, |at, scene| Some(std::mem::replace(at, *at + scene.1)));
-                        let starts: Vec<usize> = starts.collect();
-                        for f in s.film.draw(&mut s.reel, &starts)? {
-                            s.colors.0.add(&f);
-                        }
-                    }
                     // A long film changes, so the colors grow once per second.
                     s.colors.0.add(&f);
                     s.colors.1 = i + (s.film.cut.fps as usize).max(1);
@@ -1285,7 +1123,7 @@ fn window(f: &Frame) -> Pixels {
     Pixels { w: f.w as u32, h: f.h as u32, pixels: Arc::new(paint::for_window(f.bytes())) }
 }
 
-/// A small picture of the file for each order, at a place from 0 to 1. The strip below the preview shows them.
+/// A small picture of the file for each order, at a place from 0 to 1. The side panel shows them.
 pub fn samples(path: &Path, orders: &[Order], at: f64, limit: u32, cancel: &AtomicBool, tell: &(dyn Fn(usize, Pixels) + Sync)) -> Option<()> {
     process::enter_worker_thread();
     let first = orders.first()?;
@@ -1320,9 +1158,9 @@ pub fn samples(path: &Path, orders: &[Order], at: f64, limit: u32, cancel: &Atom
             && !cancel.load(Ordering::Relaxed)
         {
             let film = Film::new(&clip, order, limit);
-            let mut pictures: HashMap<usize, Arc<Frame>> = film.needed(&[i.min(film.count() - 1)]).into_iter().map(|j| (j, found.get(&j).unwrap_or(&own).clone())).collect();
-            pictures.entry(film.source(i.min(film.count() - 1))).or_insert(own.clone());
-            tell(n, window(&film.one(i.min(film.count() - 1), &pictures)));
+            let mut pictures: HashMap<usize, Arc<Frame>> = film.needed(&[i.min(film.count - 1)]).into_iter().map(|j| (j, found.get(&j).unwrap_or(&own).clone())).collect();
+            pictures.entry(film.source(i.min(film.count - 1))).or_insert(own.clone());
+            tell(n, window(&film.one(i.min(film.count - 1), &pictures)));
         }
     };
     std::thread::scope(|scope| (0..4).for_each(|_| _ = scope.spawn(work)));
@@ -1335,7 +1173,7 @@ type Changes = (&'static [(Num, i32)], &'static [(Flag, bool)], &'static [(Paint
 pub const LOOKS: [(&str, Changes); 20] = {
     use Num::*;
     [
-        ("Morphite", (&[], &[], &[])),
+        ("Default", (&[], &[], &[])),
         ("Mono", (&[(AsciiStyle, 1), (AsciiColor, 0), (AsciiBloom, 0), (AsciiVignette, 0)], &[], &[])),
         ("Old monitor", (&[(AsciiPalette, 1), (AsciiLines, 45), (AsciiCurve, 35), (AsciiBloom, 55), (AsciiFlicker, 30), (AsciiVignette, 45), (AsciiBack, 1)], &[(Flag::AsciiAnimate, true)], &[])),
         ("Amber glow", (&[(AsciiPalette, 2), (AsciiStyle, 2), (AsciiBloom, 60), (AsciiLines, 25), (AsciiBack, 1), (AsciiColumns, 110)], &[], &[])),
@@ -1395,7 +1233,7 @@ mod tests {
         let path = picture("both");
         let all = |order: &Order| {
             let made = Mutex::new(vec![]);
-            make_all(std::slice::from_ref(&path), order, &HashMap::new(), 0.5, &AtomicBool::new(false), &|e| {
+            make_all(std::slice::from_ref(&path), order, &HashMap::new(), &AtomicBool::new(false), &|e| {
                 if let Event::Done(_, r) = e {
                     lock(&made).push(r.map(|o| o.files));
                 }
@@ -1404,13 +1242,9 @@ mod tests {
         };
         let mut gif = order(Tool::Gif);
         gif.settings = gif.settings.with(&[(Num::GifWidth, 120), (Num::StillLength, 10), (Num::GifEffect, 36)], &[]);
-        gif.settings.caption = "Hi".into();
         let files = all(&gif);
         assert_eq!(files[0].extension().unwrap(), "gif");
         assert_eq!(files::gif_frames(&files[0]).unwrap(), 12);
-        gif.settings.set_num(Num::GifMany, 2);
-        gif.effects = vec![1, 2, 16];
-        assert_eq!(all(&gif).len(), 3);
         let mut text = order(Tool::Ascii);
         text.settings.set_num(Num::AsciiStill, 3);
         let lines = std::fs::read_to_string(&all(&text)[0]).unwrap();
@@ -1450,30 +1284,15 @@ mod tests {
         o.range = Some((2.0, 3.0));
         o.settings = o.settings.with(&[(Num::GifFps, 10), (Num::GifMotion, 2)], &[]);
         let f = Film::new(&clip, &o, u32::MAX);
-        let ways: Vec<usize> = (0..f.count()).map(|i| f.source(f.spot(i).n)).collect();
+        let ways: Vec<usize> = (0..f.count).map(|i| f.source(i)).collect();
         assert_eq!(ways, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 8, 7, 6, 5, 4, 3, 2, 1]);
         assert_eq!((f.cut.to, f.cut.second(5)), ((480, 270), 2.5));
-        o.settings = o.settings.with(&[(Num::GifMany, 1), (Num::GifEach, 20), (Num::GifMotion, 1), (Num::GifShape, 1)], &[]);
-        o.effects = vec![4, 9];
+        o.settings = o.settings.with(&[(Num::GifMotion, 1), (Num::GifShape, 1)], &[]);
         let f = Film::new(&clip, &o, u32::MAX);
-        assert_eq!((f.count(), f.spot(25).effect, f.source(f.spot(25).n), f.cut.to), (40, 9, 4, (480, 480)));
+        assert_eq!((f.count, f.source(5), f.cut.to), (10, 4, (480, 480)));
         assert_eq!(f.cut.crop, [420, 0, 1080, 1080]);
-        o.settings = o.settings.with(&[(Num::GifSpeed, 4), (Num::GifMany, 0)], &[]);
-        assert_eq!(Film::new(&clip, &o, u32::MAX).count(), 5);
-    }
-
-    #[test]
-    fn subtitles_of_all_kinds() {
-        let path = std::env::temp_dir().join(format!("morphite-lines-{}.srt", std::process::id()));
-        for text in [
-            "1\r\n00:00:01,500 --> 00:00:03,000\r\n<i>One</i>\r\ntwo\r\n\r\n2\r\n00:01:00,000 --> 00:01:01,000\r\nEnd\r\n",
-            "WEBVTT\n\n00:01.500 --> 00:03.000 align:start\nOne\ntwo\n\n1:00.000 --> 1:01.000\nEnd\n",
-            "[Events]\nFormat: a\nDialogue: 0,0:00:01.50,0:00:03.00,Default,,0,0,0,,{\\b1}One\\Ntwo\nDialogue: 0,0:01:00.00,0:01:01.00,D,,0,0,0,,End\n",
-        ] {
-            std::fs::write(&path, text).unwrap();
-            assert_eq!(subtitles(&path), [(1.5, 3.0, "One\ntwo".to_string()), (60.0, 61.0, "End".to_string())]);
-        }
-        let _ = std::fs::remove_file(path);
+        o.settings = o.settings.with(&[(Num::GifSpeed, 4)], &[]);
+        assert_eq!(Film::new(&clip, &o, u32::MAX).count, 5);
     }
 
     #[test]

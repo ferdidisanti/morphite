@@ -814,38 +814,6 @@ fn choice(c: &mut Canvas, num: Num, i: usize, r: Rect, ink: Color, accent: Color
                 }
             }
         }
-        // One effect, several after each other, or a file for each.
-        (Num::GifMany, 0) => page(x, y, 32.0, 20.0, accent),
-        (Num::GifMany, 1) => {
-            c.stroke(rect(x - 21.0, y - 11.0, 42.0, 22.0), 3.0, soft);
-            (0..3).for_each(|k| page(x - 13.0 + k as f32 * 13.0, y, 11.0, 16.0, accent.alpha(accent.3 * (0.4 + 0.3 * k as f32))));
-        }
-        (Num::GifMany, _) => (0..3).for_each(|k| page(x - 14.0 + k as f32 * 14.0, y - 5.0 + k as f32 * 5.0, 11.0, 13.0, accent)),
-        // The way that a caption moves.
-        (Num::GifTextMove, way) => {
-            let word = |c: &mut Canvas, dx: f32, dy: f32, k: f32| c.text("Abc", rect(x - 20.0 + dx, y - 10.0 + dy, 40.0, 20.0), Medium, 14.0, Center, accent.alpha(accent.3 * k));
-            match way {
-                0 => word(c, 0.0, 0.0, 1.0),
-                1 => {
-                    word(c, 6.0, 0.0, 1.0);
-                    (0..3).for_each(|k| c.fill(rect(x - 21.0, y - 5.0 + k as f32 * 5.0, 9.0 - (k % 2) as f32 * 3.0, 1.5), 0.7, soft));
-                }
-                2 => {
-                    word(c, -4.0, 0.0, 1.0);
-                    c.lines(&[(x + 17.0, y + 8.0), (x + 17.0, y - 7.0)], 1.8, soft);
-                    c.lines(&[(x + 13.0, y - 3.0), (x + 17.0, y - 7.0), (x + 21.0, y - 3.0)], 1.8, soft);
-                }
-                3 => {
-                    for (k, letter) in ["A", "b", "c"].into_iter().enumerate() {
-                        c.text(letter, rect(x - 21.0 + k as f32 * 9.5, y - 10.0, 20.0, 20.0), Medium, 14.0, Center, accent.alpha(accent.3 * [1.0, 0.55, 0.22][k]));
-                    }
-                }
-                _ => {
-                    word(c, 0.0, 0.0, 1.0);
-                    c.dashes(rect(x - 20.0, y - 11.0, 40.0, 22.0), 3.0, soft);
-                }
-            }
-        }
         // The orientation of the pages.
         (Num::PdfTurn, 1) => page(x, y, 21.0, 29.0, accent),
         (Num::PdfTurn, 2) => page(x, y, 29.0, 21.0, accent),
@@ -1064,7 +1032,7 @@ pub fn spot(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, w: f32) 
 pub fn sizes(c: &mut Canvas, x: f32, y: f32, w: f32, before: u64, after: Option<u64>, all: bool) -> f32 {
     let accent = c.t.accent.alpha(1.0);
     let most = before.max(after.unwrap_or(0)).max(1) as f32;
-    let rows = [("Now", Some(before), c.t.ink(0.30)), ("New", after, accent)];
+    let rows = [("Now", Some(before).filter(|b| *b > 0), c.t.ink(0.30)), ("New", after, accent)];
     for (i, (name, bytes, color)) in rows.into_iter().enumerate() {
         let y = y + i as f32 * 25.0;
         c.text(name, rect(x, y, 40.0, 20.0), Regular, 12.0, Left, c.t.ink(DIM));
@@ -1076,6 +1044,30 @@ pub fn sizes(c: &mut Canvas, x: f32, y: f32, w: f32, before: u64, after: Option<
         c.text(&text, rect(x + w - 64.0, y, 64.0, 20.0), if i == 1 { Medium } else { Regular }, 12.0, Right, c.t.ink(if bytes.is_some() { TEXT } else { FAINT }));
     }
     54.0
+}
+
+/// Stands for the preview while there is no file: a picture before and after, or a sound.
+pub fn example(c: &mut Canvas, s: &State, r: Rect) {
+    let radius = small_radius(c);
+    if s.tool == Tool::Audio {
+        c.fill(r, radius, c.t.ink(0.045));
+        let n = (r.w / 6.0) as usize;
+        for i in 0..n {
+            let t = i as f32 / n as f32;
+            let high = r.h * (0.12 + 0.55 * ((t * 19.0).sin() * (t * 47.0).cos()).abs() * (t * std::f32::consts::PI).sin());
+            c.fill(rect(r.x + 3.0 + i as f32 * 6.0, r.y + (r.h - high) / 2.0, 3.0, high), 1.5, c.t.accent.alpha(0.45));
+        }
+        return;
+    }
+    let line = (r.x + r.w / 2.0).round();
+    let sides = [(rect(r.x, r.y, line - r.x, r.h), grey_sky(c)), (rect(line, r.y, r.x + r.w - line, r.h), sky(c))];
+    for (side, (top, low)) in sides {
+        c.clip(side);
+        scene(c, r, radius, top, low);
+        c.unclip();
+    }
+    c.fill(r, radius, c.t.base.alpha(0.35));
+    c.fill(rect(line - 1.0, r.y, 2.0, r.h), 0.0, WHITE.alpha(0.6));
 }
 
 /// The two numbers of a field: from left to right, and from the bottom to the top. The mouse pulls the handle.

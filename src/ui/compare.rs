@@ -286,7 +286,9 @@ fn invite(c: &mut Canvas, r: Rect, text: &str, hover: bool) {
 fn stage(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect) {
     const ROW: f32 = 34.0;
     let view = rect(r.x, r.y, r.w, (r.h - ROW - 10.0).max(40.0));
-    if s.paired() {
+    if s.files.is_empty() {
+        super::home::start(c, s, hits, view);
+    } else if s.paired() {
         // The large preview covers this one, or it shows through.
         let kept = s.large.then(|| std::mem::take(&mut s.lens));
         panel::shot(c, s, hits, view, true);
@@ -307,7 +309,7 @@ fn stage(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect) {
     let (mut x, mut end) = (r.x, r.x + r.w);
     // A narrow window has room for the signs only.
     let names = if r.w > 440.0 || !s.paired() { ["Clear list", "Maximize"] } else { ["", ""] };
-    x += list_button(c, hits, x, y + 2.0, glyph::DELETE, names[0], Hit::ClearFiles) + 12.0;
+    x += list_button(c, hits, x, y + 2.0, glyph::DELETE, names[0], if s.files.is_empty() { Hit::Modal } else { Hit::ClearFiles }) + 12.0;
     if !s.paired() {
         return;
     }
@@ -376,7 +378,7 @@ pub fn waves(c: &mut Canvas, s: &State, hits: &mut Hits, view: Rect) {
 /// The name of a fact has its own line, so that both values have room in a narrow panel.
 pub fn table(c: &mut Canvas, s: &State, x: f32, mut y: f32, w: f32) -> f32 {
     if s.files.is_empty() {
-        c.paragraph("Add two pictures, videos, PDFs or sounds to see them next to each other.", rect(x, y, w, 60.0), 12.5, c.t.ink(FAINT));
+        c.paragraph("Upload two pictures, videos, PDFs or sounds to see them next to each other.", rect(x, y, w, 60.0), 12.5, c.t.ink(FAINT));
         return y + 63.0;
     }
     let each = (w - 12.0) / 2.0;

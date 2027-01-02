@@ -56,9 +56,6 @@ pub fn shown_tools(s: &State) -> Vec<Tool> {
 
 pub fn center(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
     strip(c, s, hits, area);
-    if s.files.is_empty() {
-        return start(c, s, hits, area);
-    }
     if s.compare() {
         return super::compare::center(c, s, hits, area);
     }
@@ -103,7 +100,8 @@ pub fn center(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
         }
         _ => {
             let end = sentence(c, s, hits, row, "to");
-            if s.target.is_none() {
+            // Without files, the box below has these formats.
+            if s.target.is_none() && !s.files.is_empty() {
                 quick(c, s, hits, next(end + 16.0));
             } else if s.bar_options() {
                 aim(c, s, hits, next(end + 24.0));
@@ -116,7 +114,11 @@ pub fn center(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
     let stage = rect(x, top, w, (low - 16.0 - top).max(100.0));
     c.fill(stage, c.t.radius, c.t.base.mix(c.t.ink, 0.03).alpha(c.t.panel));
     c.stroke(stage, c.t.radius, c.t.ink(0.07));
-    gallery::gallery(c, s, hits, rect(x + 8.0, top + 10.0, w - 12.0, stage.h - 10.0 - 56.0));
+    if s.files.is_empty() {
+        start(c, s, hits, rect(x + INSET, top + INSET, w - 2.0 * INSET, stage.h - INSET - 56.0));
+    } else {
+        gallery::gallery(c, s, hits, rect(x + 8.0, top + 10.0, w - 12.0, stage.h - 10.0 - 56.0));
+    }
     let line = top + stage.h - INSET - 30.0;
     list_row(c, s, hits, rect(x + INSET, line, w - 2.0 * INSET, 30.0));
 }
@@ -334,7 +336,9 @@ fn folder_chips(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, name
 /// A narrow row leaves out the size of the files, and then the words of the small buttons.
 fn list_row(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect) {
     let count = s.files.len();
-    let text = format!("{count} file{}, {}", if count == 1 { "" } else { "s" }, file_size(s.sizes.iter().sum()));
+    let text = if count == 0 { "No files yet".into() } else { format!("{count} file{}, {}", if count == 1 { "" } else { "s" }, file_size(s.sizes.iter().sum())) };
+    // A button without files to work on is pale and does nothing.
+    let on = |hit: Hit| if count == 0 { Hit::Modal } else { hit };
     let wide = c.measure(&text, Regular, 12.5) + 2.0;
     let mut right = r.x + r.w;
     let mut left = r.x;
@@ -342,13 +346,13 @@ fn list_row(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect) {
         // The options are at the side of the large preview.
         let name = "Preview and options";
         right -= list_width(c, name);
-        list_button(c, hits, right, r.y, glyph::EXPAND, name, Hit::Options);
+        list_button(c, hits, right, r.y, glyph::EXPAND, name, on(Hit::Options));
         right -= 6.0;
         let mut names = ["Clear list", "Upload"];
         if list_width(c, names[0]) + list_width(c, names[1]) + 12.0 > right - left {
             names = ["", ""];
         }
-        left += list_button(c, hits, left, r.y, glyph::DELETE, names[0], Hit::ClearFiles) + 12.0;
+        left += list_button(c, hits, left, r.y, glyph::DELETE, names[0], on(Hit::ClearFiles)) + 12.0;
         right -= list_width(c, names[1]);
         list_button(c, hits, right, r.y, glyph::UPLOAD, names[1], Hit::AddFiles);
         right -= 14.0;
@@ -375,6 +379,10 @@ fn go_button(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect, text: &str, hi
     let warm = c.ease_on("go", hover);
     let size = if r.h < 36.0 { 13.0 } else { 14.0 };
     let accent = c.t.accent.alpha(1.0);
+    if hit == Hit::Modal {
+        c.fill(r, round(r), accent.alpha(0.20));
+        return c.text(text, r, Medium, size, Center, c.t.ink(FAINT + 0.1));
+    }
     if let Some(part) = part {
         let part = c.ease("done part", part);
         c.fill(r, round(r), accent.alpha(0.24));
@@ -392,9 +400,21 @@ fn go_button(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect, text: &str, hi
 fn order(s: &State) -> (String, Hit) {
     let n = s.files.len();
     let files = format!("{n} file{}", if n == 1 { "" } else { "s" });
+    if n == 0 {
+        // The button shows what comes, and works as soon as there is a file.
+        let text = match s.tool {
+            Tool::Convert => s.target.map_or("Convert".into(), |t| format!("Convert to {}", t.name)),
+            Tool::Compress => "Compress".into(),
+            Tool::Gif => "Make the GIF".into(),
+            Tool::Photo => "Save the picture".into(),
+            Tool::Pdf => "Make the PDF".into(),
+            Tool::Video => "Make the video".into(),
+            Tool::Audio => "Make the sound".into(),
+            _ => "Make the picture".into(),
+        };
+        return (text, Hit::Modal);
+    }
     match (s.tool, s.target) {
-        // Several effects need at least one.
-        (Tool::Gif, _) if s.running.is_none() && !s.can_start() => ("Choose an effect first".into(), Hit::Modal),
         (Tool::Gif | Tool::Ascii | Tool::Photo, _) => (s.studio_verb(), Hit::Start),
         (Tool::Compress, _) => (format!("Compress {files}"), Hit::Start),
         (_, None) => ("Choose the new format".into(), Hit::Target),
@@ -560,22 +580,17 @@ fn words(s: &State, hits: &Hits) -> Words {
     }
 }
 
-/// The start screen: one large place for files, with the drawing of the tool and what it can do.
-fn start(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
-    let w = (area.w - 48.0).min(880.0);
-    let h = (c.h - TITLE_HEIGHT - 34.0).min(580.0);
-    let x = (area.x + (area.w - w) / 2.0).round();
-    let y = (TITLE_HEIGHT + 6.0 + (c.h - TITLE_HEIGHT - 28.0 - h) / 2.0).round();
-    let r = rect(x, y, w, h);
+/// The place of the files while there are none: the drawing of the tool, what it can do, and the button that takes files.
+pub fn start(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect) {
+    let Rect { x, y, w, h } = r;
     let compare = s.compare();
     // In Compare, a click takes two files. The buttons for one side come on top.
     let over = hits.add(r, Hit::AddFiles) || compare && matches!(hits.hover, Hit::Side(_));
     let open = c.ease_on(("start", s.tool), over);
     let accent = c.t.accent.alpha(1.0);
-    c.shade(r, c.t.radius + 4.0, accent.alpha(0.07 + 0.05 * open), accent.alpha(0.02 + 0.03 * open));
-    c.dashes(r, c.t.radius + 4.0, c.t.ink(0.24).blend(accent, open));
+    c.shade(r, c.t.radius, accent.alpha(0.07 + 0.05 * open), accent.alpha(0.02 + 0.03 * open));
+    c.dashes(r, c.t.radius, c.t.ink(0.20).blend(accent, open));
 
-    let failed = if let Status::Failed(text) = &s.status { Some(text.clone()) } else { None };
     // A low window leaves out the drawing, and then the examples.
     let (text_h, button_h, extra_h) = (78.0, 44.0 + 18.0, if matches!(s.tool, Tool::Convert | Tool::Compress) { 74.0 } else { 0.0 });
     let mut room = h - 28.0 - text_h - button_h;
@@ -600,8 +615,8 @@ fn start(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
             None => ("Drop files to convert them".into(), "Pictures, videos, sounds, documents, data and archives"),
         },
         Tool::Compress => ("Drop files to make them smaller".into(), "Pictures, videos, sounds and PDFs. They keep their format"),
-        Tool::Gif => ("Drop videos or pictures to make GIFs".into(), "With 70 effects, text, subtitles, clear backgrounds and a live preview"),
-        Tool::Ascii => ("Drop videos or pictures to draw them with letters".into(), "Letters, dots, tiles or particles, with 20 ready looks and a live preview"),
+        Tool::Gif => ("Drop videos or pictures to make GIFs".into(), "With 69 effects, 8 filters, clear backgrounds and a live preview"),
+        Tool::Ascii => ("Drop files to draw them with letters".into(), "Letters, dots, tiles or particles, with 20 presets and a live preview"),
         Tool::Photo => ("Drop pictures to edit them".into(), "Crop, turn, change light and colors, and put on a filter. The original stays as it is"),
         Tool::Pdf => ("Drop files to make one PDF".into(), "PDFs, pictures and documents. Then put them in order, draw and write on the pages"),
         Tool::Video => ("Drop videos to edit them".into(), "Cut, join and change them in a timeline, with transitions, effects and sound"),
@@ -610,11 +625,7 @@ fn start(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
     };
     let size = if w < 480.0 { 19.0 } else { 25.0 };
     c.text(&title, rect(x + 8.0, at, w - 16.0, 36.0), Medium, size, Center, c.t.ink(TEXT));
-    let (about, color) = match &failed {
-        Some(text) => (text.as_str(), c.t.status(WARM)),
-        None => (about, c.t.ink(DIM)),
-    };
-    c.text(about, rect(x + 12.0, at + 38.0, w - 24.0, 22.0), Regular, 13.0, Center, color);
+    c.text(about, rect(x + 12.0, at + 38.0, w - 24.0, 22.0), Regular, 13.0, Center, c.t.ink(DIM));
     at += text_h;
     let press = |c: &mut Canvas, r: Rect, text: &str, warm: f32| {
         color_button(c, r, Some(glyph::UPLOAD), text, 14.0, accent.mix(WHITE, 0.16 * warm), accent.contrast());

@@ -20,7 +20,7 @@ const USAGE: &str = "Usage: morphite --to FORMAT | --compress [--under KB] [--lo
        [--color RRGGBB] FILE...
        morphite --video|--audio [--to FORMAT] [--name NAME] [--set OPTION=VALUE] FILE [--part 0:05-1:20] [--turn 90]
        [--color RRGGBB] [--join TYPE:SECONDS:DIRECTION] [--sound bass=6,pitch=-2,effect=echo] [--look vhs,lines=20] FILE...
-       morphite --gif [--set OPTION=VALUE] [--effects 1,2,3] [--caption TEXT] [--subtitles FILE] [--range FIRST-LAST] FILE...
+       morphite --gif [--set OPTION=VALUE] [--range FIRST-LAST] FILE...
        morphite --ascii [--look 1-20] [--set OPTION=VALUE] [--range FIRST-LAST] FILE...
        morphite --edit [--set OPTION=VALUE] [--crop LEFT,TOP,WIDTH,HEIGHT] FILE...";
 
@@ -63,8 +63,8 @@ fn command_line(args: Vec<String>) -> ExitCode {
     // The usual format of the editor that the user asked for.
     let mut editor = "";
     let (mut joins, mut colors, mut sounds, mut looks) = (vec![], vec![], vec![], vec![]);
-    // GIF Maker, ASCII Maker or Image Editor, the effects of a GIF with several, and the part of a picture.
-    let (mut maker, mut effects, mut crop) = (None, vec![], engine::photo::WHOLE);
+    // GIF Maker, ASCII Maker or Image Editor, and the part of a picture.
+    let (mut maker, mut crop) = (None, engine::photo::WHOLE);
     let mut args = args.into_iter();
     while let Some(a) = args.next() {
         let mut number = |slot: &mut u32| args.next().and_then(|n| n.parse().ok()).map(|n| *slot = n).is_some();
@@ -104,9 +104,6 @@ fn command_line(args: Vec<String>) -> ExitCode {
                     }
                 }
             }
-            "--effects" => effects = args.next().unwrap_or_default().split(',').filter_map(|e| e.parse().ok()).filter(|e| *e < 70).collect(),
-            "--caption" => settings.caption = args.next().unwrap_or_default(),
-            "--subtitles" => settings.subtitles = args.next().map(PathBuf::from),
             "--range" => {
                 let range = args.next();
                 let ends = range.as_deref().and_then(|r| r.split_once('-'));
@@ -140,7 +137,7 @@ fn command_line(args: Vec<String>) -> ExitCode {
             }
             "--look" => {
                 let text = args.next().unwrap_or_default();
-                // ASCII Maker has numbers for its looks, and the clips of a video have names.
+                // ASCII Maker has numbers for its presets, and the clips of a video have names.
                 if let Ok(look) = text.parse::<usize>() {
                     if !(1..=engine::studio::LOOKS.len()).contains(&look) {
                         eprintln!("{USAGE}");
@@ -201,8 +198,8 @@ fn command_line(args: Vec<String>) -> ExitCode {
     if let Some(tool) = maker.filter(|_| !files.is_empty() && !merge && !compress && to.is_none()) {
         *settings.dir_mut(tool) = settings.out_dir.take();
         let range = options.range.filter(|_| files.len() == 1);
-        let order = engine::studio::Order { range, effects, crop, ..engine::studio::Order::new(tool, settings) };
-        return report(&files, |tell| engine::studio::make_all(&files, &order, &Default::default(), 0.0, &AtomicBool::new(false), tell));
+        let order = engine::studio::Order { range, crop, ..engine::studio::Order::new(tool, settings) };
+        return report(&files, |tell| engine::studio::make_all(&files, &order, &Default::default(), &AtomicBool::new(false), tell));
     }
     // One of the two, not both.
     if files.is_empty() || to.is_some() == compress || merge && compress {

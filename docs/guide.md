@@ -144,13 +144,12 @@ morphite --pdf --name Trip --set merge_paper=2 --set merge_margin=10 a.pdf --par
 morphite --video a.mp4 --join slide:1.5:up b.mp4 --join crossfade c.mp4
 morphite --video a.mp4 --look vhs,lines=20 b.mp4 --sound reverse=1
 morphite --audio --to flac a.wav --sound bass=4,fade-in=2 --join smooth:3 b.wav --sound volume=-6,effect=echo,delay=500
-morphite --gif --set gif_width=640 --set gif_effect=14 --caption "Hello" --range 2-6 clip.mp4
-morphite --gif --set gif_several=1 --effects 1,14,46 --subtitles clip.srt clip.mp4
+morphite --gif --set gif_width=640 --set gif_effect=14 --range 2-6 clip.mp4
 morphite --ascii --look 5 photo.jpg clip.mp4
 morphite --edit --set photo_filter=4 --set photo_exposure=20 --crop 10,10,80,80 photo.jpg
 ```
 
-`--effects` takes the places of the effects in the row, from 1 to 69. With `--ascii`, `--look` takes the place of a ready look, from 1 to 20. `--crop` takes the left side, the top, the width and the height of the part that stays, in percent.
+`gif_effect` takes the place of an effect in the tab Effects, from 0 (None) to 69. With `--ascii`, `--look` takes the place of a preset in the tab Presets, from 1 to 20. `--crop` takes the left side, the top, the width and the height of the part that stays, in percent.
 
 `--sound` knows `speed` (1.5 is faster), `volume` and `bass`, `middle`, `treble` in decibels, `fade-in` and `fade-out` in seconds, `pitch` in semitones, `noise` and `even` from 0 to 100, `side` from -100 (left) to 100 (right), `reverse=1` (also for the picture of a video) and `effect`. The options of an effect follow its name. They have the names of its sliders in small letters, with hyphens for spaces, such as `effect=phone,low-end=300`. `from` and `length` set its time in seconds, such as `effect=echo,from=2,length=3`. `--look` works the same way: the name of the effect, then its options.
 
@@ -160,14 +159,14 @@ GIF Maker makes a GIF from a video, an animation or a picture. With several file
 
 The bar above the files chooses the format: GIF, MP4 or WebP. MP4 and WebP files are smaller. The bar at the bottom shows the expected size of a GIF before you start.
 
-All options are in the editor. "Preview and options" below the files opens it, and so does a click on the small preview. The middle shows the new GIF while you change it, with its real colors. Below it are the button that plays and stops, a line that goes to any moment, and the switch between Result and Original. For one video, the row of small pictures shows the whole film. Pull its ends to choose the part that the new file gets, or type the times. Under that is a row with all 70 effects on your own file: a click on one uses it. The buttons above it show one group of effects: Color, Retro, Light, Motion, Art and Glitch. The button next to the arrow at the top hides this row. A click next to the picture, the arrow or Esc goes back to the files.
+All options are in the editor. "Preview and options" below the files opens it, and so does a click on the small preview. The middle shows the new GIF while you change it, with its real colors. The bar below it has the button that plays and stops, the zoom, and the switch between Result and Original. For one video, it also shows the whole film in small pictures. Pull its ends to choose the part that the new file gets, or type the times. Click or drag between the ends to go to a moment. A click on the picture plays and stops too. The mouse wheel zooms in and out, dragging moves the larger picture, and "Fit" shows all of it again. A click next to the picture, the arrow or Esc goes back to the files.
 
 The panel at the right has five tabs. Each tab shows the options that you need most. The others are in closed sections below them. A double-click on a slider brings its default back.
 
 | Tab | Options |
 |---|---|
-| Effects | One effect, several in one file with 1 to 30 seconds each, or one JPG for each effect. The strength of the effect. Color filter: gray, sepia, warm, cool, vivid, cinema, vignette or invert |
-| Text | A caption with emoji, its size, font, color, place, outline and motion, and subtitles from an SRT, VTT or ASS file |
+| Effects | 69 effects on your own file. A click on one uses it, and a file has one effect at a time. The buttons above them show one group: Color, Retro, Light, Motion, Art or Glitch. Strength sets how much the effect changes. |
+| Filters | Gray, sepia, warm, cool, vivid, cinema, vignette or invert, with a strength. A filter works together with the effect. |
 | Motion | A speed from 0.25x to 64x, forward, backward or both ways, and 1 to 60 frames per second. A picture has a length instead, for effects that move. Repeat: forever, once or 2 to 100 times. |
 | Picture | Shape (original, square, portrait 9:16 or landscape 16:9), the part of the picture that a new shape keeps, and a width from 16 to 4096 pixels. Clear background: removes green, blue, magenta or white. Similar colors and Soft edge say how much goes away. An MP4 cannot have a clear background. |
 | File | The format, the sound of an MP4, and 2 to 256 colors. How colors mix: one set of colors for all pictures, one for each picture or a fixed set, and the pattern that mixes them: Sierra, Floyd-Steinberg, Bayer or none. Make it smaller: leaves out every second frame or two of three, and ignores small changes. |
@@ -176,10 +175,11 @@ GIF players count time in hundredths of a second. Morphite spreads the rounding 
 
 ## ASCII Maker
 
-ASCII Maker draws pictures and videos with letters, dots or tiles. The bar above the files chooses the format, and "Preview and options" opens the editor, which works like the one of GIF Maker. The row below the preview has 20 ready looks on your own file. A click on one sets all options, and you can change each of them after that.
+ASCII Maker draws pictures and videos with letters, dots or tiles. The bar above the files chooses the format, and "Preview and options" opens the editor, which works like the one of GIF Maker. The zoom and the bar below the preview work the same way too.
 
 | Tab | Options |
 |---|---|
+| Presets | 20 presets on your own file. A click on one sets all options, and you can change each of them after that. |
 | Style | Classic, Detailed, Shades, Letter tiles, Sparse, Binary, Braille, Dots, Dither, Bricks, Particles, Film, Drift, and Custom with your own letters. The columns go from 20 to 400. Fine settings: what the style uses, such as the font, the gaps and the round corners. Edges: draws the outlines of things with lines. |
 | Color | One color, the colors of the file or one of eight palettes, stronger or weaker colors, and a dark, black, paper, own or clear background. On the picture: keeps the picture below the letters, with its visibility, the opacity of the letters, a fade in the shadows and five ways to mix both. |
 | Light | A field where you pull a point: to the right for more brightness, and up for more contrast. Automatic levels and inverted light. Fine settings: gamma, hidden shadows and irregular light. |
@@ -194,17 +194,18 @@ The new file gets "-ascii" in its name, such as photo-ascii.png.
 
 Image Editor changes pictures and saves them as new files. The original stays as it is. The new file gets "-edited" in its name, such as photo-edited.jpg. It takes every picture format that Morphite reads. An animation gives its first picture.
 
-The bar above the files chooses the format, and "Preview and options" opens the editor. The middle shows the result while you change it. The row below it has the steps back and forward, the other files, the zoom, and the switch between Result and Original. Under that are 16 filters on your own picture, and the sliders work together with the filter. The wheel or the plus button makes the picture larger, and the mouse moves it. A double-click on a slider brings its default back. A click next to the picture goes back to the files.
+The bar above the files chooses the format, and "Preview and options" opens the editor. The middle shows the result while you change it. The row below it has the steps back and forward, the other files, the zoom, and the switch between Result and Original. The mouse wheel or the plus and minus buttons zoom in and out, and dragging moves the larger picture. A double-click on a slider brings its default back. A click next to the picture goes back to the files.
 
 | Tab | Options |
 |---|---|
 | Light | A line with five handles for the blacks, the shadows, the exposure, the highlights and the whites. Pull a handle up to make that part lighter, and down to make it darker. Contrast has a slider below it. |
 | Color | A field where you pull a point for the warmth and the tint, and sliders for vibrance, saturation and hue. Vibrance changes weak colors more than strong ones. |
-| Effects | Tiles that a click turns on, each with a slider: clarity, sharpen, less noise, blur, dark edges, grain and fade. With a filter, its strength is here too. |
+| Filters | 16 filters on your own picture, with a strength. The sliders of the other tabs work together with the filter. |
+| Effects | Tiles that a click turns on, each with a slider: clarity, sharpen, less noise, blur, dark edges, grain and fade. |
 | Crop | A frame with eight handles, free or in the shape of the original, 1:1, 4:5, 3:2, 16:9 or 9:16. Straighten turns by up to 45 degrees and leaves no empty corners. Left and Right turn by 90 degrees, Mirror swaps left and right, and Flip swaps top and bottom. |
 | File | The format of the file, PNG, JPG, WebP or AVIF, the quality from 10 to 100, and the longest side in pixels. AVIF needs FFmpeg. |
 
-The tab Crop shows the frame. Drag a side, a corner or the frame itself, then press Enter or open another tab. You can change the frame again at any time, because the rest of the picture is only hidden until you save.
+The tab Crop shows the frame. Drag a side, a corner or the frame itself, then press Enter or open another tab. The mouse wheel zooms here too. Drag outside the frame, or with the middle mouse button, to move the larger picture. You can change the frame again at any time, because the rest of the picture is only hidden until you save.
 
 With several files, each picture has its own changes. "Use this light and color on all files" in the tab File gives the filter and the sliders of the open picture to the others. The frame and the turns stay with their picture. Ctrl+Z goes back up to 200 steps for each file. Morphite forgets the changes when you close it.
 

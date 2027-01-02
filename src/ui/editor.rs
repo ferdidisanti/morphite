@@ -1767,6 +1767,10 @@ const HIGH: f32 = 44.0;
 /// The size of a button of the bar.
 const BUTTON: f32 = 34.0;
 pub const ZOOM: f32 = 104.0;
+/// The same with the button that shows the whole picture.
+pub const ZOOM_FIT: f32 = ZOOM + 46.0;
+/// The height of the bar below a large preview.
+pub const LOW: f32 = 44.0;
 
 /// The document with everything around it.
 pub fn editor(c: &mut Canvas, s: &mut State, hits: &mut Hits) {
@@ -1798,8 +1802,9 @@ pub fn editor(c: &mut Canvas, s: &mut State, hits: &mut Hits) {
     let high = high - below;
     if film {
         // A sound takes no drawings, so it has no bar for them.
-        let bar = if s.editor.top.is_some() || tape { 4.0 } else { BAR - 8.0 };
-        let stage = rect(24.0, TITLE_HEIGHT + 14.0, c.w - right - 48.0, (high - 14.0 - bar).max(40.0));
+        let edge = super::studio::EDGE;
+        let bar = if s.editor.top.is_some() || tape { edge } else { BAR - 8.0 };
+        let stage = rect(edge, TITLE_HEIGHT + edge, c.w - right - 2.0 * edge, (high - edge - bar).max(40.0));
         if tape { super::tape::stage(c, s, hits, stage) } else { panel::shot(c, s, hits, stage, true) }
         if s.edits() && !tape {
             s.editor.pages = vec![(0, s.lens.place)];
@@ -1948,41 +1953,68 @@ pub fn zoom(c: &mut Canvas, s: &State, hits: &mut Hits, right: f32, y: f32) {
     icon_button(c, hits, b(x + w), glyph::ADD, 10.0, Hit::LookZoom(1));
 }
 
-/// The bar for one picture or a video: the place, if there is more than one, and the zoom.
-pub fn short_bar(c: &mut Canvas, s: &State, hits: &mut Hits, room: f32, moves: bool) {
-    // A sound has nothing to enlarge.
-    let plays = moves && s.play_length() > 0.0;
-    let zooms = if plays && s.sounds() { -20.0 } else { ZOOM + 46.0 };
-    let w = if moves { (room - 24.0).min(if plays { 780.0 } else { 620.0 }) } else { zooms + 16.0 };
-    let r = rect(((room - w) / 2.0).round(), c.h - HIGH - 10.0, w, HIGH);
-    plate(c, hits, r);
-    let y = r.y + 5.0;
-    if moves {
-        let (mut x, mut wide) = (r.x + 12.0, w - zooms - 42.0);
-        if plays {
-            panel::play_button(c, s, hits, rect(r.x + 7.0, y + 3.0, 36.0, 28.0));
-            (x, wide) = (x + 38.0, wide - 38.0 - panel::VOLUME - 8.0);
-            panel::volume(c, s, hits, x + wide + 8.0 + panel::VOLUME, y + 3.0);
-            if s.compares_sound() && !s.same_sound && wide > 320.0 {
-                let items = panel::hear(s);
-                let room = segments_width(c, &items) + 12.0;
-                wide -= room;
-                segmented(c, hits, x + wide + 10.0, y + 2.0, &items);
-            }
-        }
-        panel::place_slider(c, s, hits, x, y + 2.0, wide);
-        if zooms < 0.0 {
-            return;
-        }
-        c.fill(rect(r.x + w - zooms - 19.0, y + 8.0, 1.0, 18.0), 0.0, c.t.ink(0.14));
-    }
-    let fit = rect(r.x + w - 50.0, y + 3.0, 42.0, 28.0);
+/// The zoom with the button that shows the whole picture.
+pub fn zoom_fit(c: &mut Canvas, s: &State, hits: &mut Hits, right: f32, y: f32) {
+    let fit = rect(right - 42.0, y + 3.0, 42.0, 28.0);
     let hover = hits.add(fit, Hit::LookZoom(0));
     if hover {
-        c.fill(fit, 8.0, c.t.ink(0.10));
+        c.fill(fit, small_radius(c), c.t.ink(0.10));
     }
-    c.text("Fit", fit, Regular, 12.5, Center, c.t.ink(if s.lens.zoom > 1.0 || hover { TEXT } else { DIM }));
+    c.text("Fit", fit, Regular, 12.5, Center, c.t.ink(if (s.lens.zoom - 1.0).abs() > 0.001 || hover { TEXT } else { DIM }));
     zoom(c, s, hits, fit.x - 4.0, y);
+}
+
+/// The buttons for the other files, with the number of this one. Returns the width.
+pub fn steps(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32) -> f32 {
+    let text = format!("{} of {}", s.selected + 1, s.files.len());
+    let w = c.measure(&text, Regular, 12.5) + 8.0;
+    icon_button(c, hits, rect(x, y + 3.0, 26.0, 28.0), glyph::LEFT, 11.0, Hit::Step(-1));
+    c.text(&text, rect(x + 26.0, y, w, 34.0), Regular, 12.5, Center, c.t.ink(DIM));
+    icon_button(c, hits, rect(x + 26.0 + w, y + 3.0, 26.0, 28.0), glyph::RIGHT, 11.0, Hit::Step(1));
+    w + 52.0
+}
+
+/// The ground of the bar below a large preview.
+pub fn low_bar(c: &Canvas, hits: &mut Hits, r: Rect) {
+    // A click next to a button must not close the preview.
+    hits.add(r, Hit::Modal);
+    c.fill(r, 0.0, panel_color(c));
+    c.fill(rect(r.x, r.y, r.w, 1.0), 0.0, c.t.ink(0.10));
+}
+
+/// The bar for the preview of Convert, Compress and Compare: the other files, the place in a video or a document, and the zoom.
+pub fn short_bar(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect, moves: bool) {
+    low_bar(c, hits, r);
+    let y = r.y + 5.0;
+    let (mut x, mut end) = (r.x + 10.0, r.x + r.w - 10.0);
+    // Compare has both files on screen.
+    if s.files.len() > 1 && !s.compare() && end - x > 240.0 {
+        x += steps(c, s, hits, x, y) + 12.0;
+    }
+    let plays = moves && s.play_length() > 0.0;
+    // A sound has nothing to enlarge.
+    if !(plays && s.sounds()) && end - x > ZOOM_FIT + if moves { 180.0 } else { 0.0 } {
+        zoom_fit(c, s, hits, end, y);
+        end -= ZOOM_FIT + 14.0;
+    }
+    if !moves {
+        return;
+    }
+    if plays {
+        panel::play_button(c, s, hits, rect(x, y + 3.0, 36.0, 28.0));
+        x += 44.0;
+        if end - x > panel::VOLUME + 180.0 {
+            panel::volume(c, s, hits, end, y + 3.0);
+            end -= panel::VOLUME + 10.0;
+        }
+        if s.compares_sound() && !s.same_sound && end - x > 320.0 {
+            let items = panel::hear(s);
+            end -= segments_width(c, &items);
+            segmented(c, hits, end, y + 2.0, &items);
+            end -= 12.0;
+        }
+    }
+    panel::place_slider(c, s, hits, x, y + 2.0, end - x);
 }
 
 /// The width of a line between buttons.
@@ -2822,7 +2854,6 @@ pub fn tip(s: &State, what: Do) -> Option<String> {
         Do::MixOwn => "Add another color",
         Do::Longer(true) => "Zoom in  (Ctrl and mouse wheel)",
         Do::Longer(false) => "Zoom out  (Ctrl and mouse wheel)",
-        Do::Pages if s.studio() => return Some(format!("{} the {}", if s.settings.on(Flag::EditorPages) { "Hide" } else { "Show" }, super::studio::strip_name(s))),
         Do::Pages if s.timed() && s.settings.on(Flag::EditorPages) => "Hide the timeline",
         Do::Pages if s.timed() => "Show the timeline",
         Do::Fit if s.film() => "Fit to the window",

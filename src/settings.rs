@@ -72,8 +72,6 @@ pub enum Flag {
     /// The same for ASCII Maker.
     Ascii,
     FoldAscii,
-    /// GIF Maker: the caption has a dark edge.
-    GifOutline,
     /// A film from GIF Maker or ASCII Maker keeps its sound.
     KeepSound,
     /// ASCII Maker: some particles sink.
@@ -117,7 +115,7 @@ pub enum Tool {
     Audio,
 }
 
-const FLAGS: [(&str, bool); 51] = [
+const FLAGS: [(&str, bool); 50] = [
     ("quiet", false),
     ("strip_metadata", false),
     ("lossless_only", false),
@@ -155,7 +153,6 @@ const FLAGS: [(&str, bool); 51] = [
     ("fold_gif", false),
     ("ascii", true),
     ("fold_ascii", false),
-    ("gif_text_outline", true),
     ("keep_sound", true),
     ("ascii_melt", true),
     ("ascii_keep", false),
@@ -269,15 +266,6 @@ pub enum Num {
     GifFilterPart,
     GifEffect,
     GifStrength,
-    /// One effect, several effects after each other, or one picture for each effect.
-    GifMany,
-    GifEach,
-    GifTextSize,
-    /// At the top, in the middle or at the bottom.
-    GifTextPlace,
-    /// It stays, runs to the left, rises, fades in and out, or blinks.
-    GifTextMove,
-    GifTextFont,
     /// The color that becomes clear: none, green, blue, magenta or white.
     GifKey,
     GifKeyNear,
@@ -434,7 +422,7 @@ const fn stepped(step: i32, range: Range) -> Range {
     Range { step, ..range }
 }
 
-const NUMS: [Range; 154] = [
+const NUMS: [Range; 148] = [
     range("background", 0, 2, 0, ""),
     range("image_fit", 0, 2, 0, ""),
     range("image_blur", 0, 60, 0, " px"),
@@ -492,12 +480,6 @@ const NUMS: [Range; 154] = [
     range("gif_filter_strength", 0, 100, 100, "%"),
     range("gif_effect", 0, 69, 0, ""),
     range("gif_strength", 0, 100, 50, "%"),
-    range("gif_several", 0, 2, 0, ""),
-    stepped(5, range("gif_each", 10, 300, 20, SECONDS)),
-    range("gif_text_size", 8, 400, 32, " px"),
-    range("gif_text_place", 0, 2, 2, ""),
-    range("gif_text_motion", 0, 4, 0, ""),
-    range("gif_text_font", 0, 2, 0, ""),
     range("gif_key", 0, 4, 0, ""),
     range("gif_key_range", 0, 100, 10, "%"),
     range("gif_key_blend", 0, 100, 10, "%"),
@@ -561,7 +543,7 @@ const NUMS: [Range; 154] = [
     range("ascii_fps", 1, 60, 30, ""),
     range("ascii_still", 0, 3, 0, ""),
     range("ascii_film", 0, 2, 0, ""),
-    range("studio_more", 0, 1023, 1023, ""),
+    range("studio_more", 0, 255, 255, ""),
     range("photo_turn", 0, 3, 0, ""),
     range("photo_mirror", 0, 1, 0, ""),
     range("photo_straighten", -450, 450, 0, "°"),
@@ -611,8 +593,6 @@ pub enum Paint {
     /// The accent colors of GIF Maker and ASCII Maker.
     Gif,
     Ascii,
-    /// The caption of GIF Maker.
-    GifText,
     /// The letters and the ground of ASCII Maker.
     AsciiInk,
     AsciiBack,
@@ -623,7 +603,7 @@ pub enum Paint {
     Audio,
 }
 
-const PAINTS: [(&str, u32); 17] = [
+const PAINTS: [(&str, u32); 16] = [
     ("background_color", 0x0B0A10),
     ("accent_color", 0x7C5CFF),
     ("text_color", AUTO),
@@ -635,7 +615,6 @@ const PAINTS: [(&str, u32); 17] = [
     ("compare_color", 0xEC4899),
     ("gif_color", 0x3B82F6),
     ("ascii_color_tool", 0x22C55E),
-    ("gif_text_color", 0xFFFFFF),
     ("ascii_ink", 0xF4F4F7),
     ("ascii_ground", 0x0D0D12),
     ("photo_color", 0xEF4444),
@@ -697,9 +676,6 @@ pub struct Settings {
     pub audio_dir: Option<PathBuf>,
     /// The letters of ASCII Maker that the user typed, from few ink to much.
     pub letters: String,
-    /// The text on the GIF, and the file with its subtitles. Both stay only until the window closes.
-    pub caption: String,
-    pub subtitles: Option<PathBuf>,
     /// The folders below the drop area, in the order of the user.
     pub folders: Vec<PathBuf>,
     pub image: Option<PathBuf>,
@@ -728,8 +704,6 @@ impl Default for Settings {
             video_dir: None,
             audio_dir: None,
             letters: " .:-=+*#%@".into(),
-            caption: String::new(),
-            subtitles: None,
             folders: vec![],
             image: None,
             font: String::new(),

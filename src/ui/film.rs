@@ -1866,17 +1866,10 @@ pub fn player(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect) {
     let room = right - middle - 34.0;
     // A sound has no picture to enlarge.
     if !tape {
-        let fit = rect(right - 38.0, y + 1.0, 38.0, 28.0);
-        let hover = hits.add(fit, Hit::LookZoom(0));
-        if hover {
-            c.fill(fit, small_radius(c), c.t.ink(0.10));
+        if room > editor::ZOOM_FIT + 50.0 {
+            editor::zoom_fit(c, s, hits, right, y - 2.0);
+            right -= editor::ZOOM_FIT + 10.0;
         }
-        c.text("Fit", fit, Regular, 12.5, Center, c.t.ink(if s.lens.zoom > 1.0 || hover { TEXT } else { DIM }));
-        right -= 42.0;
-    }
-    if !tape && room > editor::ZOOM + 90.0 {
-        editor::zoom(c, s, hits, right, y - 2.0);
-        right -= editor::ZOOM + 10.0;
     }
     if right - middle - 34.0 > panel::VOLUME {
         panel::volume(c, s, hits, right, y + 1.0);

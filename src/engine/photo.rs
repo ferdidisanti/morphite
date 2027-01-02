@@ -186,7 +186,7 @@ mod tests {
     fn make_one(path: &Path, set: &[(Num, i32)], crop: [f32; 4]) -> PathBuf {
         let order = Order { crop, ..Order::new(Tool::Photo, Settings::default().with(set, &[])) };
         let made = Mutex::new(None);
-        studio::make_all(&[path.to_path_buf()], &order, &Default::default(), 0.0, &AtomicBool::new(false), &|e| {
+        studio::make_all(&[path.to_path_buf()], &order, &Default::default(), &AtomicBool::new(false), &|e| {
             if let Event::Done(_, r) = e {
                 *made.lock().unwrap() = Some(r.map(|o| o.files));
             }

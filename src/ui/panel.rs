@@ -12,7 +12,7 @@ use super::view::*;
 use crate::engine::merge::Kind;
 use crate::engine::preview::{Pixels, clock};
 use crate::formats::{Family, detect};
-use crate::settings::{AUTO, Flag, Num, Paint};
+use crate::settings::{AUTO, Flag, Num, Paint, Tool};
 
 const LINE: f32 = 23.0;
 
@@ -621,6 +621,10 @@ pub fn details_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect, 
         return finish_panel(c, s, hits, area, top, y);
     }
     let ink = c.t.ink(TEXT);
+    if s.files.is_empty() {
+        y = no_file(c, s, hits, x, y, w);
+        return finish_panel(c, s, hits, area, top, y);
+    }
     let file = s.files.get(s.selected).cloned();
     let facts = file.as_ref().and_then(|f| s.facts.get(f)).cloned();
 
@@ -709,15 +713,7 @@ pub fn details_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect, 
             divider(c, y);
             y += 16.0;
         }
-        let hint = if s.pdf() {
-            "Add two or more files to see their order and the PDF that they make."
-        } else if s.merge() {
-            "Add files to see their order and the file that they make."
-        } else if s.compress() {
-            "Add a file to see its preview and how small it gets."
-        } else {
-            "Add a file to see its preview and its details."
-        };
+        let hint = "This file has no details.";
         c.paragraph(hint, rect(x, y, w, 60.0), 12.5, c.t.ink(FAINT));
         y += 63.0;
         return finish_panel(c, s, hits, area, top, y);
@@ -749,6 +745,40 @@ pub fn details_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect, 
     }
     y += 8.0;
     finish_panel(c, s, hits, area, top, y);
+}
+
+/// The details while there is no file. They have the same parts, so the user sees what comes.
+fn no_file(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, w: f32) -> f32 {
+    let pale = c.t.ink(FAINT + 0.1);
+    c.text("Your file", rect(x, y + 8.0, w, 26.0), Medium, 13.5, Left, pale);
+    let mut y = y + 38.0;
+    let r = rect(x, y, w, if s.tool == Tool::Audio { 96.0 } else { (w / 1.5).min(260.0).round() });
+    let hover = hits.add(r, Hit::AddFiles);
+    art::example(c, s, r);
+    if hover {
+        c.stroke(r, small_radius(c), c.t.accent.alpha(1.0));
+    }
+    y += r.h + 12.0;
+    let line = |c: &Canvas, y: f32| c.fill(rect(x - 15.0, y, w + 31.0, 1.0), 0.0, c.t.ink(0.08));
+    line(c, y);
+    c.text("Hidden info", rect(x, y + 8.0, w - 20.0, 26.0), Medium, 13.5, Left, pale);
+    c.icon(glyph::RIGHT, rect(x + w - 12.0, y + 8.0, 12.0, 26.0), 9.0, c.t.ink(FAINT));
+    y += 42.0;
+    line(c, y);
+    let result = s.show_result;
+    choices(c, hits, x, y + 12.0, w, &[(if s.merge_tool() { "Selected file" } else { "Original" }, !result, Hit::ShowResult(false)), ("Result", result, Hit::ShowResult(true))]);
+    y += 54.0;
+    if result && !s.merge_tool() {
+        y += art::sizes(c, x, y, w, 0, None, false);
+    } else {
+        for name in if result { ["Files", "Size"] } else { ["Type", "Size"] } {
+            c.text(name, rect(x, y, 92.0, 22.0), Regular, 12.5, Left, c.t.ink(FAINT + 0.06));
+            c.text(if name == "Files" { "0" } else { "..." }, rect(x + 74.0, y, w - 74.0, 22.0), Regular, 12.5, Right, c.t.ink(FAINT));
+            y += LINE;
+        }
+        y += 8.0;
+    }
+    y + 4.0
 }
 
 /// The line and the title of a section. A closed one says what is inside. Returns true if it is open.
@@ -1066,8 +1096,7 @@ fn large_parts(c: &mut Canvas, s: &mut State, hits: &mut Hits) -> f32 {
         c.shade(rect(0.0, 0.0, room, TITLE_HEIGHT), 0.0, light, light.alpha(0.03));
         let old = std::mem::replace(&mut c.t.ink, ink);
         editor::back(c, hits);
-        timeline_button(c, hits, rect(editor::BACK + 14.0, 8.0, 36.0, 28.0), s.settings.on(Flag::EditorPages));
-        let left = editor::title_at(0.0, true);
+        let left = editor::title_at(0.0, false);
         super::merge::title(c, s, hits, rect(left, 8.0, (editor::title_end(c, side) - left).max(0.0), 28.0), 14.0, false);
         c.t.ink = old;
         if side == 0.0 {
@@ -1079,7 +1108,6 @@ fn large_parts(c: &mut Canvas, s: &mut State, hits: &mut Hits) -> f32 {
         }
         return side;
     }
-    let height = c.h - TITLE_HEIGHT - editor::BAR;
     let film = s.timed() && s.draft.as_ref().is_none_or(|d| d.problem.is_none());
     if film || s.merge() && s.in_pages() && s.draft.as_ref().is_some_and(|d| d.problem.is_none() && d.pages > 0) {
         editor::editor(c, s, hits);
@@ -1138,20 +1166,10 @@ fn large_parts(c: &mut Canvas, s: &mut State, hits: &mut Hits) -> f32 {
             super::home::small_export(c, s, hits, rect(c.w - 188.0 - editor::EXPORT, 8.0, editor::EXPORT, 28.0));
         }
     }
-    // Compare has both files on screen.
-    let steps = s.files.len() > 1 && !s.compare();
-    let edge = if steps { 48.0 } else { 24.0 };
     let (seconds, pages) = lengths(s);
-    shot(c, s, hits, rect(edge, TITLE_HEIGHT + 4.0, room - edge * 2.0, height - 4.0), true);
-    editor::short_bar(c, s, hits, room, pages > 1 || seconds > 0.2);
-
-    if steps {
-        let old = std::mem::replace(&mut c.t.ink, ink);
-        for (x, icon, step) in [(6.0, glyph::LEFT, -1), (room - 42.0, glyph::RIGHT, 1)] {
-            icon_button(c, hits, rect(x, c.h / 2.0 - 24.0, 36.0, 48.0), icon, 16.0, Hit::Step(step));
-        }
-        c.t.ink = old;
-    }
+    let edge = super::studio::EDGE;
+    shot(c, s, hits, rect(edge, TITLE_HEIGHT + edge, room - edge * 2.0, (c.h - TITLE_HEIGHT - editor::LOW - edge * 2.0).max(40.0)), true);
+    editor::short_bar(c, s, hits, rect(0.0, c.h - editor::LOW, room, editor::LOW), pages > 1 || seconds > 0.2);
     if side > 0.0 {
         editor::side_panel(c, s, hits, side);
     }
