@@ -9,14 +9,25 @@ use lopdf::{Document, Object, ObjectId, SaveOptions, Stream};
 use rayon::prelude::*;
 use rustc_hash::{FxBuildHasher, FxHashMap};
 use std::borrow::Cow;
+use std::ffi::c_void;
 use std::hash::BuildHasher;
 use std::io::{self, Write};
 use std::path::Path;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use windows::Data::Pdf::{PdfDocument, PdfPageRenderOptions};
+use windows::Data::Pdf::{PdfDocument, PdfPage, PdfPageRenderOptions};
 use windows::Storage::StorageFile;
 use windows::Storage::Streams::{DataReader, InMemoryRandomAccessStream};
-use windows::core::HSTRING;
+use windows::Win32::Foundation::{E_NOINTERFACE, HMODULE};
+use windows::Win32::Graphics::Direct2D::Common::{D2D_COLOR_F, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT};
+use windows::Win32::Graphics::Direct2D::*;
+use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_WARP};
+use windows::Win32::Graphics::Direct3D11::{D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_FLAG, D3D11_SDK_VERSION, ID3D11Device};
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+use windows::Win32::Graphics::Dxgi::IDXGIDevice;
+use windows::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
+use windows::Win32::System::WinRT::Pdf::{IPdfRendererNative, PDF_RENDER_PARAMS};
+use windows::core::{HRESULT, HSTRING, IUnknown, Interface, s, w};
 
 /// The BMP encoder of Windows.
 const BMP: windows::core::GUID = windows::core::GUID::from_u128(0x69be8bb4_d66d_47c8_865a_ed1589433782);
@@ -35,11 +46,77 @@ pub fn size(pdf: &Path) -> Option<(u32, (f32, f32))> {
     Some((doc.PageCount().ok()?, (page.Width / 96.0 * 25.4, page.Height / 96.0 * 25.4)))
 }
 
-/// Draws one page, at most `limit` pixels on a side.
+/// The size in pixels of the picture that fills a page, if the page holds nothing else.
+fn whole_picture(pdf: &Path, page: u32, (w, h): (f64, f64)) -> Option<(u32, u32)> {
+    type Kept = ((std::path::PathBuf, std::time::SystemTime, u64), Document);
+    // The next page of the same file comes soon. Reading a large file would take too long.
+    static LAST: Mutex<Option<Kept>> = Mutex::new(None);
+    let facts = pdf.metadata().ok().filter(|m| m.len() < 64 << 20)?;
+    let key = (pdf.to_path_buf(), facts.modified().ok()?, facts.len());
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if last.as_ref().is_none_or(|l| l.0 != key) {
+        *last = Some((key, Document::load(pdf).ok()?));
+    }
+    let doc = &last.as_ref()?.1;
+    let id = doc.page_iter().nth(page as usize)?;
+    if doc.get_dictionary(id).ok()?.has(b"Annots") {
+        return None;
+    }
+    let content = doc.get_page_content_with_limit(id, 4096).ok()?;
+    // How the picture lies on the page: its width and its height as two arrows.
+    let mut way = [1.0, 0.0, 0.0, 1.0];
+    let mut name = None;
+    for step in lopdf::content::Content::decode(&content).ok()?.operations {
+        match step.operator.as_str() {
+            "cm" => {
+                let v: Vec<f64> = step.operands.iter().filter_map(|o| o.as_float().ok()).map(f64::from).collect();
+                let [a, b, c, d, ..] = v[..] else { return None };
+                let [e, f, g, i] = way;
+                way = [a * e + b * g, a * f + b * i, c * e + d * g, c * f + d * i];
+            }
+            "Do" if name.is_none() => name = Some(step.operands.first()?.as_name().ok()?.to_vec()),
+            "q" | "Q" | "re" | "W" | "W*" | "n" | "gs" => {}
+            _ => return None,
+        }
+    }
+    let name = name?;
+    let (own, more) = doc.get_page_resources(id).ok()?;
+    let mut all = own.into_iter().chain(more.iter().filter_map(|r| doc.get_dictionary(*r).ok()));
+    let picture = all.find_map(|r| doc.get_dict_in_dict(r, b"XObject").ok()?.get_deref(&name, doc).ok()?.as_stream().ok())?;
+    if picture.dict.get(b"Subtype").ok()?.as_name().ok()? != b"Image" {
+        return None;
+    }
+    let side = |key: &[u8]| picture.dict.get_deref(key, doc).ok()?.as_i64().ok().and_then(|v| u32::try_from(v).ok()).filter(|v| *v > 0);
+    let (across, down) = (side(b"Width")?, side(b"Height")?);
+    // The page may turn the picture, and then its width runs along the height of the page.
+    let long = [way[0].hypot(way[1]), way[2].hypot(way[3])];
+    let near = |a: f64, b: f64| (a - b).abs() <= 1.0 + b * 0.005;
+    let straight = near(long[0], w) && near(long[1], h) && (w / h * down as f64 / across as f64 - 1.0).abs() < 0.02;
+    let turned = near(long[0], h) && near(long[1], w) && (h / w * down as f64 / across as f64 - 1.0).abs() < 0.02;
+    // Two equal sides fit both ways, and give the same size.
+    if straight { Some((across, down)) } else { turned.then_some((down, across)) }
+}
+
+/// True if the page is one picture.
+pub fn is_picture(pdf: &Path, page: u32) -> bool {
+    let size = open(pdf).and_then(|d| d.GetPage(page)).and_then(|p| p.Size());
+    size.is_ok_and(|s| whole_picture(pdf, page, (s.Width as f64 * 0.75, s.Height as f64 * 0.75)).is_some())
+}
+
+/// Draws one page, at most `limit` pixels on a side. A page that is one picture gets no more pixels than the picture has,
+/// because the renderer would only blur them.
 pub fn page_picture(pdf: &Path, page: u32, limit: u32) -> Option<::image::DynamicImage> {
     let doc = open(pdf).ok()?;
     let size = doc.GetPage(page).ok()?.Size().ok()?;
-    render(&doc, page, limit as f64 / size.Width.max(size.Height).max(1.0) as f64).ok()
+    // Page sizes are in units of 1/96 inch, and a PDF counts in 1/72.
+    let points = (size.Width as f64 * 0.75, size.Height as f64 * 0.75);
+    let whole = whole_picture(pdf, page, points);
+    static PAINTER: Mutex<Option<Painter>> = Mutex::new(None);
+    let mut painter = PAINTER.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((w, h)) = whole.filter(|p| p.0.max(p.1) <= limit) {
+        return exact(&doc, &mut painter, page, (w, h)).ok();
+    }
+    render(&doc, &mut painter, page, limit as f64 / size.Width.max(size.Height).max(1.0) as f64).ok()
 }
 
 /// The chosen pages of a PDF with `total` pages, counted from 0.
@@ -58,15 +135,17 @@ pub fn render_pages(job: &Job, pdf: &Path) -> Res<Option<String>> {
     let count = chosen.len();
     let done = AtomicUsize::new(0);
     let work = |i: usize| -> Res<()> {
-        thread_local!(static OWN: std::cell::OnceCell<PdfDocument> = const { std::cell::OnceCell::new() });
+        thread_local!(static OWN: std::cell::RefCell<Option<(PdfDocument, Option<Painter>)>> = const { std::cell::RefCell::new(None) });
         job.check()?;
         let i = chosen.start + i;
         // Each thread needs its own copy, because one document draws one page at a time.
         let img = OWN.with(|own| {
-            if own.get().is_none() {
-                let _ = own.set(open(pdf).map_err(&bad)?);
+            let mut own = own.borrow_mut();
+            if own.is_none() {
+                *own = Some((open(pdf).map_err(&bad)?, None));
             }
-            render(own.get().unwrap(), i as u32, job.options.dpi as f64 / 96.0)
+            let (doc, painter) = own.as_mut().unwrap();
+            render(doc, painter, i as u32, job.options.dpi as f64 / 96.0)
         })?;
         let out = if total == 1 { job.out() } else { job.out_part(&image::number(i + 1, total)) };
         image::save_fitted(job, &mut Pic::new(img), &out)?;
@@ -200,20 +279,109 @@ pub fn tighten(path: &Path) {
 }
 
 /// Draws a page. `scale` 1 is 96 DPI.
-fn render(doc: &PdfDocument, i: u32, scale: f64) -> Res<::image::DynamicImage> {
-    let bytes = draw(doc, i, scale).map_err(err("Cannot read the PDF"))?;
-    let img = image::bitmap(&bytes).map_err(err("Cannot draw the page"))?;
+fn render(doc: &PdfDocument, painter: &mut Option<Painter>, i: u32, scale: f64) -> Res<::image::DynamicImage> {
+    let bad = err::<windows::core::Error>("Cannot read the PDF");
+    let size = doc.GetPage(i).and_then(|p| p.Size()).map_err(&bad)?;
+    let side = |v: f32| ((v as f64 * scale).round() as u32).max(1);
+    let (w, h) = (side(size.Width), side(size.Height));
+    if let Ok(img) = exact(doc, painter, i, (w, h)) {
+        return Ok(img);
+    }
+    // Pages of more than 16384 pixels on a side need the other way.
+    let read = |w, h| image::bitmap(&draw(doc, i, (w, h)).map_err(&bad)?).map_err(err("Cannot draw the page"));
+    let mut img = read(w, h)?;
+    if img.width().abs_diff(w) > 1 {
+        // It multiplies the size with the scale of the screen, so it gets a smaller one.
+        let k = w as f64 / img.width() as f64;
+        drop(img);
+        img = read((w as f64 * k).round() as u32, (h as f64 * k).round() as u32)?;
+    }
     Ok(img.into_rgb8().into())
 }
 
-fn draw(doc: &PdfDocument, i: u32, scale: f64) -> windows::core::Result<Vec<u8>> {
+/// The part of Windows that draws pages into a picture of any size. It is loaded on first use, so that the program starts fast.
+/// The processor draws, so the result does not depend on the graphics card.
+struct Painter {
+    device: IDXGIDevice,
+    pages: IPdfRendererNative,
+}
+
+// One thread uses it at a time.
+unsafe impl Send for Painter {}
+
+impl Painter {
+    fn new() -> windows::core::Result<Painter> {
+        type CreateDevice = unsafe extern "system" fn(
+            *mut c_void, D3D_DRIVER_TYPE, HMODULE, D3D11_CREATE_DEVICE_FLAG, *const c_void, u32, u32, *mut Option<ID3D11Device>, *mut c_void, *mut c_void,
+        ) -> HRESULT;
+        type CreateRenderer = unsafe extern "system" fn(*mut c_void, *mut Option<IPdfRendererNative>) -> HRESULT;
+        let missing = || windows::core::Error::from(E_NOINTERFACE);
+        unsafe {
+            let find = |file, name| GetProcAddress(LoadLibraryExW(file, None, LOAD_LIBRARY_SEARCH_SYSTEM32)?, name).ok_or_else(missing);
+            let create: CreateDevice = std::mem::transmute(find(w!("d3d11.dll"), s!("D3D11CreateDevice"))?);
+            let renderer: CreateRenderer = std::mem::transmute(find(w!("windows.data.pdf.dll"), s!("PdfCreateRenderer"))?);
+            let (mut device, mut pages, none) = (None, None, std::ptr::null_mut());
+            create(none, D3D_DRIVER_TYPE_WARP, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, none, 0, D3D11_SDK_VERSION, &mut device, none, none).ok()?;
+            let device: IDXGIDevice = device.ok_or_else(missing)?.cast()?;
+            renderer(device.as_raw(), &mut pages).ok()?;
+            Ok(Painter { device, pages: pages.ok_or_else(missing)? })
+        }
+    }
+
+    fn draw(&self, page: &PdfPage, w: u32, h: u32) -> windows::core::Result<::image::RgbImage> {
+        unsafe {
+            let context = D2D1CreateDevice(&self.device, None)?.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
+            let size = D2D_SIZE_U { width: w, height: h };
+            let picture = |options| {
+                let format = D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED };
+                context.CreateBitmap(size, None, 0, &D2D1_BITMAP_PROPERTIES1 { pixelFormat: format, dpiX: 96.0, dpiY: 96.0, bitmapOptions: options, ..Default::default() })
+            };
+            let target = picture(D2D1_BITMAP_OPTIONS_TARGET)?;
+            let white = D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
+            context.SetTarget(&target);
+            context.SetDpi(96.0, 96.0);
+            context.BeginDraw();
+            context.Clear(Some(&white));
+            let how = PDF_RENDER_PARAMS { DestinationWidth: w, DestinationHeight: h, BackgroundColor: D2D_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }, IgnoreHighContrast: true, ..Default::default() };
+            let drawn = self.pages.RenderPageToDeviceContext(&page.cast::<IUnknown>()?, &context, Some(&how));
+            context.EndDraw(None, None)?;
+            drawn?;
+            let copy = picture(D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW)?;
+            copy.CopyFromBitmap(None, &target, None)?;
+            let map = copy.Map(D2D1_MAP_OPTIONS_READ)?;
+            let bytes = std::slice::from_raw_parts(map.bits, map.pitch as usize * h as usize);
+            let mut out = vec![0; w as usize * h as usize * 3];
+            for (row, from) in out.chunks_exact_mut(w as usize * 3).zip(bytes.chunks_exact(map.pitch as usize)) {
+                row.chunks_exact_mut(3).zip(from.chunks_exact(4)).for_each(|(o, p)| o.copy_from_slice(&[p[2], p[1], p[0]]));
+            }
+            copy.Unmap()?;
+            ::image::RgbImage::from_raw(w, h, out).ok_or_else(|| E_NOINTERFACE.into())
+        }
+    }
+}
+
+/// Draws a page with exactly these pixels. `draw` gives more of them on a screen that enlarges its windows.
+fn exact(doc: &PdfDocument, painter: &mut Option<Painter>, i: u32, (w, h): (u32, u32)) -> windows::core::Result<::image::DynamicImage> {
     let page = doc.GetPage(i)?;
-    let size = page.Size()?;
+    page.PreparePageAsync()?.join()?;
+    if painter.is_none() {
+        *painter = Some(Painter::new()?);
+    }
+    let drawn = painter.as_ref().unwrap().draw(&page, w, h);
+    if drawn.is_err() {
+        // The next page gets a new one.
+        *painter = None;
+    }
+    drawn.map(Into::into)
+}
+
+fn draw(doc: &PdfDocument, i: u32, (w, h): (u32, u32)) -> windows::core::Result<Vec<u8>> {
+    let page = doc.GetPage(i)?;
     let options = PdfPageRenderOptions::new()?;
     // Plain pixels instead of a PNG that would be read again at once.
     options.SetBitmapEncoderId(BMP)?;
-    options.SetDestinationWidth((size.Width as f64 * scale).round() as u32)?;
-    options.SetDestinationHeight((size.Height as f64 * scale).round() as u32)?;
+    options.SetDestinationWidth(w)?;
+    options.SetDestinationHeight(h)?;
     let stream = InMemoryRandomAccessStream::new()?;
     page.RenderWithOptionsToStreamAsync(&stream, &options)?.join()?;
     let len = stream.Size()? as u32;
@@ -557,6 +725,42 @@ mod tests {
         assert_eq!(chosen(Some((2.0, 3.0)), 5), 1..3);
         assert_eq!(chosen(Some((4.0, 99.0)), 5), 3..5);
         assert_eq!(chosen(Some((9.0, 2.0)), 5), 4..5);
+    }
+
+    #[test]
+    fn pages_have_the_chosen_size() {
+        let dir = std::env::temp_dir().join(format!("morphite-size-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("page.pdf");
+        let mut pdf = Writer::new(std::fs::File::create(&path).unwrap()).unwrap();
+        pdf.picture_page(&Pic::new(::image::RgbImage::from_pixel(200, 300, ::image::Rgb([9, 99, 200])).into())).unwrap();
+        pdf.finish().unwrap();
+        let doc = open(&path).unwrap();
+        let size = doc.GetPage(0).unwrap().Size().unwrap();
+        // The last one is too large for the painter.
+        for scale in [1.0, 3.125, 17000.0 / size.Height as f64] {
+            let page = render(&doc, &mut None, 0, scale).unwrap();
+            let near = |a: u32, b: f32| (a as f64 - b as f64 * scale).abs() <= 1.0;
+            assert!(near(page.width(), size.Width) && near(page.height(), size.Height), "{scale}: {} x {}", page.width(), page.height());
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_page_with_one_picture_shows_its_own_pixels() {
+        let dir = std::env::temp_dir().join(format!("morphite-page-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (w, h) in [(37, 23), (64, 64), (21, 90)] {
+            let img = ::image::RgbImage::from_fn(w, h, |x, y| ::image::Rgb(if (x * 7 + y * 13) % 5 < 2 { [36, 60, 220] } else { [250, 250, 250] }));
+            let path = dir.join(format!("{w}.pdf"));
+            let mut pdf = Writer::new(std::fs::File::create(&path).unwrap()).unwrap();
+            pdf.picture_page(&Pic::new(img.clone().into())).unwrap();
+            pdf.finish().unwrap();
+            let page = page_picture(&path, 0, 1600).unwrap().into_rgb8();
+            assert_eq!(page.dimensions(), (w, h));
+            assert!(page == img, "{w} x {h}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// Reads the values of a picture in a PDF, and of its mask, as 16 bits.

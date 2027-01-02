@@ -11,7 +11,7 @@ use super::state::{Expected, less, Full, Group, Hit, Knob, Loaded, Mark, PAGE_GA
 use super::view::*;
 use crate::engine::merge::Kind;
 use crate::engine::preview::{Pixels, clock};
-use crate::formats::detect;
+use crate::formats::{Family, detect};
 use crate::settings::{AUTO, Flag, Num, Paint};
 
 const LINE: f32 = 23.0;
@@ -39,8 +39,8 @@ pub fn want_pictures(s: &mut State) {
         let place = if s.sounds() { 0.0 } else { s.place() };
         if !s.before.as_ref().is_some_and(|b| b.0 == file && b.1 == place) {
             wants.push(Want::Shot(file, place, false));
-        } else if s.need_full && shrunk(&s.before) && !loaded(&s.full[0], &file, place) {
-            wants.push(Want::Full(file, place, false));
+        } else if let Some(side) = more_pixels(s, 0, &file, place) {
+            wants.push(Want::Full(file, place, false, side));
         }
     }
     if let Some(made) = s.made.get(s.selected).cloned().flatten().filter(|m| !s.facts.contains_key(m)) {
@@ -50,8 +50,8 @@ pub fn want_pictures(s: &mut State) {
         let place = s.place_after();
         if !s.after.as_ref().is_some_and(|b| b.0 == made && b.1 == place) {
             wants.push(Want::Shot(made, place, true));
-        } else if s.need_full && shrunk(&s.after) && !loaded(&s.full[1], &made, place) {
-            wants.push(Want::Full(made, place, true));
+        } else if let Some(side) = more_pixels(s, 1, &made, place) {
+            wants.push(Want::Full(made, place, true, side));
         }
     }
     s.wants.splice(0..0, wants);
@@ -65,16 +65,42 @@ pub fn shrunk(b: &Option<Loaded>) -> bool {
     b.as_ref().and_then(|b| b.2.as_ref()).is_some_and(|shot| shot.large.w.max(shot.large.h) >= LARGE)
 }
 
-fn loaded(full: &Option<Full>, path: &std::path::Path, place: f64) -> bool {
-    full.as_ref().is_some_and(|f| f.0 == path && f.1 == place)
+/// The longest side of a sharper picture, if the preview needs one. A page gets exactly the pixels that it has on the screen.
+fn more_pixels(s: &State, i: usize, path: &std::path::Path, place: f64) -> Option<u32> {
+    let shot = [&s.before, &s.after][i];
+    let here = |f: &&Full| f.0 == path && f.1 == place;
+    let full = s.full[i].as_ref().filter(here);
+    let side = s.page_sides[i];
+    if side == 0 || !is_page(path) {
+        return (s.need_full && shrunk(shot) && full.is_none()).then_some(FULL);
+    }
+    // A page that is one picture has no more pixels than this.
+    let all = shot.as_ref()?.2.as_ref().map(|p| p.large.w.max(p.large.h)).filter(|m| *m < LARGE);
+    (s.held.is_none() && full.is_none_or(|f| f.3 != side) && all.is_none_or(|m| side < m)).then_some(side)
 }
 
-/// The sharpest picture that is here. `i` is 0 for before and 1 for after.
-pub fn sharpest(s: &State, i: usize, large: bool) -> Option<&Pixels> {
+fn is_page(path: &std::path::Path) -> bool {
+    detect(path).is_some_and(|f| f.family == Family::Pdf)
+}
+
+/// The best picture that is here for a view, with its pixels for each unit of the view. Without a view, the sharpest one.
+/// `i` is 0 for before and 1 for after.
+pub fn sharpest(s: &State, i: usize, large: bool, view: Option<(Rect, f32)>) -> Option<&Pixels> {
     let b = [&s.before, &s.after][i].as_ref()?;
     let shot = b.2.as_ref()?;
-    let full = s.full[i].as_ref().filter(|f| large && f.0 == b.0 && f.1 == b.1).and_then(|f| f.2.as_ref());
-    Some(full.unwrap_or(if large { &shot.large } else { &shot.small }))
+    let page = is_page(&b.0);
+    let full = s.full[i].as_ref().filter(|f| (large || page) && f.0 == b.0 && f.1 == b.1).and_then(|f| f.2.as_ref());
+    let Some((view, scale)) = view else {
+        // A small view of a page can have fewer pixels than the first picture.
+        return Some(full.filter(|f| f.w >= shot.large.w).unwrap_or(&shot.large));
+    };
+    if let Some(full) = full.filter(|_| page) {
+        return Some(full);
+    }
+    // Many pixels in a small place look rough, and few pixels in a large one look soft.
+    let need = view.w.min(view.h * shot.large.w as f32 / shot.large.h.max(1) as f32) * scale;
+    let enough = [&shot.small, &shot.large].into_iter().find(|p| p.w as f32 >= need * 0.98);
+    Some(enough.or(full).unwrap_or(&shot.large))
 }
 
 /// What the preview shows: the selected file, or the file that Merge makes.
@@ -160,26 +186,25 @@ pub fn document(c: &mut Canvas, s: &mut State, hits: &mut Hits, view: Rect, larg
         // Whole pixels keep the text of a page sharp.
         let k = c.scale();
         let whole = |v: f32| (v * k).round() / k;
-        let r = rect(whole(middle - w / 2.0), whole(view.y + top - at), *w, *h);
+        let r = rect(whole(middle - w / 2.0), whole(view.y + top - at), whole(*w), whole(*h));
         c.fill(r, 3.0, s.paper_of(i));
         let leaf = s.leaves.get(&(i as u32));
+        // As many pixels as on the screen. The first pictures of all pages have their own size.
+        let mut limit = ((r.w.max(r.h) * k).round() as u32).clamp(1, FULL);
+        limit += (limit == LEAF) as u32;
+        s.sharp_wants.push((i as u32, limit));
+        // An older picture with more pixels does not cover a newer one.
+        let sharp = s.sharp.get(&(i as u32)).filter(|p| leaf.is_none_or(|l| p.id >= l.id));
         if large {
             let (x, y) = (r.x.max(view.x), r.y.max(view.y));
             let cut = rect(x, y, (r.x + r.w).min(view.x + view.w) - x, (r.y + r.h).min(view.y + view.h) - y);
             if cut.w < 0.5 || cut.h < 0.5 {
                 continue;
             }
-            let need = w.max(*h) * k * 0.95;
-            if need > LEAF as f32 {
-                let limit = [LARGE, FULL / 2].into_iter().find(|l| *l as f32 >= need).unwrap_or(FULL);
-                s.sharp_wants.push((i as u32, limit));
-            }
-            // An older picture with more pixels does not cover a newer one.
-            let sharp = s.sharp.get(&(i as u32)).filter(|p| leaf.is_none_or(|l| p.id >= l.id));
             if let Some(leaf) = sharp.or(leaf) {
                 c.picture_part(&leaf.picture, r, r, cut, 3.0);
             }
-        } else if let Some(leaf) = leaf {
+        } else if let Some(leaf) = sharp.or(leaf) {
             c.rounded_picture(&leaf.picture, r, 3.0, 0);
         }
         super::editor::inks(c, s, i, r);
@@ -274,10 +299,14 @@ pub fn shot(c: &mut Canvas, s: &mut State, hits: &mut Hits, view: Rect, large: b
     let current = s.before.as_ref().is_some_and(|b| if merge { b.0.as_os_str().is_empty() } else { Some(&b.0) == s.files.get(s.selected) });
     let playing = s.playing.as_ref();
     let compare = playing.map_or_else(|| s.can_compare(), |p| p.compares);
-    let now = playing.and_then(|p| p.picture.as_ref()).or_else(|| sharpest(s, 0, large).filter(|_| current));
+    let room = Some((view, lens.zoom * c.scale()));
+    let now = playing.and_then(|p| p.picture.as_ref()).or_else(|| sharpest(s, 0, large, room).filter(|_| current));
+    // The result of another page does not belong to this one.
+    let pages = !pair && !merge && s.before.as_ref().is_some_and(|b| is_page(&b.0));
+    let known = s.after.as_ref().is_some_and(|a| !pages || !a.0.as_os_str().is_empty() || a.1 == s.place());
     let then = match playing {
         Some(p) => p.after.as_ref(),
-        None => sharpest(s, 1, large),
+        None => sharpest(s, 1, large, room).filter(|_| known),
     };
     let pictures = [now, then.filter(|_| compare)];
     let Some(first) = pictures[0].or(pictures[1]) else {
@@ -286,7 +315,14 @@ pub fn shot(c: &mut Canvas, s: &mut State, hits: &mut Hits, view: Rect, large: b
         return no_picture(c, s, hits, view, large);
     };
     lens.arrange(view, first.w as f32 / first.h.max(1) as f32);
-    let (place, shown) = (lens.place, lens.shown);
+    let (mut place, shown) = (lens.place, lens.shown);
+    let k = c.scale();
+    let paged = [&s.before, &s.after].map(|b| b.as_ref().is_some_and(|b| is_page(&b.0)));
+    if paged[0] || paged[1] {
+        // Each pixel of a page gets one of the screen.
+        let whole = |v: f32| (v * k).round() / k;
+        place = rect(whole(place.x), whole(place.y), whole(place.w), whole(place.h));
+    }
     let both = pictures.iter().all(Option::is_some);
     let line = (shown.x + shown.w * if both { lens.split } else if pictures[0].is_some() { 1.0 } else { 0.0 }).round();
     let radius = small_radius(c);
@@ -300,8 +336,13 @@ pub fn shot(c: &mut Canvas, s: &mut State, hits: &mut Hits, view: Rect, large: b
     if pair && let [Some(a), Some(b)] = pictures {
         second = compare::second(a, b, place);
     }
+    let sides = [0, 1].map(|i| {
+        let p = [place, second][i];
+        if paged[i] { ((p.w.max(p.h) * k).round() as u32).clamp(1, FULL) } else { 0 }
+    });
     if pair && compare::differences(c, s, hits, &lens, large) {
         s.lens = lens;
+        s.page_sides = sides;
         return;
     }
     // The picture with fewer pixels stays soft until the other one is enlarged too. Squares would look worse than it is.
@@ -350,7 +391,7 @@ pub fn shot(c: &mut Canvas, s: &mut State, hits: &mut Hits, view: Rect, large: b
     };
     let names = if pair { [compare::labels(s, 0), compare::labels(s, 1)] } else { [vec!["Before".into()], vec!["After".into()]] };
     if only_before {
-        let text = match s.after.is_some() && playing.is_none() {
+        let text = match known && playing.is_none() {
             true if pair => compare::missing(s, 1),
             false if pair => "Loading...".into(),
             true => "No preview of the result".into(),
@@ -388,6 +429,7 @@ pub fn shot(c: &mut Canvas, s: &mut State, hits: &mut Hits, view: Rect, large: b
         compare::mark(c, s, hits, &lens);
     }
     s.lens = lens;
+    s.page_sides = sides;
     // A chosen point needs the real pixels.
     s.need_full = need_full || pair && s.eye.spot.is_some();
 }
@@ -1017,7 +1059,7 @@ fn large_parts(c: &mut Canvas, s: &mut State, hits: &mut Hits) -> f32 {
         let light = c.t.accent.alpha(0.13);
         c.shade(rect(0.0, 0.0, c.w - s.editor.options.w, TITLE_HEIGHT), 0.0, light, light.alpha(0.03));
         c.t.ink = ink;
-        editor::back(c, s, hits);
+        editor::back(c, hits);
         c.t.ink = old;
         let many = s.draft.as_ref().is_some_and(|d| d.pages > 1);
         let left = editor::title_at(side, many || film);
@@ -1026,11 +1068,11 @@ fn large_parts(c: &mut Canvas, s: &mut State, hits: &mut Hits) -> f32 {
             if side == 0.0 {
                 c.t.ink = ink;
             }
-            layout_button(c, hits, rect(118.0, 8.0, 36.0, 28.0), false, side > 0.0, Hit::Do(Do::Pages));
+            layout_button(c, hits, rect(editor::BACK + 14.0, 8.0, 36.0, 28.0), false, side > 0.0, Hit::Do(Do::Pages));
         }
         if film {
             c.t.ink = ink;
-            timeline_button(c, hits, rect(118.0, 8.0, 36.0, 28.0), s.settings.on(Flag::EditorPages));
+            timeline_button(c, hits, rect(editor::BACK + 14.0, 8.0, 36.0, 28.0), s.settings.on(Flag::EditorPages));
         }
         c.t.ink = old;
         // At the right are the tools or the buttons.
@@ -1056,7 +1098,7 @@ fn large_parts(c: &mut Canvas, s: &mut State, hits: &mut Hits) -> f32 {
         let light = c.t.accent.alpha(0.13);
         c.shade(rect(0.0, 0.0, room, TITLE_HEIGHT), 0.0, light, light.alpha(0.03));
         let old = std::mem::replace(&mut c.t.ink, ink);
-        editor::back(c, s, hits);
+        editor::back(c, hits);
         let left = editor::title_at(0.0, false);
         let wide = (editor::title_end(c, side) - left).max(0.0);
         super::merge::title(c, s, hits, rect(left, 8.0, wide, 28.0), 14.0, false);

@@ -14,8 +14,8 @@ pub enum Want {
     Thumb(PathBuf, u32),
     /// The picture in the right sidebar, at a page or a second. The last value is true for a converted file.
     Shot(PathBuf, f64, bool),
-    /// The same picture with all its pixels.
-    Full(PathBuf, f64, bool),
+    /// The same picture with more pixels, at most this many on a side. A page gets as many as it has on the screen.
+    Full(PathBuf, f64, bool, u32),
     /// The loudness of a sound over time.
     Wave(PathBuf),
     /// The same for the second sound of Compare.
@@ -127,12 +127,12 @@ fn load(want: &Want) -> Got {
             Got::Thumb(later.or_else(|| preview::picture(path, *limit, 0.0)))
         }
         Want::Shot(path, place, _) => Got::Shot(preview::picture(path, LARGE, *place).map(Shot::new)),
-        Want::Full(path, place, _) => Got::Full(preview::picture(path, FULL, *place)),
+        Want::Full(path, place, _, limit) => Got::Full(preview::picture(path, *limit, *place)),
         Want::Wave(path) | Want::WaveAfter(path) => Got::Wave(crate::engine::media::loudness(path).unwrap_or_default()),
         Want::Tape(path) => Got::Tape(crate::engine::media::tape::wave(path).unwrap_or_default()),
         Want::Diff(a, at, b, then) => {
-            // A page has no pixels of its own.
-            let limit = if detect(a).is_some_and(|f| f.family == Family::Pdf) { LARGE } else { FULL };
+            // A page has no pixels of its own, unless it is one picture.
+            let limit = if detect(a).is_some_and(|f| f.family == Family::Pdf) && !preview::is_picture(a, *at) { LARGE } else { FULL };
             Got::Diff(preview::difference((a, *at), (b, *then), limit))
         }
         Want::Still(path, _, place) => Got::Still(crate::engine::media::still(path, *place as f64 / 1000.0, super::film::STILL).map(preview::pixels)),

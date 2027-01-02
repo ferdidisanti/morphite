@@ -694,6 +694,8 @@ impl Canvas<'_> {
         let (w, h) = (b.w.max(1) as f32, b.h.max(1) as f32);
         let (w, h) = if turn % 2 == 1 { (h, w) } else { (w, h) };
         let k = (area.w / w).min(area.h / h);
+        // No picture is loaded smaller than 160 pixels, so this one has no more pixels. They stay sharp squares.
+        let sharp = w.max(h) < 160.0 && k * self.scale() >= 2.0;
         let place = rect(area.x + (area.w - w * k) / 2.0, area.y + (area.h - h * k) / 2.0, w * k, h * k);
         let (right, bottom) = (place.x + place.w, place.y + place.h);
         let [a, b1, c, d, x, y] = match turn {
@@ -702,7 +704,7 @@ impl Canvas<'_> {
             3 => [0.0, -k, k, 0.0, place.x, bottom],
             _ => [k, 0.0, 0.0, k, place.x, place.y],
         };
-        self.brush(b, Matrix3x2 { M11: a, M12: b1, M21: c, M22: d, M31: x, M32: y }, place, radius, false);
+        self.brush(b, Matrix3x2 { M11: a, M12: b1, M21: c, M22: d, M31: x, M32: y }, place, radius, sharp);
         place
     }
 

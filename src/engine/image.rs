@@ -760,9 +760,14 @@ pub fn page_size(path: &Path) -> Option<(f64, f64)> {
     Some(pdf::picture_size((w, h), Some(&start[..]).filter(|s| !s.is_empty())))
 }
 
-/// A small JPEG copy of a picture on white, with its size.
+/// A JPEG copy of a picture on white, with its size. If it is much smaller than `limit`, each pixel becomes a square of
+/// several pixels, so that the PDF renderer does not blur it.
 pub fn small_jpeg(path: &Path, limit: u32) -> Option<(Vec<u8>, u32, u32)> {
-    let img = flatten(to_8bit(look(path, limit, 0.0)?, false)).to_rgb8();
+    let mut img = flatten(to_8bit(look(path, limit, 0.0)?, false)).to_rgb8();
+    let times = limit / img.width().max(img.height()).max(1);
+    if times > 1 {
+        img = image::imageops::resize(&img, img.width() * times, img.height() * times, image::imageops::FilterType::Nearest);
+    }
     let (w, h) = img.dimensions();
     let size = (w.try_into().ok()?, h.try_into().ok()?);
     let bytes = super::pool(&Settings::default()).install(|| jpeg::write(&img, false, size, 92, true, None, None));
