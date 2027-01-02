@@ -149,7 +149,7 @@ pub fn loud(s: &State) -> Vec<Section> {
 
 pub fn speed(s: &State) -> Vec<Section> {
     vec![
-        Section::new(Group::Speed, "Speed", String::new(), vec![Row::Slider("Speed", Dial::Speed)]),
+        Section::new(Group::Speed, "Speed", editor::dial_text(s, Dial::Speed), vec![Row::Slider("Speed", Dial::Speed)]),
         Section::new(Group::Cut, "Length", editor::dial_text(s, Dial::Span), vec![Row::Ends, Row::Pauses]),
     ]
 }

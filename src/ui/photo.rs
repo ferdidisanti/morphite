@@ -509,7 +509,7 @@ pub fn rows(s: &State, tab: usize) -> (Vec<Row>, Vec<Section>) {
             if s.files.len() > 1 {
                 save.push(Act(format!("Use this light and color on all {} files", s.files.len()), Hit::Photo(PhotoDo::All)));
             }
-            (vec![], vec![(Group::Save, "New file", String::new(), save)])
+            (vec![], vec![(Group::Save, "New file", super::studio::first_choice(s, &save), save)])
         }
     }
 }

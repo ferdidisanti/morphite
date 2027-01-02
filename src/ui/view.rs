@@ -115,7 +115,7 @@ pub struct Hits {
     pub range: Option<(f32, f32)>,
     /// A card has another height than the last time, so the window needs one more picture.
     pub again: bool,
-    /// The cards that can fold, from the top.
+    /// The cards of the panel, from the top.
     pub cards: Vec<super::state::Group>,
     /// How far the title of a card that opens is above the panel, because the card before it closes.
     pub lift: f32,

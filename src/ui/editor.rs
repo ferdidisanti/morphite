@@ -2459,7 +2459,7 @@ fn option_page(s: &State) -> Page {
         }
         let pair = Row::Pair("Erases", [("Whole drawing", !e.part, Do::Part(false)), ("Only a part", e.part, Do::Part(true))]);
         let rows = vec![pair, Row::Slider("Size", Dial::Size), Row::Takes, Row::Clear];
-        return Page { cards: vec![Section::new(Group::Erase, "Eraser", String::new(), rows)], ..Default::default() };
+        return Page { cards: vec![Section::new(Group::Erase, "Eraser", dial_text(s, Dial::Size), rows)], ..Default::default() };
     };
     let one = |group, title, rows| Page { cards: vec![Section::new(group, title, String::new(), rows)], ..Default::default() };
     if s.film() && e.film.ink_tab == 1 {

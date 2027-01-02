@@ -2002,7 +2002,7 @@ pub fn joint_page(s: &State) -> Page {
     if !s.tape() && join.ways().len() > 1 {
         rows.push(Row::Ways);
     }
-    Page { first: vec![Row::Joins], cards: vec![Section::new(Group::Cross, "This transition", String::new(), rows)], last: vec![Row::JoinActs] }
+    Page { first: vec![Row::Joins], cards: vec![Section::new(Group::Cross, "This transition", editor::dial_text(s, Dial::Cross), rows)], last: vec![Row::JoinActs] }
 }
 
 /// The types of transitions as cards. The mouse can drag one to the timeline. Returns the height.

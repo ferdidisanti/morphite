@@ -644,6 +644,14 @@ pub fn items(s: &State, group: Group) -> Items {
     to
 }
 
+/// The choice in the first row, such as the format, for a closed card.
+pub fn first_choice(s: &State, rows: &[Row]) -> String {
+    match rows.first() {
+        Some(Row::Pick(_, num, names)) => names[(s.settings.num(*num) as usize).min(names.len() - 1)].into(),
+        _ => String::new(),
+    }
+}
+
 /// The names of the effects that are on, for a closed card.
 pub fn extras_on(s: &State, list: &[(&str, Num, i32)]) -> String {
     list.iter().filter(|e| s.settings.num(e.1) != 0).map(|e| e.0).collect::<Vec<_>>().join(", ")
@@ -699,7 +707,7 @@ fn gif_page(s: &State, tab: usize) -> (Vec<Row>, Vec<Section>) {
             if to == "gif" {
                 save.push(Slide("Colors", Num::GifColors));
             }
-            more.push((Group::Save, "New file", String::new(), save));
+            more.push((Group::Save, "New file", first_choice(s, &save), save));
             if to == "gif" {
                 more.push((Group::Colors, "How colors mix", String::new(), vec![
                     Pick("Choose the colors for", Num::GifPalette, &["Whole GIF", "Each frame", "Fixed"]),
@@ -862,7 +870,7 @@ fn ascii_page(s: &State, tab: usize) -> (Vec<Row>, Vec<Section>) {
             if s.moves() && to == "mp4" {
                 save.push(Switch(Flag::KeepSound, glyph::VOLUME, "Keep the sound", ""));
             }
-            more.push((Group::Save, "New file", String::new(), save));
+            more.push((Group::Save, "New file", first_choice(s, &save), save));
         }
     }
     (rows, more)
@@ -1186,8 +1194,6 @@ mod tests {
         assert_eq!(open(&s), [false, false, true]);
         s.fold_card(Group::Detail);
         assert_eq!(open(&s), [false; 3]);
-        // A card that always stays open does not count.
-        assert!(s.open(Group::Save));
         // Another tab starts with its first card.
         s.open_tab(2);
         s.place_cards();
