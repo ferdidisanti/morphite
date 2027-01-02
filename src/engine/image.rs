@@ -4,7 +4,7 @@ use super::{Job, Res, engines, err, media, pdf, process};
 use crate::formats::Family;
 use image::codecs::{bmp, gif, hdr, ico, openexr, png, qoi, tga, tiff, webp};
 use image::metadata::Orientation;
-use image::{AnimationDecoder, DynamicImage, ExtendedColorType, ImageDecoder, ImageEncoder, ImageFormat, ImageReader};
+use image::{AnimationDecoder, DynamicImage, ExtendedColorType, GenericImageView, ImageDecoder, ImageEncoder, ImageFormat, ImageReader};
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Write};
 use std::path::Path;
@@ -48,7 +48,7 @@ pub fn convert(job: &Job) -> Res<Option<String>> {
         if is_deep(&pic.img) && matches!(job.to.id, "webp" | "avif" | "bmp" | "tga" | "qoi" | "ico" | "gif" | "jpg") {
             note = Some("Reduced to 8 bits per channel".to_string());
         }
-        // An automatic quality keeps the file below the size of the original. The size of a drawing says nothing.
+        // The recommended quality tries to stay below the size of the original. The size of a drawing says nothing.
         let room = if job.from.id == "svg" { u64::MAX } else { std::fs::metadata(job.src).map_or(u64::MAX, |m| m.len()) };
         let chosen = save_fitted(job, pic, &out, room / total.max(1) as u64)?;
         note = note.take().or(chosen);
@@ -427,38 +427,145 @@ pub fn shrink(img: DynamicImage, side: u32) -> DynamicImage {
     img.resize(side, side, image::imageops::FilterType::Lanczos3)
 }
 
-/// True if the file already lost data, so that a lossless copy wastes space.
-fn is_lossy(job: &Job) -> bool {
-    match job.from.id {
-        "jpg" | "heic" | "avif" => true,
-        "webp" => std::fs::read(job.src).is_ok_and(|b| !b.windows(4).take(1 << 16).any(|w| w == b"VP8L")),
-        _ => false,
+/// The score to reach, on the scale of SSIMULACRA 2: 70 is high, 80 is very high and 90 is visually lossless.
+const GOOD: f64 = 80.0;
+/// A file that is larger than the original may go down to this score.
+const FAIR: f64 = 70.0;
+
+/// Up to 16 pieces from all over the picture, side by side. Transparent parts become white.
+fn pieces(img: &DynamicImage) -> image::RgbImage {
+    const SIDE: u32 = 128;
+    let (w, h) = img.dimensions();
+    if w <= SIDE * 4 && h <= SIDE * 4 {
+        return flatten(to_8bit(img.clone(), false)).into_rgb8();
+    }
+    let (across, down) = ((w / SIDE).clamp(1, 4), (h / SIDE).clamp(1, 4));
+    let (tile_w, tile_h) = (SIDE.min(w), SIDE.min(h));
+    let mut all = image::RgbImage::new(across * tile_w, down * tile_h);
+    for (row, column) in (0..down).flat_map(|r| (0..across).map(move |c| (r, c))) {
+        // The middle of each part of the picture.
+        let x = (w as u64 * (2 * column + 1) as u64 / (2 * across) as u64) as u32;
+        let y = (h as u64 * (2 * row + 1) as u64 / (2 * down) as u64) as u32;
+        let (x, y) = (x.saturating_sub(tile_w / 2).min(w - tile_w), y.saturating_sub(tile_h / 2).min(h - tile_h));
+        let piece = flatten(to_8bit(img.crop_imm(x, y, tile_w, tile_h), false)).into_rgb8();
+        image::imageops::replace(&mut all, &piece, (column * tile_w) as i64, (row * tile_h) as i64);
+    }
+    all
+}
+
+/// How close two pictures look to a person. 100 is equal.
+fn score(a: &image::RgbImage, b: &image::RgbImage) -> Option<f64> {
+    use ssimulacra2::{ColorPrimaries, Rgb, TransferCharacteristic, compute_frame_ssimulacra2};
+    let picture = |i: &image::RgbImage| {
+        let data = i.pixels().map(|p| p.0.map(|v| v as f32 / 255.0)).collect();
+        let (w, h) = (i.width() as usize, i.height() as usize);
+        Rgb::new(data, w, h, TransferCharacteristic::SRGB, ColorPrimaries::BT709).ok()
+    };
+    if a.dimensions() != b.dimensions() {
+        return None;
+    }
+    compute_frame_ssimulacra2(picture(a)?, picture(b)?).ok()
+}
+
+/// Finds out how a picture looks at each quality, with pieces of it.
+struct Trial<'a> {
+    job: &'a Job<'a>,
+    pieces: image::RgbImage,
+    png: std::path::PathBuf,
+    /// Quality, score and bytes.
+    known: Vec<(u32, f64, u64)>,
+}
+
+impl<'a> Trial<'a> {
+    /// Returns nothing if the picture is too small to measure.
+    fn new(job: &'a Job, img: &DynamicImage) -> Option<Trial<'a>> {
+        let pieces = pieces(img);
+        if pieces.width() < 16 || pieces.height() < 16 {
+            return None;
+        }
+        let png = job.temp("pieces.png");
+        if job.to.id != "jpg" {
+            let file = BufWriter::new(File::create(&png).ok()?);
+            let encoder = png::PngEncoder::new_with_quality(file, png::CompressionType::Fast, png::FilterType::Adaptive);
+            pieces.write_with_encoder(encoder).ok()?;
+        }
+        Some(Trial { job, pieces, png, known: vec![] })
+    }
+
+    /// The score and the bytes at a quality.
+    fn at(&mut self, quality: u32) -> Res<(f64, u64)> {
+        if let Some(k) = self.known.iter().find(|k| k.0 == quality) {
+            return Ok((k.1, k.2));
+        }
+        self.job.check()?;
+        let to = self.job.to;
+        let out = self.job.temp(&format!("trial.{}", to.exts[0]));
+        match to.id {
+            "jpg" => write_jpeg(&self.pieces.clone().into(), &Pic::new(DynamicImage::new_rgb8(1, 1)), quality, &out)?,
+            "webp" => media::still_webp(self.job, &self.png, false, quality, &out)?,
+            _ => media::still_avif(self.job, &self.png, false, quality, &out)?,
+        }
+        let bytes = std::fs::metadata(&out).map_or(0, |m| m.len());
+        let back = if to.id == "avif" {
+            let png = self.job.temp("trial.png");
+            media::to_png(self.job, &out, &png)?;
+            image::open(&png)
+        } else {
+            image::open(&out)
+        };
+        let back = back.map_err(err("Cannot read the image"))?.into_rgb8();
+        let score = score(&self.pieces, &back).ok_or("Cannot measure the picture")?;
+        self.known.push((quality, score, bytes));
+        Ok((score, bytes))
+    }
+
+    /// The lowest quality that reaches `goal`, or the highest one that makes sense.
+    fn find(&mut self, goal: f64) -> Res<u32> {
+        let (mut low, mut high) = if self.job.to.id == "avif" { (40, 95) } else { (60, 95) };
+        while high - low > 2 {
+            let middle = (low + high) / 2;
+            if self.at(middle)?.0 >= goal { high = middle } else { low = middle }
+        }
+        Ok(high)
     }
 }
 
-/// Picks the quality: the best one that does not make the file larger than `room`, down to a level that still looks fine.
-fn save_automatic(job: &Job, pic: &mut Pic, out: &Path, room: u64) -> Res<String> {
-    let steps: &[u32] = match job.to.id {
-        "jpg" => &[92, 85, 80, 75],
-        "webp" if is_lossy(job) => &[100, 90, 80],
-        "avif" if is_lossy(job) => &[85, 70],
-        // Lossless AVIF can be several times larger than PNG.
-        "avif" if !job.settings.on(crate::settings::Flag::Lossless) => &[100, 85, 70],
-        _ => &[100],
+/// The quality for pages and for pictures that are too small to measure.
+fn usual_quality(to: &str) -> u32 {
+    if to == "avif" { 75 } else { 90 }
+}
+
+/// Writes the smallest file that still looks the same at normal size. A result above `room` bytes may lose a little
+/// more. Returns the quality.
+fn save_recommended(job: &Job, pic: &mut Pic, out: &Path, room: u64) -> Res<String> {
+    let mut trial = Trial::new(job, &pic.img);
+    let mut quality = match &mut trial {
+        Some(t) => t.find(GOOD)?,
+        None => usual_quality(job.to.id),
     };
-    for (i, quality) in steps.iter().enumerate() {
-        job.check()?;
-        let last = i + 1 == steps.len();
-        let img = if last { std::mem::take(&mut pic.img) } else { pic.img.clone() };
-        save_as(job, &mut Pic { img, icc: pic.icc.clone(), exif: pic.exif.clone() }, out, *quality)?;
-        let size = std::fs::metadata(out).map_or(0, |m| m.len());
-        // From quality 85 on, a slightly larger file is better than a worse picture.
-        let room = if *quality <= 85 { room.saturating_add(room / 4) } else { room };
-        if last || size <= room {
-            return Ok(if *quality == 100 { "Lossless".into() } else { format!("Quality {quality}") });
+    if job.to.id == "webp"
+        && let Some(t) = &mut trial
+    {
+        // Drawings and screenshots are often smaller without any loss. Lossy WebP also has too few colors for some.
+        let (reached, lossy) = t.at(quality)?;
+        if reached < FAIR || t.at(100)?.1 <= lossy {
+            quality = 100;
         }
     }
-    Err("Cannot write the image".into())
+    let mut first = Pic { img: pic.img.clone(), icc: pic.icc.clone(), exif: pic.exif.clone() };
+    save_as(job, pic, out, quality)?;
+    let size = std::fs::metadata(out).map_or(0, |m| m.len());
+    if size > room
+        && quality < 100
+        && let Some(t) = &mut trial
+    {
+        let lower = t.find(FAIR)?;
+        if lower < quality {
+            quality = lower;
+            save_as(job, &mut first, out, quality)?;
+        }
+    }
+    Ok(if quality == 100 { "Lossless".into() } else { format!("Quality {quality}") })
 }
 
 /// Writes one picture with the size and the limit from the options. Returns the quality, if it was chosen here.
@@ -467,8 +574,8 @@ fn save_fitted(job: &Job, pic: &mut Pic, out: &Path, room: u64) -> Res<Option<St
     let limit = job.options.limit_bytes();
     let lossy = matches!(job.to.id, "jpg" | "webp" | "avif");
     if limit == 0 {
-        if lossy && job.options.quality == 0 {
-            return save_automatic(job, pic, out, room).map(Some);
+        if lossy && job.options.quality == 0 && job.recommended() && (job.to.id == "jpg" || engines().ffmpeg) {
+            return save_recommended(job, pic, out, room).map(Some);
         }
         return save(job, pic, out).map(|_| None);
     }
@@ -512,7 +619,9 @@ fn save_fitted(job: &Job, pic: &mut Pic, out: &Path, room: u64) -> Res<Option<St
 /// The quality to begin with.
 fn start_quality(job: &Job) -> u32 {
     match job.options.quality {
-        0 if job.to.id == "jpg" => 92,
+        // A size limit needs a lower quality anyway.
+        0 if job.to.id == "jpg" && job.options.limit > 0 => 92,
+        0 if job.recommended() => usual_quality(job.to.id),
         0 => 100,
         q => q,
     }
@@ -658,8 +767,8 @@ fn write_jpeg(img: &DynamicImage, pic: &Pic, quality: u32, out: &Path) -> Res<()
     let mut e = Encoder::new(&mut file, quality as u8);
     e.set_optimized_huffman_tables(true);
     e.set_progressive(true);
-    // Below this quality, half of the color detail goes first. It is harder to see than other losses.
-    e.set_sampling_factor(if quality > 80 { SamplingFactor::F_1_1 } else { SamplingFactor::F_2_2 });
+    // Half the color detail saves little in photos, and it harms drawings more than a lower quality does.
+    e.set_sampling_factor(if quality >= 60 { SamplingFactor::F_1_1 } else { SamplingFactor::F_2_2 });
     if let Some(exif) = &pic.exif {
         // A block that is too long for JPG is left out.
         let _ = e.add_app_segment(1, [b"Exif\0\0", exif.as_slice()].concat());

@@ -2,14 +2,14 @@
 
 ![The Morphite window with eight pictures, the recent files and the options for WEBP](assets/screenshot.png)
 
-A file converter for Windows 11 that works offline. It is one 7 MB program written in Rust. FFmpeg and LibreOffice do the video, audio and Office files.
+A file converter for Windows 11 that works offline. It is one 8 MB program written in Rust. FFmpeg and LibreOffice do the video, audio and Office files.
 
 ## Install
 
 The [latest release](https://github.com/ferdidisanti/morphite/releases/latest) has two versions of the same program:
 
-- `morphite-0.5.0-setup.exe` installs Morphite for your user account, without an administrator. It adds Morphite to the Start menu and to the list of installed apps.
-- `morphite-0.5.0-portable.zip` needs no installation. Unpack it and open `morphite.exe`.
+- `morphite-0.6.0-setup.exe` installs Morphite for your user account, without an administrator. It adds Morphite to the Start menu and to the list of installed apps.
+- `morphite-0.6.0-portable.zip` needs no installation. Unpack it and open `morphite.exe`.
 
 Images, PDF pages, tables and archives work right away. Other files need a free program:
 
@@ -39,11 +39,11 @@ The drop area shows a picture of each file with its name and size. Every picture
 The sidebar has the recent files. The cross on a row takes that file off the list, and "Clear all" empties it. The files stay on your disk. The details sidebar on the right is about the selected file:
 
 - Preview: the image, the PDF page or the video frame. Drag the line on the picture to compare before and after. For images this works before you convert. In the large preview, the mouse wheel zooms up to 1600%, and dragging moves the picture.
-- Options for the target: quality, size, frame rate, bit rate, part of a video, or pages of a PDF. The size and the frame rate stop at the values of the selected file. Every slider shows its value. Click the number to type another one. The marks under a slider show its steps. "Keep each file under" lowers the quality and the size until the file fits.
+- Options for the target: "Lossless" or "Recommended", quality, size, frame rate, bit rate, part of a video, or pages of a PDF. The size and the frame rate stop at the values of the selected file. Every slider shows its value. Click the number to type another one. The marks under a slider show its steps. "Keep each file under" lowers the quality and the size until the file fits.
 - Result: the effect on quality and the expected size. Morphite converts up to three files, or short samples of a video, to estimate the size.
 - Details: resolution, codec, length, and the metadata in the file, such as the GPS location.
 
-Both sidebars have the same width. Drag the inner edge of one to change it, and double-click the edge to reset it. Both can be hidden.
+Each sidebar has its own width. Drag its inner edge to change it, and double-click the edge to reset it. Both can be hidden. Rest the mouse on an icon to see its name.
 
 The gear at the bottom left opens the settings: colors, background (a color, your own image, or see-through with blur), pattern, panel opacity, font, text size, zoom (100 to 200%), shortcuts, what happens after a conversion, and the program for Office files.
 
@@ -81,7 +81,8 @@ The options of the details sidebar work here too:
 
 | Option | Example |
 |---|---|
-| `--quality` | `--quality 80`, from 10 to 100. Without it, the quality is automatic |
+| `--quality` | `--quality 80`, from 10 to 100. Without it, the preset decides |
+| `--preset` | `--preset recommended` or `--preset best` |
 | `--size` | `--size 1080`, the longest side of an image or the short side of a video |
 | `--fps`, `--kbps`, `--dpi` | `--fps 30` |
 | `--limit` | `--limit 10`, in MB |
@@ -104,17 +105,37 @@ The menu shows only targets that fit the selected files.
 
 ## Quality
 
-The quality starts at "Automatic". It stays high, and it avoids files that are larger than the original. The panel shows the quality that it picked. A lower quality, a smaller size or a size limit discards data, and the panel says so.
+Every conversion starts with one of two presets:
 
-Some formats always discard data. The menu marks them as lossy, and the "Lossless" filter hides them.
+- "Lossless" is the first choice wherever the format can keep everything. Where it cannot, such as JPG or MP3, this preset is called "Highest". It uses the top quality and makes large files.
+- "Recommended" makes a smaller file without a visible or audible difference at normal use. It is the first choice for formats that always lose data.
 
-- Images: PNG, WEBP, AVIF, TIFF, BMP, QOI and TGA keep every pixel. WEBP, AVIF, BMP, QOI and TGA hold 8 bits per channel, so 16-bit images are reduced and the result says so. The color of fully transparent pixels is not kept in WEBP.
-- JPG: automatic starts at quality 92 and goes down to 75 only if the file would be larger than the original. From quality 80 down, it stores half of the color detail in each direction. A drawing with few colors or with dots is often smaller as PNG or WEBP.
-- JPG, HEIC and AVIF photos already lost data. WEBP and AVIF files made from them are lossy too if a lossless file would be larger. Set the quality to 100 to keep every pixel. AVIF made from other images also does this, unless "Lossless formats only" is on.
+If both would give the same file, as for PNG, FLAC or ZIP, the sidebar shows one preset. You can also set your own quality. The sidebar says when data is lost, and it shows the chosen quality before you convert.
+
+This is what "Recommended" does:
+
+| Target | Setting | Based on |
+|---|---|---|
+| JPG, WEBP, AVIF | Morphite encodes up to 16 pieces of the picture at several qualities, and takes the lowest one that scores 80 | [SSIMULACRA 2](https://github.com/cloudinary/ssimulacra2), where 70 is high, 80 very high and 90 visually lossless |
+| MP4, MOV, MKV, AVI, TS | Copies common video and sound. Encodes the rest with CRF 19 to 23, by resolution | [HandBrake](https://handbrake.fr/docs/en/latest/workflow/adjust-quality.html) |
+| WEBM | VP9 with CRF 15 to 37, by resolution | [Google](https://developers.google.com/media/vp9/settings/vod) |
+| MP3 | Variable bit rate V2, about 190 kbps | [LAME guide](https://wiki.hydrogenaudio.org/index.php/LAME) |
+| OPUS | 128 kbps for stereo | [Xiph](https://wiki.xiph.org/Opus_Recommended_Settings) |
+| AAC, M4A | 256 kbps for stereo | A common value for music stores |
+| OGG | Vorbis quality 6, about 192 kbps | Listening tests |
+| GIF from a video | 480 pixels on the short side, 15 frames per second | Own choice, for a file that loads fast |
+
+Some details:
+
+- If a recommended picture is larger than its original, it may go down to a score of 70. WEBP stays lossless if that is smaller, which is common for drawings and screenshots.
+- A drawing with few colors or with dots is often smaller as PNG or WEBP than as JPG.
+- A photo that becomes a lossless WEBP or AVIF can get larger than the original.
+- PNG, WEBP, AVIF, TIFF, BMP, QOI and TGA can keep every pixel. WEBP, AVIF, BMP, QOI and TGA hold 8 bits per channel, so 16-bit images are reduced and the result says so. The color of fully transparent pixels is not kept in WEBP.
 - PNG files get a palette if they have few colors, and the best filter for each line. The pixels stay the same.
 - JPG to PDF stores the original JPEG bytes.
-- Video: streams are copied when the target accepts the codec. Otherwise they are encoded again and the result says so. Automatic quality does not use more data per second than the original, except for targets with an older codec (WMV, MPG, OGV) and for HEVC, VP9 or AV1 sources, which get up to 50% more. Quality 100 uses CRF 12. A part that starts inside a video is encoded again too, because a copy can only start at a key frame.
-- Audio: WAV, FLAC and AIFF keep every sample. Sound that already lost data gets a bit rate a little above its own, not always the highest. WAV to M4A uses Apple Lossless.
+- Recommended video does not use more data per second than the original, except for targets with an older codec (WMV, MPG, OGV) and for HEVC, VP9 or AV1 sources, which get up to 50% more. A part that starts inside a video is encoded again, because a copy can only start at a key frame.
+- Sound that already lost data gets a bit rate a little above its own, if that is lower than the recommended one. WAV to M4A uses Apple Lossless with the "Lossless" preset.
+- The menu marks formats that always lose data, and the "Lossless" filter hides them.
 - Tables: CSV, TSV, JSON and new XLSX files treat each value as text, so leading zeros and long numbers survive.
 - Documents: LibreOffice does the conversion. You can choose Microsoft Office in Settings, Conversion. If the chosen program is missing, the other one is used. Layout can change when one program reads the files of the other. PDF to DOCX rebuilds the document and can change its layout.
 - Word normally asks before it opens a PDF. The app turns that question off during the conversion and then restores your setting.
@@ -160,7 +181,7 @@ cargo build --release
 
 This downloads FFmpeg to `dist` and checks its SHA-256 hash. Copy `target\release\morphite.exe` there too. Run the tests with `cargo test`.
 
-This builds the portable ZIP and the installer in `target\package`:
+The installer is the same file as the program. It installs when its name contains "setup". This builds the portable ZIP and the installer in `target\package`:
 
 ```powershell
 .\scripts\package.ps1
