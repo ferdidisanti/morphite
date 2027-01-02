@@ -371,7 +371,7 @@ pub fn editor(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
     view(c, s, hits, rect(area.x + EDGE, area.y + EDGE, area.w - 2.0 * EDGE, (area.h - low - 2.0 * EDGE).max(40.0)));
     let bar = rect(area.x, area.y + area.h - low, area.w, low);
     super::editor::low_bar(c, hits, bar);
-    player(c, s, hits, rect(bar.x + 10.0, bar.y + 1.0, bar.w - 20.0, 34.0));
+    player(c, s, hits, rect(bar.x + 10.0, bar.y + (low - 34.0) / 2.0, bar.w - 20.0, 34.0));
 }
 
 /// The small picture in the details. A click opens the editor.
@@ -449,12 +449,13 @@ pub const EDGE: f32 = 8.0;
 
 /// The row below the preview: the steps back, the other files, the film with its part, the zoom, and the file as it was.
 fn player(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect) {
+    use super::editor::LOW_BUTTON;
     let (mut x, mut end) = (r.x, r.x + r.w);
     s.studio.part = Rect::default();
     let films = s.stage().filter(|n| n.count > 1).map(|n| n.seconds);
     let items = [("Result", !s.studio.original, Hit::Original(false)), ("Original", s.studio.original, Hit::Original(true))];
     let wide = segments_width(c, &items);
-    segmented(c, hits, end - wide, r.y + 2.0, &items);
+    segments(c, hits, end - wide, r.y + 5.0, LOW_BUTTON, &items);
     end -= wide + 12.0;
     let steps = if s.files.len() > 1 { 110.0 } else { 0.0 };
     if end - x > super::editor::ZOOM_FIT + steps + if films.is_some() { 250.0 } else if s.photo() { 90.0 } else { 0.0 } {
@@ -463,7 +464,7 @@ fn player(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect) {
     }
     if s.photo() && end - x > 80.0 {
         for (icon, again) in [('\u{E7A7}', false), ('\u{E7A6}', true)] {
-            let b = rect(x, r.y + 2.0, 32.0, 30.0);
+            let b = rect(x, r.y + 5.0, 32.0, LOW_BUTTON);
             if s.photo_steps(again) && s.running.is_none() {
                 icon_button(c, hits, b, icon, 13.0, Hit::Photo(PhotoDo::Undo(again)));
             } else {
@@ -477,7 +478,7 @@ fn player(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect) {
         x += super::editor::steps(c, s, hits, x, r.y) + 10.0;
     }
     let Some(seconds) = films.filter(|_| end - x > 130.0) else { return };
-    let b = rect(x, r.y + 2.0, 40.0, 30.0);
+    let b = rect(x, r.y + 5.0, 40.0, LOW_BUTTON);
     let hover = hits.add(b, Hit::Play);
     if hover {
         c.fill(b, small_radius(c), c.t.ink(0.10));
@@ -493,7 +494,7 @@ fn player(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect) {
             c.text(&now, rect(x, r.y, w, r.h), Regular, 12.5, Left, c.t.ink(DIM + 0.1));
             x += w;
         }
-        return band(c, s, hits, rect(x, r.y + 2.0, end - x, r.h - 4.0));
+        return band(c, s, hits, rect(x, r.y + 5.0, end - x, LOW_BUTTON));
     }
     let text = format!("{} / {}", clock(part * seconds), clock(seconds));
     let w = c.measure(&text, Regular, 12.5) + 8.0;
