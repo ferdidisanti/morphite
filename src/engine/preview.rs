@@ -3,13 +3,15 @@
 use super::{Job, Plan, Res, convert, image, make_work_dir, media, meta, pdf};
 use crate::formats::{Cat, Family, Fmt, detect};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// A picture for the window, as 0xAARRGGBB with the colors multiplied by alpha.
 pub struct Pixels {
     pub w: u32,
     pub h: u32,
-    pub pixels: Vec<u32>,
+    /// The window keeps them until it has drawn them.
+    pub pixels: Arc<Vec<u32>>,
 }
 
 /// Reads a small copy of a picture, a video frame, a PDF page or a cover. `place` is a second or a page.
@@ -25,7 +27,7 @@ pub fn pixels(img: ::image::DynamicImage) -> Pixels {
         let c = |v: u8| (v as u32 * a + 127) / 255;
         a << 24 | c(p[0]) << 16 | c(p[1]) << 8 | c(p[2])
     });
-    Pixels { w, h, pixels: pixels.collect() }
+    Pixels { w, h, pixels: Arc::new(pixels.collect()) }
 }
 
 /// The first lines of a text file.

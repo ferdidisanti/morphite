@@ -152,7 +152,7 @@ pub fn smaller(b: &Backdrop, limit: u32) -> Backdrop {
                 pixels.push(mean(24) | mean(16) | mean(8) | mean(0));
             }
         }
-        b = Backdrop { w, h, pixels };
+        b = Backdrop { w, h, pixels: pixels.into() };
     }
     b
 }
@@ -163,7 +163,7 @@ mod tests {
 
     #[test]
     fn halves_pictures() {
-        let b = smaller(&Backdrop { w: 4, h: 2, pixels: vec![0xFF00_0004; 8] }, 2);
-        assert_eq!((b.w, b.h, b.pixels), (2, 1, vec![0xFF00_0004; 2]));
+        let b = smaller(&Backdrop { w: 4, h: 2, pixels: vec![0xFF00_0004; 8].into() }, 2);
+        assert_eq!((b.w, b.h, b.pixels), (2, 1, vec![0xFF00_0004; 2].into()));
     }
 }
