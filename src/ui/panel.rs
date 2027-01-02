@@ -428,12 +428,20 @@ pub fn slider(c: &Canvas, hits: &mut Hits, s: &State, track: Rect, parts: &[f32]
     }
 }
 
+/// The width of a number that the user can type.
+pub fn number_width(c: &mut Canvas, s: &State, text: &str, knob: Knob, end: bool) -> f32 {
+    match s.edit.as_ref().filter(|e| e.knob == knob && e.end == end) {
+        Some(edit) => (c.measure(&edit.text, Regular, 12.5) + 16.0).max(46.0),
+        None => c.measure(text, Regular, 12.5) + 12.0,
+    }
+}
+
 /// The number of a slider. A click lets the user type another one. Returns its width.
 #[allow(clippy::too_many_arguments)]
 pub fn number(c: &mut Canvas, hits: &mut Hits, s: &State, right: f32, y: f32, text: &str, knob: Knob, end: bool) -> f32 {
+    let w = number_width(c, s, text, knob, end);
     if let Some(edit) = s.edit.as_ref().filter(|e| e.knob == knob && e.end == end) {
         let wide = c.measure(&edit.text, Regular, 12.5);
-        let w = (wide + 16.0).max(46.0);
         let r = rect(right - w, y, w, 24.0);
         hits.add(r, Hit::Modal);
         c.fill(r, 5.0, c.t.ink(0.08));
@@ -447,12 +455,27 @@ pub fn number(c: &mut Canvas, hits: &mut Hits, s: &State, right: f32, y: f32, te
         c.text(&edit.text, rect(left, y, wide + 6.0, 24.0), Regular, 12.5, Left, c.t.ink(TEXT));
         return w;
     }
-    let w = c.measure(text, Regular, 12.5) + 12.0;
     let r = rect(right - w, y, w, 24.0);
     let hover = hits.add(r, Hit::Edit(knob, end));
     c.fill(r, 5.0, c.t.ink(if hover { 0.13 } else { 0.055 }));
     c.text(text, r, Regular, 12.5, Center, c.t.ink(if hover { TEXT } else { DIM + 0.1 }));
     w
+}
+
+/// The height of the lower end of the details with the button that resets the options.
+const RESET: f32 = 54.0;
+
+fn reset_button(c: &mut Canvas, hits: &mut Hits, r: Rect) {
+    c.fill(rect(r.x + 1.0, r.y, r.w - 1.0, 1.0), 0.0, c.t.ink(0.11));
+    let b = rect(r.x + 16.0, r.y + 11.0, r.w - 32.0, 32.0);
+    let hover = hits.add(b, Hit::ResetOptions);
+    c.fill(b, small_radius(c), c.t.ink(if hover { 0.14 } else { 0.07 }));
+    c.stroke(b, small_radius(c), c.t.ink(if hover { 0.24 } else { 0.13 }));
+    let (text, ink) = ("Reset all options", c.t.ink(if hover { TEXT } else { DIM + 0.2 }));
+    let wide = c.measure(text, Regular, 12.5);
+    let x = b.x + (b.w - wide - 22.0) / 2.0;
+    c.icon(glyph::UNDO, rect(x, b.y, 14.0, b.h), 13.0, ink);
+    c.text(text, rect(x + 22.0, b.y, wide + 4.0, b.h), Regular, 12.5, Left, ink);
 }
 
 /// Draws the panel over the whole height of the window. A note can cover its lower end.
@@ -464,7 +487,12 @@ pub fn details_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect, 
         c.fill(rect(all.x, all.y, 1.0, all.h), 0.0, c.t.ink(0.11));
     }
     c.text("Details", rect(all.x + 16.0, 8.0, 90.0, 28.0), Medium, 14.0, Left, c.t.ink(TEXT));
-    let area = rect(all.x, TITLE_HEIGHT, all.w, (all.h - TITLE_HEIGHT - covered).max(1.0));
+    let mut area = rect(all.x, TITLE_HEIGHT, all.w, (all.h - TITLE_HEIGHT - covered).max(1.0));
+    if s.options_changed() {
+        // It keeps its place below everything that scrolls, away from the options.
+        area.h = (area.h - RESET).max(1.0);
+        reset_button(c, hits, rect(area.x, area.y + area.h, area.w, RESET));
+    }
     c.clip(area);
     hits.range = Some((area.y, area.y + area.h));
     let (x, w) = (area.x + 16.0, area.w - 32.0);
@@ -1076,6 +1104,7 @@ pub fn large_preview(c: &mut Canvas, s: &mut State, hits: &mut Hits) {
         // The bar at the top has the color of the panels, not of the background.
         let ink = if s.editor.top.is_some() { c.t.ink } else { ink };
         let (old, mut left) = (c.t.ink, side + 16.0);
+
         if s.draft.as_ref().is_some_and(|d| d.pages > 1) {
             if side == 0.0 {
                 c.t.ink = ink;
@@ -1092,9 +1121,18 @@ pub fn large_preview(c: &mut Canvas, s: &mut State, hits: &mut Hits) {
         } else {
             c.w - 230.0
         };
-        return c.text(&preview_name(s), rect(left, 8.0, (end - left).max(0.0), 28.0), Medium, 14.0, Left, ink.alpha(TEXT));
+        c.t.ink = ink;
+        super::merge::title(c, s, hits, left, (end - left).max(0.0));
+        c.t.ink = old;
+        return;
     }
-    c.text(&preview_name(s), rect(20.0, 8.0, c.w - 240.0, 28.0), Medium, 14.0, Left, ink.alpha(TEXT));
+    if s.merge() {
+        let old = std::mem::replace(&mut c.t.ink, ink);
+        super::merge::title(c, s, hits, 20.0, c.w - 240.0);
+        c.t.ink = old;
+    } else {
+        c.text(&preview_name(s), rect(20.0, 8.0, c.w - 240.0, 28.0), Medium, 14.0, Left, ink.alpha(TEXT));
+    }
     let edge = if s.files.len() > 1 { 48.0 } else { 24.0 };
     let (seconds, pages) = lengths(s);
     shot(c, s, hits, rect(edge, TITLE_HEIGHT + 4.0, c.w - edge * 2.0, height - 4.0), true);
