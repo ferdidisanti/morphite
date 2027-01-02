@@ -19,7 +19,7 @@ fn main() {
     let mut resource = winresource::WindowsResource::new();
     resource.set_icon_with_id("assets/icon.ico", "1");
     resource.set("ProductName", "Morphite");
-    resource.set("FileDescription", "Morphite file converter");
+    resource.set("FileDescription", "Morphite");
     resource.set("CompanyName", "Morphite contributors");
     resource.set("LegalCopyright", "MIT License, Morphite contributors");
     resource.set("InternalName", "morphite");

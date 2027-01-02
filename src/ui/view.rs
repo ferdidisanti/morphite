@@ -483,12 +483,12 @@ pub fn setup_window(c: &mut Canvas, s: &State, hits: &mut Hits) {
     background(c, s, rect(0.0, 0.0, c.w, c.h));
     let (x, w) = (24.0, c.w - 48.0);
     let (title, about) = match (&setup.phase, setup.uninstall) {
-        (Phase::Choose, false) => ("Install Morphite", "It converts files on this PC and uploads nothing."),
+        (Phase::Choose, false) => ("Install Morphite", "It converts, compresses, merges and edits files on this PC."),
         (Phase::Choose, true) => ("Uninstall Morphite", "Choose what to delete. This cannot be undone."),
         (Phase::Working(..), false) => ("Installing Morphite", "Programs are downloaded from their makers and checked."),
         (Phase::Working(..), true) => ("Uninstalling Morphite", ""),
         (Phase::Done, false) => ("Morphite is ready", "You find it in the Start menu."),
-        (Phase::Done, true) if setup.on(Choice::Program) => ("Morphite is uninstalled", "Your converted files are still there."),
+        (Phase::Done, true) if setup.on(Choice::Program) => ("Morphite is uninstalled", "The files that you made are still there."),
         (Phase::Done, true) => ("Done", "Morphite itself is still installed."),
         (Phase::Failed(_), false) => ("Morphite is not installed", ""),
         (Phase::Failed(_), true) => ("Some things are still there", ""),
@@ -1474,7 +1474,7 @@ fn page_rows(s: &State, page: usize) -> Vec<(&'static str, Vec<Row>)> {
         _ => {
             vec![("Morphite", vec![
                 row("Version", "MIT license", Text(env!("CARGO_PKG_VERSION").into())),
-                row("Design", "The format menus are inspired by T3 Code, the file view by Eagle", Text("".into())),
+                row("Design", "Inspired by CapCut (video editor), T3 Code (menus) and Eagle (file view)", Text("".into())),
                 row("Privacy", "It goes online only when you click Install for a program", Text("Works offline".into())),
             ])]
         }
