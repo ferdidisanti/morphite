@@ -3,7 +3,7 @@ name = "morphite"
 version = "0.36.0"
 edition = "2024"
 license = "MIT"
-description = "Offline file converter for Windows"
+description = "Converts, compresses, merges and edits files on Windows, offline"
 repository = "https://github.com/ferdidisanti/morphite"
 
 [dependencies]
