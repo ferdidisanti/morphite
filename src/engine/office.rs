@@ -3,8 +3,12 @@
 use super::{Job, Res, err, process};
 use crate::formats::Family;
 use std::cell::RefCell;
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::process::{Child, ChildStdin};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::sync::{Mutex, TryLockError};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{CloseHandle, HWND};
 use windows::Win32::System::Com::*;
@@ -130,12 +134,13 @@ impl Drop for App {
 thread_local! {
     /// Programs stay open until the batch ends, because starting one takes seconds.
     static APPS: RefCell<Vec<App>> = const { RefCell::new(vec![]) };
-    static LIBRE: RefCell<Option<Profile>> = const { RefCell::new(None) };
 }
+
+/// The hidden LibreOffice of this program. It stays open for a while after its last file.
+static LIBRE: Mutex<Option<Server>> = Mutex::new(None);
 
 pub fn shutdown() {
     APPS.with(|a| a.borrow_mut().clear());
-    LIBRE.with(|p| p.borrow_mut().take());
 }
 
 fn app(name: &'static str) -> Res<Obj> {
@@ -272,12 +277,10 @@ fn friendly(e: String) -> String {
 }
 
 pub fn word(job: &Job, src: &Path, out: &Path) -> Res<Option<String>> {
-    (job.progress)(0.1);
     // Word may read this setting when it starts, so it is set before.
     let _prompt = PdfPrompt::silence();
-    let word = app("Word.Application")?;
-    (job.progress)(0.4);
-    watched(job, "Word.Application", || word_convert(job, &word, src, out))
+    let word = creep(job, 0.05, 0.4, 2.0, || app("Word.Application"))?;
+    creep(job, 0.4, 0.95, 2.0, || watched(job, "Word.Application", || word_convert(job, &word, src, out)))
 }
 
 fn word_convert(job: &Job, word: &Obj, src: &Path, out: &Path) -> Res<Option<String>> {
@@ -289,8 +292,11 @@ fn word_convert(job: &Job, word: &Obj, src: &Path, out: &Path) -> Res<Option<Str
         open.extend([num(5), num(65001)]);
     }
     let doc = object(word.child("Documents")?.call("Open", &open).map_err(friendly)?)?;
-    (job.progress)(0.6);
     let extension = out.extension().unwrap_or_default().to_string_lossy().into_owned();
+    if job.from.id == "pdf" && extension != "txt" {
+        // Without this, the text is still complete.
+        let _ = part_pages(&doc, src);
+    }
     let result = if extension == "pdf" {
         // PDF, print quality, whole document, with document properties and headings as bookmarks.
         let args = [
@@ -325,6 +331,43 @@ fn word_convert(job: &Job, word: &Obj, src: &Path, out: &Path) -> Res<Option<Str
         embed_images(out)?;
     }
     Ok(None)
+}
+
+/// Word forgets where a page of a PDF ends if there is room for the next one below it. This starts each page on its own again.
+fn part_pages(doc: &Obj, pdf: &Path) -> Res<()> {
+    let number = |v: VARIANT| i32::try_from(&v).map_err(|e| e.message());
+    let source = lopdf::Document::load(pdf).map_err(|e| e.to_string())?;
+    let pages: Vec<u32> = source.get_pages().into_keys().collect();
+    let end = number(doc.child("Content")?.get("End", &[])?)?;
+    // The place of a text after another place.
+    let find = |text: &str, from: i32| -> Option<(Obj, i32)> {
+        let range = object(doc.call("Range", &[num(from), num(end)]).ok()?).ok()?;
+        // Word reads ^ as the start of a code.
+        let text: String = text.chars().take(60).collect::<String>().replace('^', "^^");
+        let found = range.child("Find").ok()?.call("Execute", &[self::text(text.trim()), flag(true)]).ok()?;
+        let stop = number(range.get("End", &[]).ok()?).ok()?;
+        bool::try_from(&found).is_ok_and(|f| f).then_some((range, stop))
+    };
+    let mut at = 0;
+    for (i, page) in pages.iter().enumerate() {
+        let text = source.extract_text(&[*page]).unwrap_or_default();
+        let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| l.chars().count() > 2).collect();
+        // A line at the top can be a page header, which Word keeps elsewhere.
+        if i > 0 && let Some((start, stop)) = lines.iter().take(4).find_map(|l| find(l, at)) {
+            // 3 is the number of the page. A text that is far enough down already needs no new page,
+            // and one in the middle of a paragraph goes on from the page before.
+            let page = number(start.get("Information", &[num(3)])?)?;
+            let paragraph = object(start.child("Paragraphs")?.call("Item", &[num(1)])?)?.child("Range")?;
+            if page <= i as i32 && number(paragraph.get("Start", &[])?)? + 2 >= number(start.get("Start", &[])?)? {
+                start.child("ParagraphFormat")?.set("PageBreakBefore", num(-1))?;
+            }
+            at = stop;
+        }
+        if let Some((_, stop)) = lines.iter().rev().take(4).find_map(|l| find(l, at)) {
+            at = stop;
+        }
+    }
+    Ok(())
 }
 
 /// Word saves pictures in a folder next to the page. This puts them inside the page instead.
@@ -367,10 +410,7 @@ fn base64(bytes: &[u8]) -> String {
 }
 
 fn start_excel(job: &Job) -> Res<Obj> {
-    (job.progress)(0.1);
-    let excel = app("Excel.Application")?;
-    (job.progress)(0.4);
-    Ok(excel)
+    creep(job, 0.05, 0.4, 2.0, || app("Excel.Application"))
 }
 
 fn open_workbook(job: &Job, excel: &Obj) -> Res<Obj> {
@@ -381,7 +421,7 @@ fn open_workbook(job: &Job, excel: &Obj) -> Res<Obj> {
 
 pub fn excel(job: &Job, out: &Path) -> Res<Option<String>> {
     let excel = start_excel(job)?;
-    watched(job, "Excel.Application", || excel_convert(job, &excel, out))
+    creep(job, 0.4, 0.95, 2.0, || watched(job, "Excel.Application", || excel_convert(job, &excel, out)))
 }
 
 fn excel_convert(job: &Job, excel: &Obj, out: &Path) -> Res<Option<String>> {
@@ -430,10 +470,8 @@ fn save_sheets(job: &Job, book: &Obj) -> Res<Vec<(String, PathBuf)>> {
 }
 
 pub fn powerpoint(job: &Job, out: &Path) -> Res<Option<String>> {
-    (job.progress)(0.1);
-    let ppt = app("PowerPoint.Application")?;
-    (job.progress)(0.4);
-    watched(job, "PowerPoint.Application", || powerpoint_convert(job, &ppt, out))
+    let ppt = creep(job, 0.05, 0.4, 2.0, || app("PowerPoint.Application"))?;
+    creep(job, 0.4, 0.95, 2.0, || watched(job, "PowerPoint.Application", || powerpoint_convert(job, &ppt, out)))
 }
 
 fn powerpoint_convert(job: &Job, ppt: &Obj, out: &Path) -> Res<Option<String>> {
@@ -454,7 +492,7 @@ fn powerpoint_convert(job: &Job, ppt: &Obj, out: &Path) -> Res<Option<String>> {
 
 /// The settings folder for LibreOffice, apart from the user's own one. Creating it takes LibreOffice
 /// about 10 seconds, so it stays on disk. The file with the settings and the list of opened files is
-/// written again for each batch and deleted at the end.
+/// written again for each start and deleted at the end.
 struct Profile {
     dir: PathBuf,
     /// Held open, so that a second copy of this app does not use the same folder.
@@ -484,7 +522,13 @@ impl Profile {
 
 impl Drop for Profile {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(self.settings());
+        let settings = self.settings();
+        for _ in 0..20 {
+            if std::fs::remove_file(&settings).is_ok() || !settings.exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
         if self.lock.is_some() {
             return;
         }
@@ -498,7 +542,8 @@ impl Drop for Profile {
 }
 
 /// Blocks macros and sends all network traffic to a closed port.
-const PROFILE: [(&str, &str, &str); 8] = [
+const PROFILE: [(&str, &str, &str); 9] = [
+    ("Common/Misc", "CrashReport", "false"),
     ("Common/Security/Scripting", "DisableMacrosExecution", "true"),
     ("Common/Security/Scripting", "MacroSecurityLevel", "3"),
     ("Common/Security/Scripting", "BlockUntrustedRefererLinks", "true"),
@@ -509,10 +554,7 @@ const PROFILE: [(&str, &str, &str); 8] = [
     ("Inet/Settings", "ooInetHTTPSProxyPort", "9"),
 ];
 
-fn profile(strip: bool) -> Res<PathBuf> {
-    if let Some(dir) = LIBRE.with(|p| p.borrow().as_ref().map(|p| p.dir.clone())) {
-        return Ok(dir);
-    }
+fn profile(strip: bool) -> Res<Profile> {
     let profile = Profile::open()?;
     let mut xml = String::from(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<oor:items xmlns:oor=\"http://openoffice.org/2001/registry\">\n",
@@ -526,30 +568,199 @@ fn profile(strip: bool) -> Res<PathBuf> {
     }
     xml += "</oor:items>\n";
     std::fs::write(profile.settings(), xml).map_err(err("Cannot prepare LibreOffice"))?;
-    let dir = profile.dir.clone();
-    LIBRE.with(|p| *p.borrow_mut() = Some(profile));
-    Ok(dir)
+    Ok(profile)
+}
+
+/// A LibreOffice that converts one file after the other. The Python that comes with it tells it what to do.
+struct Server {
+    child: Child,
+    group: Option<process::Group>,
+    input: ChildStdin,
+    answers: Receiver<String>,
+    ready: bool,
+    used: Instant,
+    /// The last one, because the folder is free only after the programs end.
+    _profile: Profile,
+}
+
+impl Server {
+    /// The time that it stays open without work.
+    const IDLE: Duration = Duration::from_secs(120);
+
+    /// Nothing if this LibreOffice has no Python.
+    fn start() -> Option<Server> {
+        let office = process::libreoffice()?;
+        let folder = office.parent()?;
+        let python = folder.join("python.exe");
+        if !python.is_file() {
+            return None;
+        }
+        let profile = profile(false).ok()?;
+        static COUNT: AtomicU32 = AtomicU32::new(0);
+        let pipe = format!("morphite-{}-{}", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed));
+        let mut cmd = process::command(python);
+        cmd.args(["-c", include_str!("office_server.py")]).arg(&office).arg(super::web::file_url(&profile.dir)).arg(pipe);
+        // Only its own modules, and none from the folder where the user started Morphite.
+        cmd.current_dir(folder).env_remove("PYTHONPATH").env_remove("PYTHONHOME").env_remove("PYTHONSTARTUP");
+        let (mut child, group) = process::talk(&mut cmd).ok()?;
+        let (input, output) = (child.stdin.take()?, child.stdout.take()?);
+        let (send, answers) = channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(output).lines().map_while(Result::ok) {
+                if send.send(line).is_err() {
+                    return;
+                }
+            }
+        });
+        std::thread::spawn(|| {
+            loop {
+                std::thread::sleep(Duration::from_secs(5));
+                // A lock means work.
+                let Ok(mut server) = LIBRE.try_lock() else { continue };
+                if server.as_ref().is_none_or(|s| s.used.elapsed() > Self::IDLE) {
+                    *server = None;
+                    return;
+                }
+            }
+        });
+        Some(Server { child, group: Some(group), input, answers, ready: false, used: Instant::now(), _profile: profile })
+    }
+
+    /// Waits for the next answer. `Ok(None)` means that the program ended.
+    fn answer(&mut self, job: &Job) -> Res<Option<String>> {
+        loop {
+            match self.answers.recv_timeout(Duration::from_millis(30)) {
+                Ok(line) => return Ok(Some(line)),
+                Err(RecvTimeoutError::Timeout) => job.check()?,
+                Err(RecvTimeoutError::Disconnected) => return Ok(None),
+            }
+        }
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.group = None;
+        let _ = self.child.wait();
+    }
+}
+
+/// Starts LibreOffice in the background, so that it is ready when the user sends a document.
+pub fn warm() {
+    static STARTING: AtomicBool = AtomicBool::new(false);
+    if STARTING.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    std::thread::spawn(|| {
+        if let Ok(mut server) = LIBRE.try_lock() {
+            match &mut *server {
+                Some(s) => s.used = Instant::now(),
+                None => *server = Server::start(),
+            }
+        }
+        STARTING.store(false, Ordering::Relaxed);
+    });
+}
+
+/// Ends the hidden LibreOffice. With work in it, it ends together with this app.
+pub fn close() {
+    if let Ok(mut server) = LIBRE.try_lock() {
+        *server = None;
+    }
+}
+
+/// Lets the open LibreOffice convert a file. Nothing if there is none, or if it ended by itself.
+fn ask_server(job: &Job, parts: [&str; 7]) -> Res<Option<String>> {
+    let mut server = loop {
+        match LIBRE.try_lock() {
+            Ok(server) => break server,
+            Err(TryLockError::Poisoned(e)) => break e.into_inner(),
+            Err(TryLockError::WouldBlock) => {
+                job.check()?;
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+    };
+    for _ in 0..3 {
+        if server.is_none() {
+            *server = Server::start();
+        }
+        let Some(s) = &mut *server else { return Ok(None) };
+        // A cancel leaves a LibreOffice that still starts alone, because the next file needs it.
+        if !s.ready {
+            creep(job, 0.05, 0.5, 6.0, || s.answer(job).map(|line| s.ready = line.is_some()))?;
+        }
+        let sent = s.ready && s.input.write_all((parts.join("\x1f") + "\n").as_bytes()).and_then(|_| s.input.flush()).is_ok();
+        let answer = if sent { creep(job, 0.5, 0.95, 2.0, || s.answer(job)) } else { Ok(None) };
+        s.used = Instant::now();
+        if matches!(answer, Ok(Some(_))) {
+            return answer;
+        }
+        // It ended by itself, or it still works on a file that nobody wants anymore.
+        *server = None;
+        answer?;
+    }
+    Ok(None)
+}
+
+/// Moves the progress while `f` runs, for work that tells nothing about it. After `usual` seconds it is two thirds of the way.
+fn creep<T>(job: &Job, from: f32, to: f32, usual: f32, f: impl FnOnce() -> T) -> T {
+    let (stop, wait) = channel::<()>();
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            let start = Instant::now();
+            loop {
+                let part = 1.0 - (-start.elapsed().as_secs_f32() / usual).exp();
+                (job.progress)(from + (to - from) * part);
+                if wait.recv_timeout(Duration::from_millis(100)) != Err(RecvTimeoutError::Timeout) {
+                    return;
+                }
+            }
+        });
+        let made = f();
+        drop(stop);
+        made
+    })
 }
 
 /// Runs LibreOffice. Returns the files that it made, sorted by name.
 fn run_libreoffice(job: &Job, src: &Path, filter: &str, input: Option<&str>) -> Res<Vec<PathBuf>> {
     let soffice = process::libreoffice().ok_or("This conversion needs LibreOffice or Microsoft Office")?;
     let dir = job.temp("office");
+    let unreadable = "LibreOffice could not open the file. It may be damaged or have a password";
+    let files = |dir: &Path| {
+        let mut made: Vec<PathBuf> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).collect();
+        made.retain(|p| p.is_file());
+        made.sort();
+        made
+    };
+    // "ending:name:options"
+    let mut words = filter.splitn(3, ':');
+    let (extension, name, writing) = (words.next().unwrap_or_default(), words.next().unwrap_or_default(), words.next().unwrap_or_default());
+    if !name.is_empty() {
+        std::fs::create_dir_all(&dir).map_err(err("Cannot prepare the file"))?;
+        let (reader, reading) = input.map_or(("", ""), |i| i.split_once(':').unwrap_or((i, "")));
+        let target = dir.join(format!("{}.{extension}", src.file_stem().unwrap_or_default().to_string_lossy()));
+        let (from, to) = (super::web::file_url(src), super::web::file_url(&target));
+        let strip = if job.settings.on(crate::settings::Flag::Strip) { "1" } else { "0" };
+        match ask_server(job, [&from, reader, reading, &to, name, writing, strip])?.as_deref() {
+            Some("done") if !files(&dir).is_empty() => return Ok(files(&dir)),
+            Some("closed") => return Err(unreadable.into()),
+            // The way below starts a LibreOffice for this file alone.
+            _ => job.check()?,
+        }
+    }
     let profile = profile(job.settings.on(crate::settings::Flag::Strip))?;
     let mut cmd = process::command(soffice);
     cmd.args(["--headless", "--norestore", "--nolockcheck"])
-        .arg(format!("-env:UserInstallation={}", super::web::file_url(&profile)));
+        .arg(format!("-env:UserInstallation={}", super::web::file_url(&profile.dir)));
     if let Some(input) = input {
         cmd.arg(format!("--infilter={input}"));
     }
     cmd.args(["--convert-to", filter, "--outdir"]).arg(&dir).arg(src);
-    (job.progress)(0.2);
-    let unreadable = "LibreOffice could not open the file. It may be damaged or have a password";
-    process::run(job, &mut cmd, |_| {})
+    creep(job, 0.05, 0.95, 8.0, || process::run(job, &mut cmd, |_| {}))
         .map_err(|e| if e.contains("could not be loaded") { unreadable.to_string() } else { e })?;
-    let mut made: Vec<PathBuf> = std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.path()).collect();
-    made.retain(|p| p.is_file());
-    made.sort();
+    let made = files(&dir);
     if made.is_empty() {
         return Err(unreadable.into());
     }
@@ -582,10 +793,14 @@ pub fn libreoffice(job: &Job, src: &Path, out: &Path) -> Res<Option<String>> {
         "xls" => "xls:MS Excel 97".into(),
         "pptx" => "pptx:Impress MS PowerPoint 2007 XML".into(),
         "ppt" => "ppt:MS PowerPoint 97".into(),
+        "ods" => "ods:calc8".into(),
+        "odp" => "odp:impress8".into(),
         other => other.to_string(),
     };
     let input = match src.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() {
         Some("html" | "htm") => Some("HTML (StarWriter)"),
+        // Writer puts the text of a PDF in frames, and a text file would leave those out.
+        Some("pdf") if extension == "txt" => Some("draw_pdf_import"),
         Some("pdf") => Some("writer_pdf_import"),
         Some("txt") => Some("Text (encoded):UTF8"),
         _ => None,

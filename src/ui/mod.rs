@@ -789,6 +789,9 @@ impl Ui {
         self.guess.0 += 1;
         self.only_file = None;
         let s = &mut self.state;
+        if s.running.is_none() && (s.merge() || s.tool == Tool::Convert) {
+            engine::warm_office(&s.files, s.target, &s.settings);
+        }
         s.same_sound = false;
         // Compress shows the size in the middle too.
         let ready = s.can_start() && s.setup.is_none() && (s.compress() || s.large || s.settings.on(Flag::Panel));
@@ -1856,6 +1859,8 @@ impl Ui {
         let window = self.main.0 as usize;
         std::thread::spawn(move || {
             setup::enter_worker_thread();
+            // An open LibreOffice holds its files.
+            engine::close_office();
             let app = setup::app_dir();
             let say = |step: &'static str, p: f32| tell(window, WM_PART, part as usize, News::Step(step, p));
             let done = if remove { parts::remove(part, &app) } else { parts::install(part, &app, &cancel, &say) };

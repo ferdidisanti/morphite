@@ -399,6 +399,30 @@ fn dispatch(job: &Job) -> Res<Option<String>> {
     }
 }
 
+/// Starts LibreOffice in the background if one of these files needs it. Without a target, they become a PDF.
+pub fn warm_office(files: &[PathBuf], to: Option<Fmt>, settings: &Settings) {
+    let e = engines_for(settings);
+    let pdf = to.is_none_or(|t| t.family == Family::Pdf);
+    let needs = |file: &PathBuf| match formats::detect(file) {
+        Some(f) if matches!(f.id, "md" | "html" | "txt") => !e.word && to.is_none_or(|t| t.family == Family::Word) && !(pdf && e.edge),
+        Some(f) => match f.family {
+            Family::Word => !e.word,
+            Family::Sheet => !e.excel,
+            Family::Slides => !e.powerpoint,
+            Family::Pdf => !e.word && to.is_some_and(|t| t.family == Family::Word),
+            _ => false,
+        },
+        None => false,
+    };
+    if e.libreoffice && files.iter().any(needs) {
+        office::warm();
+    }
+}
+
+pub fn close_office() {
+    office::close();
+}
+
 /// Converts a text document with the program that the user chose.
 fn document(job: &Job, src: &Path, out: &Path) -> Res<Option<String>> {
     if engines_for(job.settings).word { office::word(job, src, out) } else { office::libreoffice(job, src, out) }

@@ -354,7 +354,7 @@ Some details:
 - WAV to M4A uses Apple Lossless at "Highest".
 - The menu marks formats that always lose data, and the "Lossless" filter hides them.
 - Tables: CSV, TSV, JSON and new XLSX files treat each value as text, so leading zeros and long numbers survive.
-- Documents: LibreOffice does the conversion. You can choose Microsoft Office in Settings, Programs. If the chosen program is missing, the other one is used. Layout can change when one program reads the files of the other. PDF to DOCX rebuilds the document and can change its layout.
+- Documents: LibreOffice does the conversion. It starts in the background when you add a document that needs it, and stays open for two minutes after the last one, because each start takes seconds. The first start of all takes longer. You can choose Microsoft Office in Settings, Programs. If the chosen program is missing, the other one is used. Layout can change when one program reads the files of the other. PDF to DOCX rebuilds the document and can change its layout. Each page of the PDF starts a new page.
 - Word normally asks before it opens a PDF. The app turns that question off during the conversion and then restores your setting.
 
 ## Privacy
@@ -366,7 +366,7 @@ The programs that convert files are restricted too:
 - FFmpeg may only open local files.
 - Microsoft Edge prints Markdown, HTML and text to PDF with a blocked network and an empty temporary profile.
 - LibreOffice and Word receive HTML and Markdown with remote addresses removed.
-- LibreOffice runs with macros off and its network proxy set to a closed port. It uses its own settings folder in `%LOCALAPPDATA%\Morphite`, and the app deletes the list of opened files after each batch.
+- LibreOffice runs with macros off and its network proxy set to a closed port. It uses its own settings folder in `%LOCALAPPDATA%\Morphite`, and the app deletes the list of opened files when LibreOffice closes. The app talks to it through a named pipe on this PC and not through the network.
 
 The recent list stays in memory. It is saved to disk only if you turn that on in the settings.
 

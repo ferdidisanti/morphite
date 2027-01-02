@@ -31,6 +31,12 @@ fn set_axis(options: &mut Options, axis: Axis) -> bool {
 
 /// Starts what the arguments ask for: the window, the installer or a conversion.
 pub fn main() -> ExitCode {
+    let code = run();
+    engine::close_office();
+    code
+}
+
+fn run() -> ExitCode {
     let raw: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     if raw.first().is_some_and(|a| a == engine::archive::WORKER_FLAG) {
         return if engine::archive::worker(&raw[1..]) { ExitCode::SUCCESS } else { ExitCode::FAILURE };
