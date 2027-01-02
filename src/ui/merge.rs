@@ -4,6 +4,7 @@ use super::gfx::{Align::*, Canvas, Font::*, Rect, rect};
 use super::panel;
 use super::state::{Hit, Knob, State};
 use super::view::*;
+use crate::engine::media;
 use crate::engine::merge::Kind;
 use crate::formats::{Family, detect};
 use crate::settings::{Flag, Num, Settings};
@@ -14,6 +15,10 @@ enum Row {
     Slide(&'static str, Num),
     /// A switch with a line that says what it does, or nothing if the name is enough.
     Switch(&'static str, Flag, &'static str),
+    /// A slider whose stops have names: the value, the name and a number that the row does not need.
+    Stops(&'static str, Num, &'static [(i32, &'static str, u32)]),
+    /// The shape of a video, on a frame that the mouse pulls.
+    Shape(&'static str, Num),
     /// The pages on a sheet. The files decide the most.
     Sheet(&'static str, Num),
     /// The place of the page numbers, on a drawing of a page.
@@ -36,10 +41,10 @@ fn rows(s: &State, kind: Kind) -> Vec<Row> {
             list.push(Spots("Page numbers", Num::MergeNumbers));
         }
         Kind::Video => {
-            list.push(Pick("Size", Num::MergeFrame, &["First", "Largest", "720p", "1080p", "4K"]));
-            list.push(Pick("Shape", Num::MergeShape, &["First", "16:9", "9:16", "1:1", "4:5"]));
+            list.push(Stops("Size", Num::MergeFrame, &media::FRAMES));
+            list.push(Shape("Shape", Num::MergeShape));
             list.push(Pick("Videos of another shape", Num::MergeFill, &["Bars", "Blur", "Crop"]));
-            list.push(Pick("Frame rate", Num::MergeFps, &["First", "24", "30", "60"]));
+            list.push(Stops("Frame rate", Num::MergeFps, &media::RATES));
             list.push(Pick("Between videos", Num::MergeJoin, &["Cut", "Crossfade", "Black"]));
             if num(Num::MergeJoin) > 0 {
                 list.push(Slide("Fade length", Num::MergeCross));
@@ -79,7 +84,7 @@ fn rows(s: &State, kind: Kind) -> Vec<Row> {
 fn changed(s: &State, kind: Kind) -> bool {
     let first = Settings::default();
     rows(s, kind).iter().any(|row| match row {
-        Row::Pick(_, num, _) | Row::Cards(_, num, _) | Row::Slide(_, num) | Row::Sheet(_, num) | Row::Spots(_, num) => s.settings.num(*num) != first.num(*num),
+        Row::Pick(_, num, _) | Row::Cards(_, num, _) | Row::Stops(_, num, _) | Row::Shape(_, num) | Row::Slide(_, num) | Row::Sheet(_, num) | Row::Spots(_, num) => s.settings.num(*num) != first.num(*num),
         Row::Switch(_, flag, _) => s.settings.on(*flag) != first.on(*flag),
     })
 }
@@ -92,7 +97,7 @@ pub fn reset(s: &mut State) {
     while changed(s, kind) {
         for row in rows(s, kind) {
             match row {
-                Row::Pick(_, num, _) | Row::Cards(_, num, _) | Row::Slide(_, num) | Row::Sheet(_, num) | Row::Spots(_, num) => s.settings.set_num(num, first.num(num)),
+                Row::Pick(_, num, _) | Row::Cards(_, num, _) | Row::Stops(_, num, _) | Row::Shape(_, num) | Row::Slide(_, num) | Row::Sheet(_, num) | Row::Spots(_, num) => s.settings.set_num(num, first.num(num)),
                 Row::Switch(_, flag, _) => s.settings.set_flag(flag, first.on(flag)),
             }
         }
@@ -190,6 +195,81 @@ fn spots(c: &mut Canvas, hits: &mut Hits, x: f32, y: f32, w: f32, num: Num, now:
     page.h
 }
 
+/// The frame of the new video with the selected video in it, and a card for each shape. Returns the height.
+fn shapes(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, w: f32, num: Num) -> f32 {
+    const STAGE: f32 = 132.0;
+    const CARD: f32 = 42.0;
+    let now = s.settings.num(num);
+    let radius = small_radius(c);
+    let stage = rect(x, y, w, STAGE);
+    let hover = hits.add(stage, Hit::Slide(Knob::Shape));
+    let held = s.held.is_some_and(|h| h.0 == Knob::Shape);
+    c.fill(stage, radius, c.t.ink(0.045));
+    let (mx, my) = (stage.x + stage.w / 2.0, stage.y + stage.h / 2.0);
+    let fit = |ratio: f32, w: f32, h: f32| {
+        let w = w.min(h * ratio);
+        (w, w / ratio)
+    };
+    let boxed = |(w, h): (f32, f32)| rect((mx - w / 2.0).round(), (my - h / 2.0).round(), w.round(), h.round());
+    let own = s.merged_frame().map_or(16.0 / 9.0, |f| f.0.0 as f32 / f.0.1.max(1) as f32);
+    let (room_w, room_h) = (stage.w - 32.0, stage.h - 28.0);
+    // The other shapes stay visible while the mouse pulls the frame.
+    if hover || held {
+        for other in &media::SHAPES {
+            c.stroke(boxed(fit(other.2.0 as f32 / other.2.1 as f32, room_w, room_h)), 2.0, c.t.ink(0.07));
+        }
+    }
+    let frame = boxed(fit(media::shape_ratio(now).map_or(own, |r| r as f32), room_w, room_h));
+    c.fill(frame, 2.0, BLACK);
+    let picture = s.files.get(s.selected).and_then(|f| s.thumbs.get(f)).and_then(|t| t.1.as_ref());
+    if let Some(p) = picture {
+        let turn = s.part(s.selected).1;
+        let fill = s.settings.num(Num::MergeFill);
+        if fill > 0 && turn == 0 {
+            let k = (frame.w / p.w.max(1) as f32).max(frame.h / p.h.max(1) as f32);
+            let (pw, ph) = (p.w as f32 * k, p.h as f32 * k);
+            c.picture_part(p, rect(mx - pw / 2.0, my - ph / 2.0, pw, ph), frame, frame, 2.0);
+            if fill == 1 {
+                c.fill(frame, 2.0, BLACK.alpha(0.45));
+            }
+        }
+        if fill != 2 || turn != 0 {
+            c.rounded_picture(p, frame, 0.0, turn);
+        }
+    }
+    let line = if hover || held { c.t.accent.alpha(1.0) } else { c.t.ink(0.5) };
+    c.stroke(frame, 2.0, line);
+    for (gx, gy) in [(frame.x, frame.y), (frame.x + frame.w, frame.y), (frame.x, frame.y + frame.h), (frame.x + frame.w, frame.y + frame.h)] {
+        c.circle(gx, gy, 4.5, line);
+        c.circle(gx, gy, 3.0, WHITE);
+    }
+    // The first card has the shape of the first video.
+    let first = s.files.first().and_then(|f| s.facts.get(f)).filter(|f| f.ratio > 0.0).map_or(own, |f| if s.part(0).1 % 2 == 0 { f.ratio } else { 1.0 / f.ratio });
+    let all = std::iter::once((0, "First", first)).chain(media::SHAPES.iter().map(|m| (m.0, m.1, m.2.0 as f32 / m.2.1 as f32)));
+    let step = (w + 4.0) / 6.0;
+    for (i, (value, name, ratio)) in all.enumerate() {
+        let r = rect(x + (i % 6) as f32 * step, y + STAGE + 6.0 + (i / 6) as f32 * (CARD + 4.0), step - 4.0, CARD);
+        let on = value == now;
+        let hover = hits.add(r, Hit::Set(num, value));
+        c.fill(r, radius.min(6.0), if on { c.t.accent.alpha(0.2) } else { c.t.ink(if hover { 0.1 } else { 0.05 }) });
+        if on {
+            c.stroke(r, radius.min(6.0), c.t.accent.alpha(1.0));
+        }
+        let ink = c.t.ink(if on || hover { TEXT } else { DIM });
+        let (iw, ih) = fit(ratio, 20.0, 16.0);
+        c.stroke(rect(r.x + (r.w - iw) / 2.0, r.y + 13.0 - ih / 2.0, iw, ih), 1.5, ink);
+        c.text(name, rect(r.x, r.y + CARD - 19.0, r.w, 16.0), Regular, 10.5, Center, ink);
+    }
+    STAGE + 6.0 + 2.0 * CARD + 4.0
+}
+
+/// The shape for a mouse at this distance from the middle of the frame.
+pub fn shape_at(x: f32, y: f32) -> i32 {
+    let ratio = (x.abs().max(1.0) / y.abs().max(1.0)) as f64;
+    let far = |s: &(i32, &str, (u32, u32))| (ratio / (s.2.0 as f64 / s.2.1 as f64)).ln().abs();
+    media::SHAPES.iter().min_by(|a, b| far(a).total_cmp(&far(b))).map_or(0, |s| s.0)
+}
+
 /// Draws the part of the selected file and the options. Returns the end.
 pub fn options(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, mut y: f32, w: f32) -> f32 {
     let Some(kind) = s.merge_kind() else { return y };
@@ -248,6 +328,30 @@ pub fn options(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, mut y: f32, w
                 let steps = if range.step > 1 { range.steps() } else { 0 };
                 panel::slider(c, hits, s, rect(x + 8.0, y + 32.0, w - 16.0, 4.0), &[part], steps, Knob::Num(num));
                 y += 58.0;
+            }
+            Row::Stops(name, num, stops) => {
+                label(c, name, y);
+                let value = s.settings.num(num);
+                let at = stops.iter().position(|o| o.0 == value).unwrap_or(0);
+                // The words get the value that they lead to.
+                let more = match s.merged_frame() {
+                    Some(((w, h), _)) if num == Num::MergeFrame => format!(", {w} x {h}"),
+                    // MPEG-2 has no lower rates.
+                    Some((_, fps)) if num == Num::MergeFps && fps < 23.0 && s.target.is_some_and(|t| t.id == "mpg") => ", 30 in MPG".into(),
+                    Some((_, fps)) if stops[at].2 == 0 => format!(", {}", (fps * 100.0).round() / 100.0),
+                    _ => String::new(),
+                };
+                c.text(&format!("{}{more}", stops[at].1), rect(x + 80.0, y, w - 80.0, 22.0), Regular, 12.5, Right, c.t.ink(TEXT));
+                let last = stops.len() - 1;
+                panel::slider(c, hits, s, rect(x + 8.0, y + 32.0, w - 16.0, 4.0), &[at as f32 / last as f32], last as i32, Knob::Num(num));
+                y += 64.0;
+            }
+            Row::Shape(name, num) => {
+                label(c, name, y);
+                let value = s.settings.num(num);
+                let text = media::SHAPES.iter().find(|o| o.0 == value).map_or("As the first video", |o| o.1);
+                c.text(text, rect(x + 60.0, y, w - 60.0, 22.0), Regular, 12.5, Right, c.t.ink(TEXT));
+                y += 26.0 + shapes(c, s, hits, x, y + 26.0, w, num) + 14.0;
             }
             Row::Sheet(name, num) => {
                 label(c, name, y);
@@ -326,4 +430,15 @@ pub fn name_line(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect) {
     let hint = if s.files.is_empty() { "The name of the first file".into() } else { s.merge_name() };
     let x = r.x + 4.0 + from;
     field(c, s, hits, rect(x, r.y + 2.0, (end - x).max(60.0), 30.0), &s.name, &hint, Knob::Name);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_mouse_finds_the_nearest_shape() {
+        let name = |x, y| media::SHAPES.iter().find(|s| s.0 == shape_at(x, y)).unwrap().1;
+        assert_eq!([name(160.0, 90.0), name(-90.0, 160.0), name(50.0, -51.0), name(300.0, 0.0), name(0.0, 90.0), name(75.0, 100.0)], ["16:9", "9:16", "1:1", "21:9", "9:16", "3:4"]);
+    }
 }

@@ -20,9 +20,17 @@ pub fn want_pictures(s: &mut State) {
     let Some(file) = s.files.get(s.selected).cloned() else { return };
     let picture = detect(&file).is_some_and(has_picture);
     let mut wants = vec![];
+    if s.sounds() && !s.merge() && s.facts.contains_key(&file) && s.wave.as_ref().is_none_or(|w| w.0 != file) {
+        wants.push(Want::Wave(file.clone()));
+    }
+    // While the preview plays, its pictures come from the player.
+    if s.playing.is_some() {
+        return s.wants.splice(0..0, wants).for_each(drop);
+    }
     // The preview of a merge comes from its own thread.
     if picture && !s.merge() && s.facts.contains_key(&file) {
-        let place = s.place();
+        // The cover of a song is the same at every second.
+        let place = if s.sounds() { 0.0 } else { s.place() };
         if !s.before.as_ref().is_some_and(|b| b.0 == file && b.1 == place) {
             wants.push(Want::Shot(file, place, false));
         } else if s.need_full && shrunk(&s.before) && !loaded(&s.full[0], &file, place) {
@@ -70,12 +78,12 @@ pub fn preview_name(s: &State) -> String {
     }
 }
 
-/// The seconds and the pages that the slider of the preview goes through. Sound has none.
+/// The seconds and the pages that the slider of the preview goes through.
 fn lengths(s: &State) -> (f64, u32) {
     if s.merge() {
-        return s.draft.as_ref().map_or((0.0, 0), |d| (if d.loud.is_empty() { d.seconds } else { 0.0 }, d.pages));
+        return s.draft.as_ref().map_or((0.0, 0), |d| (d.seconds, d.pages));
     }
-    s.current_facts().map_or((0.0, 0), |f| (if f.ratio > 0.0 { f.seconds } else { 0.0 }, f.pages))
+    s.current_facts().map_or((0.0, 0), |f| (f.seconds, f.pages))
 }
 
 /// Draws the merged PDF as one long document, as a reader shows it. The large one has a zoom.
@@ -184,25 +192,39 @@ pub fn document(c: &mut Canvas, s: &mut State, hits: &mut Hits, view: Rect, larg
     s.scroll = Scroll { area: view, at, room, pages, wide, pad, page: current };
 }
 
-/// Draws the loudness of the merged sound. The part of the selected file has the accent color.
-fn wave(c: &mut Canvas, s: &State, r: Rect) {
-    let Some(d) = s.draft.as_ref().filter(|d| d.seconds > 0.0) else { return };
+/// Draws the loudness of a sound over time. The mouse goes to another place on it.
+/// The part that is over has the accent color. In a merge, that is the part of the selected file.
+fn wave(c: &mut Canvas, s: &State, hits: &mut Hits, view: Rect, all: &[f32], seconds: f64) {
+    if seconds <= 0.0 || all.is_empty() {
+        return;
+    }
+    let h = view.h.min(320.0);
+    let r = rect(view.x, view.y + (view.h - h) / 2.0, view.w, h);
     c.fill(r, small_radius(c), c.t.ink(0.04));
+    hits.add(r, Hit::Slide(Knob::Place));
     let inner = r.inset(8.0, 8.0);
-    let at = |second: f64| inner.x + inner.w * (second / d.seconds).clamp(0.0, 1.0) as f32;
-    let from = d.starts.get(s.selected).copied().unwrap_or(0.0);
-    let to = d.starts.get(s.selected + 1).copied().unwrap_or(d.seconds);
+    let at = |second: f64| inner.x + inner.w * (second / seconds).clamp(0.0, 1.0) as f32;
+    let place = s.place();
+    let starts = s.draft.as_ref().filter(|_| s.merge()).map_or(&[][..], |d| &d.starts);
+    let (from, to) = if starts.is_empty() {
+        (0.0, place)
+    } else {
+        (starts.get(s.selected).copied().unwrap_or(0.0), starts.get(s.selected + 1).copied().unwrap_or(seconds))
+    };
     let count = (inner.w / 3.0).floor().max(1.0) as usize;
     for i in 0..count {
-        let part = |i: usize| i * d.loud.len() / count;
-        let loud = d.loud[part(i)..part(i + 1).max(part(i) + 1).min(d.loud.len())].iter().fold(0.0f32, |a, b| a.max(*b));
-        let second = (i as f64 + 0.5) / count as f64 * d.seconds;
+        let part = |i: usize| (i * all.len() / count).min(all.len() - 1);
+        let loud = all[part(i)..part(i + 1).max(part(i) + 1).min(all.len())].iter().fold(0.0f32, |a, b| a.max(*b));
+        let second = (i as f64 + 0.5) / count as f64 * seconds;
         let h = (loud * inner.h).max(1.5);
         let color = if second >= from && second < to { c.t.accent.alpha(1.0) } else { c.t.ink(0.34) };
         c.fill(rect(inner.x + i as f32 * 3.0, inner.y + (inner.h - h) / 2.0, 2.0, h), 1.0, color);
     }
-    for start in d.starts.iter().skip(1) {
+    for start in starts.iter().skip(1) {
         c.fill(rect(at(*start) - 0.5, r.y + 3.0, 1.0, r.h - 6.0), 0.0, c.t.ink(0.3));
+    }
+    if place > 0.0 || s.playing.is_some() {
+        c.fill(rect(at(place) - 1.0, r.y + 3.0, 2.0, r.h - 6.0), 1.0, c.t.ink(TEXT));
     }
 }
 
@@ -215,8 +237,7 @@ fn shot(c: &mut Canvas, s: &mut State, hits: &mut Hits, view: Rect, large: bool)
             return c.paragraph(problem, view.inset(14.0, 12.0), if large { 14.0 } else { 12.0 }, c.t.status(WARM));
         }
         if !d.loud.is_empty() {
-            let h = view.h.min(320.0);
-            return wave(c, s, rect(view.x, view.y + (view.h - h) / 2.0, view.w, h));
+            return wave(c, s, hits, view, &d.loud, d.seconds);
         }
     }
     let mut lens = std::mem::take(&mut s.lens);
@@ -225,12 +246,15 @@ fn shot(c: &mut Canvas, s: &mut State, hits: &mut Hits, view: Rect, large: bool)
     }
     // The picture of a merge has no file yet.
     let current = s.before.as_ref().is_some_and(|b| if merge { b.0.as_os_str().is_empty() } else { Some(&b.0) == s.files.get(s.selected) });
-    let compare = s.can_compare();
-    let pictures = [sharpest(s, 0, large).filter(|_| current), sharpest(s, 1, large).filter(|_| compare)];
+    // The result has no picture for each moment, so only the file plays.
+    let playing = s.playing.as_ref();
+    let compare = s.can_compare() && playing.is_none();
+    let now = playing.and_then(|p| p.picture.as_ref()).or_else(|| sharpest(s, 0, large).filter(|_| current));
+    let pictures = [now, sharpest(s, 1, large).filter(|_| compare)];
     let Some(first) = pictures[0].or(pictures[1]) else {
         lens.arrange(view, view.w / view.h);
         s.lens = lens;
-        return no_picture(c, s, view, large);
+        return no_picture(c, s, hits, view, large);
     };
     lens.arrange(view, first.w as f32 / first.h.max(1) as f32);
     let (place, shown) = (lens.place, lens.shown);
@@ -294,8 +318,12 @@ fn shot(c: &mut Canvas, s: &mut State, hits: &mut Hits, view: Rect, large: bool)
     s.lens = lens;
 }
 
-fn no_picture(c: &mut Canvas, s: &State, r: Rect, large: bool) {
+fn no_picture(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect, large: bool) {
     let file = s.files.get(s.selected);
+    // A sound without a cover shows how loud it is.
+    if let Some((_, all)) = s.wave.as_ref().filter(|w| !s.merge() && !w.1.is_empty() && s.before.is_some() && Some(&w.0) == file) {
+        return wave(c, s, hits, r, all, s.play_length());
+    }
     let size = if large { 14.0 } else { 12.0 };
     if s.merge() {
         if !s.in_pages() {
@@ -337,6 +365,25 @@ pub fn place_slider(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, 
     slider(c, hits, s, rect(x + 8.0, y + 13.0, w - end_w - 74.0, 4.0), &[part as f32], steps, Knob::Place);
     34.0
 }
+
+/// The button that plays the preview. It has a square while it plays.
+pub fn play_button(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect) {
+    let on = s.playing.is_some();
+    let hover = hits.add(r, Hit::Play);
+    let k = if hover { 1.4 } else { 1.0 };
+    c.fill(r, small_radius(c), if on { c.t.accent.alpha(0.28 * k) } else { c.t.ink(0.075 * k) });
+    c.icon(if on { glyph::STOP } else { glyph::PLAY }, r, 12.0, c.t.ink(TEXT));
+}
+
+/// The loudspeaker and its slider, up to the right edge.
+pub fn volume(c: &mut Canvas, s: &State, hits: &mut Hits, right: f32, y: f32) {
+    let now = s.volume();
+    icon_button(c, hits, rect(right - VOLUME, y, 30.0, 28.0), if now == 0 { glyph::MUTE } else { glyph::VOLUME }, 14.0, Hit::Mute);
+    slider(c, hits, s, rect(right - VOLUME + 42.0, y + 12.0, VOLUME - 50.0, 4.0), &[now as f32 / 100.0], 0, Knob::Num(Num::Volume));
+}
+
+/// The width of both.
+pub const VOLUME: f32 = 116.0;
 
 /// A line with one or two round handles. `parts` are between 0 and 1.
 /// With a few steps it shows a mark for each stop, and the handle snaps to them.
@@ -426,12 +473,16 @@ pub fn details_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect, 
         title(c, &preview_name(s), y);
         y += 38.0;
         let ratio = facts.as_ref().map_or(1.5, |f| if f.ratio > 0.0 { f.ratio } else { 1.5 });
-        let picture = s.before.as_ref().and_then(|b| b.2.as_ref()).map_or(ratio, |b| b.small.w as f32 / b.small.h.max(1) as f32);
+        let first = s.files.first().and_then(|f| s.facts.get(f)).map_or(1.5, |f| if f.ratio > 0.0 { f.ratio } else { 1.5 });
+        // A sound with a cover shows the cover, and one without it shows how loud it is.
+        let cover = s.before.as_ref().is_some_and(|b| b.2.is_some());
         let h = match s.merge_kind().filter(|_| s.merge()) {
+            None if s.sounds() && !cover => 96.0,
             // The same height for every page, so that nothing below moves while an option changes.
             Some(Kind::Pages) => (all.h * 0.44).clamp(220.0, 480.0),
             Some(Kind::Audio) => 96.0,
-            Some(Kind::Video) => (w / picture).clamp(90.0, 236.0),
+            // It follows the first file and not the shape, so that nothing below moves while the shape changes.
+            Some(Kind::Video) => (w / first).clamp(w / 16.0 * 9.0, 236.0),
             None => (w / ratio).clamp(90.0, 190.0),
         };
         let r = rect(x, y, w, h.round());
@@ -457,14 +508,21 @@ pub fn details_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect, 
                 (s.lens, s.scroll) = kept;
             }
         }
-        if hover {
+        let seeks = s.sounds() && hits.hover == Hit::Slide(Knob::Place);
+        if hover || seeks {
             let spot = rect(r.x + r.w - 32.0, r.y + 6.0, 26.0, 26.0);
+            hits.add(spot, Hit::Large(true));
             c.fill(spot, 6.0, BLACK.alpha(0.6));
             c.icon(glyph::EXPAND, spot, 12.0, WHITE.alpha(0.95));
         }
         y += r.h + 6.0;
         // The merged PDF scrolls instead.
         y += if s.merge() && s.in_pages() { 6.0 } else { place_slider(c, s, hits, x, y, w) + 6.0 };
+        if s.play_length() > 0.0 {
+            play_button(c, s, hits, rect(x, y - 2.0, 44.0, 28.0));
+            volume(c, s, hits, x + w, y - 2.0);
+            y += 36.0;
+        }
     }
 
     // Methods.

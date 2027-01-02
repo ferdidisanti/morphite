@@ -1301,13 +1301,24 @@ fn zoom(c: &mut Canvas, s: &State, hits: &mut Hits, right: f32, y: f32) {
 
 /// The bar for one picture or a video: the place, if there is more than one, and the zoom.
 pub fn short_bar(c: &mut Canvas, s: &State, hits: &mut Hits, moves: bool) {
-    let zooms = ZOOM + 46.0;
-    let w = if moves { (c.w - 24.0).min(620.0) } else { zooms + 16.0 };
+    // A sound has nothing to enlarge.
+    let plays = moves && s.play_length() > 0.0;
+    let zooms = if plays && s.sounds() { -20.0 } else { ZOOM + 46.0 };
+    let w = if moves { (c.w - 24.0).min(if plays { 780.0 } else { 620.0 }) } else { zooms + 16.0 };
     let r = rect(((c.w - w) / 2.0).round(), c.h - HIGH - 10.0, w, HIGH);
     plate(c, hits, r);
     let y = r.y + 5.0;
     if moves {
-        panel::place_slider(c, s, hits, r.x + 12.0, y + 2.0, w - zooms - 42.0);
+        let (mut x, mut wide) = (r.x + 12.0, w - zooms - 42.0);
+        if plays {
+            panel::play_button(c, s, hits, rect(r.x + 7.0, y + 3.0, 36.0, 28.0));
+            (x, wide) = (x + 38.0, wide - 38.0 - panel::VOLUME - 8.0);
+            panel::volume(c, s, hits, x + wide + 8.0 + panel::VOLUME, y + 3.0);
+        }
+        panel::place_slider(c, s, hits, x, y + 2.0, wide);
+        if zooms < 0.0 {
+            return;
+        }
         c.fill(rect(r.x + w - zooms - 19.0, y + 8.0, 1.0, 18.0), 0.0, c.t.ink(0.14));
     }
     let fit = rect(r.x + w - 50.0, y + 3.0, 42.0, 28.0);

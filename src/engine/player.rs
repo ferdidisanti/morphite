@@ -1,0 +1,334 @@
+//! Plays a video or a sound in the preview. FFmpeg decodes it, and Windows plays the sound.
+//! The sound sets the time, and the pictures follow it. Without sound, a clock does that.
+
+use super::media::{self, What};
+use super::preview::Pixels;
+use super::process::{self, Group};
+use std::io::Read;
+use std::process::{Child, Command};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+use windows::Win32::Media::Audio::*;
+use windows::Win32::Media::{MMTIME, TIME_SAMPLES};
+
+/// Samples per second of the sound that FFmpeg gives to Windows.
+pub const RATE: usize = 48000;
+/// One block of sound has 30 milliseconds. A few of them wait at any time.
+const BLOCK: usize = RATE * 3 / 100;
+const BLOCKS: usize = 6;
+
+/// What to play, and from where to where in seconds.
+pub struct Ask {
+    pub what: What,
+    pub start: f64,
+    pub end: f64,
+    /// The longest side of the picture in pixels.
+    pub limit: u32,
+}
+
+/// What the player tells the window.
+pub enum Event {
+    /// There is a new picture or a new time.
+    Tick,
+    Ended,
+    Failed(String),
+}
+
+struct Clock {
+    base: f64,
+    at: Option<Instant>,
+    /// No sound corrects the time anymore.
+    free: bool,
+}
+
+struct Shared {
+    stop: AtomicBool,
+    volume: AtomicU32,
+    clock: Mutex<Clock>,
+    picture: Mutex<Option<Pixels>>,
+    /// The window knows about the picture but has not taken it.
+    told: AtomicBool,
+    /// The time of the last picture that FFmpeg gave.
+    seen: Mutex<Option<f64>>,
+    pictures_end: AtomicBool,
+    sound_ends: AtomicBool,
+    /// The FFmpeg processes. Without their groups they end at once.
+    groups: Mutex<Vec<Group>>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl Shared {
+    fn stopped(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
+    }
+
+    fn now(&self) -> f64 {
+        let c = lock(&self.clock);
+        let Some(at) = c.at else { return c.base };
+        let past = at.elapsed().as_secs_f64();
+        // The sound tells its place often. If it waits for something, the time waits too.
+        c.base + if c.free { past } else { past.min(0.1) }
+    }
+
+    fn set_clock(&self, base: f64, free: bool) {
+        *lock(&self.clock) = Clock { base, at: Some(Instant::now()), free };
+    }
+
+    fn spawn(&self, args: &[String]) -> Option<Child> {
+        let mut cmd: Command = process::command(process::ffmpeg()?);
+        cmd.args(["-hide_banner", "-v", "error", "-nostdin"]).args(args);
+        let (child, group) = process::stream(&mut cmd).ok()?;
+        let mut groups = lock(&self.groups);
+        if !self.stopped() {
+            groups.push(group);
+        }
+        Some(child)
+    }
+}
+
+/// Plays until its end, or until this goes away.
+pub struct Player(Arc<Shared>);
+
+impl Drop for Player {
+    fn drop(&mut self) {
+        self.0.stop.store(true, Ordering::Relaxed);
+        lock(&self.0.groups).clear();
+    }
+}
+
+impl Player {
+    /// `volume` goes from 0 to 100.
+    pub fn new(ask: Ask, volume: u32, tell: impl Fn(Event) + Send + 'static) -> Player {
+        let shared = Arc::new(Shared {
+            stop: AtomicBool::new(false),
+            volume: AtomicU32::new(volume),
+            clock: Mutex::new(Clock { base: ask.start, at: None, free: false }),
+            picture: Mutex::default(),
+            told: AtomicBool::new(false),
+            seen: Mutex::default(),
+            pictures_end: AtomicBool::new(false),
+            sound_ends: AtomicBool::new(false),
+            groups: Mutex::default(),
+        });
+        let player = Player(shared.clone());
+        std::thread::spawn(move || {
+            let result = play(&shared, &ask, &tell);
+            if !shared.stopped() {
+                tell(result.map_or_else(Event::Failed, |_| Event::Ended));
+            }
+            lock(&shared.groups).clear();
+        });
+        player
+    }
+
+    pub fn set_volume(&self, volume: u32) {
+        self.0.volume.store(volume, Ordering::Relaxed);
+    }
+
+    /// The second that plays now.
+    pub fn place(&self) -> f64 {
+        self.0.now()
+    }
+
+    /// The newest picture, if the window does not have it yet.
+    pub fn picture(&self) -> Option<Pixels> {
+        self.0.told.store(false, Ordering::Relaxed);
+        lock(&self.0.picture).take()
+    }
+}
+
+fn play(s: &Arc<Shared>, ask: &Ask, tell: &dyn Fn(Event)) -> super::Res<()> {
+    let film = media::film(&ask.what, ask.start, ask.end, ask.limit, &s.stop)?;
+    let has_pictures = film.pictures.is_some();
+    let has_sound = film.sound.is_some();
+    let sound = film.sound.map(|args| {
+        let (s, start) = (s.clone(), ask.start);
+        std::thread::spawn(move || {
+            sound(&s, &args, start, has_pictures);
+            // The rest of the pictures follows a clock.
+            let now = s.now();
+            s.set_clock(now, true);
+            s.sound_ends.store(true, Ordering::Relaxed);
+        })
+    });
+    if !has_sound {
+        s.sound_ends.store(true, Ordering::Relaxed);
+    }
+    let mut shown = false;
+    if let Some(p) = film.pictures {
+        shown = pictures(s, &p.args, p.size, p.fps, ask.start, has_sound, tell);
+        s.pictures_end.store(true, Ordering::Relaxed);
+    }
+    while !s.stopped() && !s.sound_ends.load(Ordering::Relaxed) {
+        std::thread::sleep(Duration::from_millis(30));
+        tell(Event::Tick);
+    }
+    if let Some(sound) = sound {
+        let _ = sound.join();
+    }
+    if has_pictures && !shown && !s.stopped() { Err("Cannot play this file".into()) } else { Ok(()) }
+}
+
+/// Shows each picture at its time. Returns true if there was one.
+fn pictures(s: &Shared, args: &[String], (w, h): (u32, u32), fps: f64, start: f64, has_sound: bool, tell: &dyn Fn(Event)) -> bool {
+    let Some(mut out) = s.spawn(args).and_then(|mut c| c.stdout.take()) else { return false };
+    let mut bytes = vec![0u8; (w * h * 4) as usize];
+    let mut count = 0u64;
+    while out.read_exact(&mut bytes).is_ok() && !s.stopped() {
+        let time = start + count as f64 / fps;
+        *lock(&s.seen) = Some(time);
+        if count == 0 && !has_sound {
+            s.set_clock(start, true);
+        }
+        count += 1;
+        let pixels = bytes.as_chunks::<4>().0.iter().map(|p| u32::from_le_bytes(*p) | 0xFF00_0000).collect();
+        loop {
+            let early = time - s.now();
+            if early <= 0.0 || s.stopped() {
+                // On a slow computer the clock waits for the pictures.
+                if early < -0.1 && !has_sound {
+                    s.set_clock(time, true);
+                }
+                break;
+            }
+            std::thread::sleep(Duration::from_secs_f64(early.min(0.01)));
+        }
+        *lock(&s.picture) = Some(Pixels { w, h, pixels });
+        // The window can lose a message, so now and then it gets another one.
+        if !s.told.swap(true, Ordering::Relaxed) || count % 15 == 0 {
+            tell(Event::Tick);
+        }
+    }
+    count > 0
+}
+
+/// The strength of the samples. The ear hears half the volume at about a quarter of the strength.
+fn strength(volume: u32) -> f32 {
+    let v = volume.min(100) as f32 / 100.0;
+    v * v
+}
+
+/// Plays the sound that FFmpeg gives. Returns at its end, or if Windows has no speakers.
+fn sound(s: &Shared, args: &[String], start: f64, has_pictures: bool) {
+    let Some(mut out) = s.spawn(args).and_then(|mut c| c.stdout.take()) else { return };
+    let format = WAVEFORMATEX {
+        wFormatTag: WAVE_FORMAT_PCM as u16,
+        nChannels: 2,
+        nSamplesPerSec: RATE as u32,
+        nAvgBytesPerSec: RATE as u32 * 4,
+        nBlockAlign: 4,
+        wBitsPerSample: 16,
+        cbSize: 0,
+    };
+    // Both have their first part before anything starts.
+    let mut bytes = vec![0u8; BLOCK * 4];
+    let mut length = fill(&mut out, &mut bytes);
+    let ready = |time: f64| {
+        !has_pictures || s.pictures_end.load(Ordering::Relaxed) || lock(&s.seen).is_some_and(|seen| time <= seen + 0.3)
+    };
+    while !ready(start) && !s.stopped() {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    if length == 0 || s.stopped() {
+        return;
+    }
+    let size = size_of::<WAVEHDR>() as u32;
+    unsafe {
+        let mut device = HWAVEOUT::default();
+        if waveOutOpen(Some(&mut device), WAVE_MAPPER, &format, None, None, CALLBACK_NULL) != 0 {
+            return;
+        }
+        // Windows keeps the addresses of these until the end.
+        let mut samples = vec![vec![0i16; BLOCK * 2]; BLOCKS];
+        let mut heads = vec![WAVEHDR::default(); BLOCKS];
+        for (head, data) in heads.iter_mut().zip(&mut samples) {
+            head.lpData = windows::core::PSTR(data.as_mut_ptr().cast());
+            head.dwBufferLength = (BLOCK * 4) as u32;
+            waveOutPrepareHeader(device, head, size);
+            head.dwFlags |= WHDR_DONE;
+        }
+        let heads = heads.as_mut_ptr();
+        let mut next = 0;
+        let mut written = 0usize;
+        let mut started = false;
+        while !s.stopped() {
+            if started {
+                let mut time = MMTIME { wType: TIME_SAMPLES, ..Default::default() };
+                waveOutGetPosition(device, &mut time, size_of::<MMTIME>() as u32);
+                let played = if time.wType == TIME_SAMPLES { time.u.sample } else { time.u.cb / 4 } as usize;
+                s.set_clock(start + played.min(written) as f64 / RATE as f64, false);
+                if length == 0 && played >= written {
+                    break;
+                }
+            }
+            let head = heads.add(next % BLOCKS);
+            let free = std::ptr::read_volatile(&raw const (*head).dwFlags) & WHDR_DONE != 0;
+            if length == 0 || !free || !ready(start + written as f64 / RATE as f64) {
+                std::thread::sleep(Duration::from_millis(5));
+                continue;
+            }
+            let k = strength(s.volume.load(Ordering::Relaxed));
+            bytes[length..].fill(0);
+            let data = &mut samples[next % BLOCKS];
+            for (to, from) in data.iter_mut().zip(bytes.as_chunks::<2>().0) {
+                *to = (i16::from_le_bytes(*from) as f32 * k) as i16;
+            }
+            (*head).dwFlags &= !WHDR_DONE;
+            if waveOutWrite(device, head, size) != 0 {
+                break;
+            }
+            if !started {
+                s.set_clock(start, false);
+                started = true;
+            }
+            written += BLOCK;
+            next += 1;
+            length = fill(&mut out, &mut bytes);
+        }
+        waveOutReset(device);
+        for i in 0..BLOCKS {
+            waveOutUnprepareHeader(device, heads.add(i), size);
+        }
+        waveOutClose(device);
+    }
+}
+
+/// Reads until `to` is full or the stream ends. Returns the number of bytes.
+fn fill(from: &mut impl Read, to: &mut [u8]) -> usize {
+    let mut at = 0;
+    while at < to.len() {
+        match from.read(&mut to[at..]) {
+            Ok(n) if n > 0 => at += n,
+            _ => break,
+        }
+    }
+    at / 4 * 4
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn volume_ends_at_the_original() {
+        assert_eq!((strength(0), strength(50), strength(100), strength(200)), (0.0, 0.25, 1.0, 1.0));
+    }
+
+    #[test]
+    fn fills_from_short_reads() {
+        struct Drops(usize);
+        impl Read for Drops {
+            fn read(&mut self, to: &mut [u8]) -> std::io::Result<usize> {
+                let n = self.0.min(3).min(to.len());
+                self.0 -= n;
+                Ok(n)
+            }
+        }
+        assert_eq!(fill(&mut Drops(100), &mut [0; 16]), 16);
+        assert_eq!(fill(&mut Drops(10), &mut [0; 16]), 8);
+    }
+}

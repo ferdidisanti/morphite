@@ -10,6 +10,7 @@ pub enum Action {
     Convert,
     Cancel,
     Preview,
+    Play,
     Previous,
     Next,
     Remove,
@@ -68,12 +69,13 @@ const DIGIT_1: u16 = 0x31;
 const PLUS: u16 = 0xBB;
 const MINUS: u16 = 0xBD;
 
-pub const ACTIONS: [Entry; 22] = [
+pub const ACTIONS: [Entry; 23] = [
     entry(Action::ChooseFiles, "key_files", "Choose files", ctrl(b'O' as u16)),
     entry(Action::ChooseTarget, "key_target", "Choose the target format", ctrl(b'K' as u16)),
     entry(Action::Convert, "key_convert", "Start", plain(0x0D)),
     entry(Action::Cancel, "key_cancel", "Cancel the work", plain(0x1B)),
     entry(Action::Preview, "key_preview", "Large preview", plain(0x20)),
+    entry(Action::Play, "key_play", "Play or stop the preview", plain(b'K' as u16)),
     entry(Action::Previous, "key_previous", "Select the previous file", plain(0x25)),
     entry(Action::Next, "key_next", "Select the next file", plain(0x27)),
     entry(Action::Remove, "key_remove", "Take the selected file off the list", plain(0x2E)),

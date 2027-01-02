@@ -186,8 +186,7 @@ impl Desk {
                 Ok(Drawn { look: Look::Picture(pixels(shot.picture)), place: shot.place, pages: 0, seconds: shot.seconds, starts: shot.starts, sizes: vec![], cells: vec![], puts: vec![], content: 0, limit: ask.limit })
             }
             Some(Kind::Audio) => {
-                let work = self.job_dir()?;
-                let (loud, seconds, starts) = self.reel.sound(&ask.items, &ask.settings, &work, cancel)?;
+                let (loud, seconds, starts) = self.reel.sound(&ask.items, &ask.settings, cancel)?;
                 Ok(Drawn { look: Look::Sound(loud), place: 0.0, pages: 0, seconds, starts, sizes: vec![], cells: vec![], puts: vec![], content: 0, limit: ask.limit })
             }
             None => Err("No preview for these files".into()),

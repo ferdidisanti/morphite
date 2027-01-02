@@ -11,7 +11,9 @@ mod view;
 
 use crate::engine::draft::{Ask, At, Drafts, Drawn, Look as Drawing};
 use crate::engine::options::{Control, Options};
+use crate::engine::media::What;
 use crate::engine::parts::{self, Part};
+use crate::engine::player::{self, Player};
 use crate::engine::preview::{self, Guess};
 use crate::engine::{self, Event, setup};
 use crate::formats::{FORMATS, Family, Fmt, can_shrink, detect};
@@ -76,6 +78,8 @@ const WM_FULL: u32 = WM_APP + 9;
 const WM_FRAME: u32 = WM_APP + 10;
 /// A thread drew the preview of a merge. `lparam` is a boxed result.
 const WM_DRAFT: u32 = WM_APP + 11;
+/// Sent by the player. `wparam` is the number of the playback. `lparam` owns a boxed `player::Event`.
+const WM_PLAY: u32 = WM_APP + 12;
 
 /// What a thread that installs or deletes something reports.
 enum News {
@@ -123,6 +127,11 @@ struct Ui {
     frame_request: (usize, f64),
     loader: Loader,
     drafts: Drafts,
+    /// The player with what it plays, and the number of the last one.
+    player: Option<(Player, Played)>,
+    play_id: usize,
+    /// The preview plays again after the mouse lets its slider go.
+    resume: bool,
     /// What the preview of the merge shows or waits for, and its number. Older numbers than `draft_from` are for other files.
     drafted: Option<Wish>,
     draft_id: usize,
@@ -142,6 +151,9 @@ struct Ui {
     /// The size of the files in the running batch.
     before: u64,
 }
+
+/// What plays: the files, the options that change it, and then the selected file and the longest side of the picture.
+type Played = (Vec<engine::merge::Item>, Vec<i32>, (usize, u32));
 
 /// Everything that changes the preview of a merge: the files, the options, the place, and the size of the picture.
 type Wish = (Vec<engine::merge::Item>, Vec<i32>, At, u32);
@@ -269,6 +281,9 @@ pub fn run(mode: Mode) -> Result<()> {
             frame_request: (usize::MAX, -1.0),
             loader: Loader::default(),
             drafts: Drafts::default(),
+            player: None,
+            play_id: 0,
+            resume: false,
             drafted: None,
             draft_id: 0,
             draft_from: 0,
@@ -499,6 +514,7 @@ impl Ui {
         self.full_result();
         self.video_after();
         self.draft_now();
+        self.check_player();
         self.loader.want(wants, move |want, got| unsafe {
             let raw = Box::into_raw(Box::new((want, got)));
             if PostMessageW(Some(HWND(window as _)), WM_LOADED, WPARAM(0), LPARAM(raw as isize)).is_err() {
@@ -526,6 +542,7 @@ impl Ui {
             (Want::Full(path, place, after), Got::Full(picture)) if s.large => {
                 s.full[after as usize] = Some((path, place, picture));
             }
+            (Want::Wave(path), Got::Wave(all)) if s.files.get(s.selected) == Some(&path) => s.wave = Some((path, all)),
             _ => {}
         }
         redraw(self.main);
@@ -586,7 +603,8 @@ impl Ui {
         if s.running.is_some() || !(s.details_shown || s.large || pages) {
             return;
         }
-        let mut at = s.chosen_place.map_or(At::File(s.selected), At::Place);
+        // The picture of a sound is the same at every place.
+        let mut at = if s.sounds() { At::Place(0.0) } else { s.chosen_place.map_or(At::File(s.selected), At::Place) };
         let nums = MERGE_NUMS.iter().map(|n| s.settings.num(*n));
         let options: Vec<i32> = nums.chain(MERGE_FLAGS.iter().map(|f| s.settings.on(*f) as i32)).chain([s.settings.num(Num::Office)]).collect();
         // More pixels for the zoom of a video.
@@ -719,7 +737,7 @@ impl Ui {
         let Some(file) = s.files.get(s.selected).cloned() else { return };
         let video = |f: Option<Fmt>| f.is_some_and(|f| f.family == Family::Video);
         let ready = matches!(s.expected, Expected::About(_)) && s.last.is_none() && s.running.is_none() && self.drag.is_none();
-        if !ready || !video(detect(&file)) || !s.can_compare() {
+        if !ready || !video(detect(&file)) || !s.can_compare() || s.playing.is_some() {
             return;
         }
         let place = s.place();
@@ -757,6 +775,121 @@ impl Ui {
         if request == self.guess.0 && self.state.large {
             self.state.full[1] = Some((PathBuf::new(), 0.0, guess.and_then(|g| g.after)));
             redraw(self.main);
+        }
+    }
+
+    /// What the preview would play now.
+    fn played(&self) -> Option<Played> {
+        let s = &self.state;
+        if s.play_length() <= 0.0 || s.running.is_some() || !(s.details_shown || s.large) {
+            return None;
+        }
+        let limit = if s.large { 1280 } else { 640 };
+        if s.merge() {
+            let nums = MERGE_NUMS.iter().map(|n| s.settings.num(*n));
+            // The quality does not show in the preview.
+            let nums = nums.zip(MERGE_NUMS).filter(|n| n.1 != Num::MergeQuality).map(|n| n.0);
+            let options = nums.chain(MERGE_FLAGS.iter().map(|f| s.settings.on(*f) as i32)).collect();
+            return Some((s.merge_items(), options, (s.selected, limit)));
+        }
+        let item = engine::merge::Item { path: s.files.get(s.selected)?.clone(), ..Default::default() };
+        let range = s.options.range.map_or(vec![], |(a, b)| vec![(a * 1000.0) as i32, (b * 1000.0) as i32]);
+        Some((vec![item], range, (0, limit)))
+    }
+
+    /// Plays from the place of the preview. At the end, it starts again.
+    fn play(&mut self) {
+        let Some(played) = self.played() else { return };
+        self.stop_player();
+        let s = &mut self.state;
+        let length = s.play_length();
+        let (mut first, mut end) = (0.0, length);
+        let mut place = match s.chosen_place {
+            Some(_) => s.place(),
+            // The still picture of a merge is a little after the start of its file.
+            None if s.merge() => s.draft.as_ref().and_then(|d| d.starts.get(s.selected).copied()).unwrap_or(0.0),
+            None => 0.0,
+        };
+        if let Some((a, b)) = s.options.range.filter(|_| !s.merge()) {
+            (first, end) = (a, b.min(length));
+            place = place.max(a);
+        }
+        if place > end - 0.3 {
+            place = first;
+        }
+        let what = if s.merge() { What::Merge(played.0.clone(), s.settings.clone()) } else { What::File(played.0[0].path.clone()) };
+        s.playing = Some(state::Playing { place, picture: None });
+        self.play_id += 1;
+        let (window, id) = (self.main.0 as usize, self.play_id);
+        let ask = player::Ask { what, start: place, end, limit: played.2.1 };
+        let player = Player::new(ask, s.volume(), move |event| unsafe {
+            let raw = Box::into_raw(Box::new(event));
+            if PostMessageW(Some(HWND(window as _)), WM_PLAY, WPARAM(id), LPARAM(raw as isize)).is_err() {
+                drop(Box::from_raw(raw));
+            }
+        });
+        self.player = Some((player, played));
+        redraw(self.main);
+    }
+
+    /// Stops and keeps the last picture until the still one is ready. Returns false if nothing played.
+    fn stop_player(&mut self) -> bool {
+        let Some((_, played)) = self.player.take() else { return false };
+        redraw(self.main);
+        let s = &mut self.state;
+        let Some(playing) = s.playing.take() else { return true };
+        // The user can have another file by now.
+        let same = if s.merge() { played.0 == s.merge_items() && played.2.0 == s.selected } else { s.files.get(s.selected) == played.0.first().map(|i| &i.path) };
+        if same {
+            s.chosen_place = Some((playing.place * 10.0).round() / 10.0).map(|p| p.min((s.play_length() - 0.1).max(0.0)));
+            if let Some(picture) = playing.picture {
+                let path = if s.merge() { PathBuf::new() } else { played.0[0].path.clone() };
+                s.before = Some((path, -1.0, Some(Shot::new(picture))));
+            }
+        }
+        true
+    }
+
+    /// Stops the player if its file is gone. Another size or another selected file only starts it again.
+    fn check_player(&mut self) {
+        let Some((_, played)) = &self.player else { return };
+        let now = self.played();
+        if now.as_ref() == Some(played) {
+            return;
+        }
+        let again = now.is_some_and(|n| n.0 == played.0 && n.1 == played.1);
+        self.stop_player();
+        if again {
+            self.play();
+        }
+    }
+
+    fn player_says(&mut self, id: usize, event: player::Event) {
+        let Some((player, _)) = self.player.as_ref().filter(|_| id == self.play_id) else { return };
+        match event {
+            player::Event::Tick => {
+                let picture = player.picture();
+                let place = player.place();
+                let length = self.state.play_length();
+                if let Some(p) = &mut self.state.playing {
+                    p.place = place.min(length);
+                    p.picture = picture.or(p.picture.take());
+                }
+                redraw(self.main);
+            }
+            player::Event::Ended => {
+                if let Some(p) = &mut self.state.playing {
+                    p.place = f64::MAX;
+                }
+                let end = self.state.options.range.filter(|_| !self.state.merge()).map_or(f64::MAX, |r| r.1);
+                self.stop_player();
+                let s = &mut self.state;
+                s.chosen_place = s.chosen_place.map(|p| p.min((end - 0.1).max(0.0)));
+            }
+            player::Event::Failed(e) => {
+                self.stop_player();
+                self.state.status = Status::Failed(e);
+            }
         }
     }
 
@@ -1369,7 +1502,7 @@ impl Ui {
             Knob::Place => panel::precise(s.place()),
             Knob::Zoom => s.shown_zoom().round().to_string(),
             Knob::Dial(d) => ((s.dial(d) * 10.0).round() / 10.0).to_string(),
-            Knob::Split | Knob::Pan | Knob::Ink | Knob::Pages | Knob::Options | Knob::Edge(_) => return,
+            Knob::Split | Knob::Pan | Knob::Ink | Knob::Shape | Knob::Pages | Knob::Options | Knob::Edge(_) => return,
         };
         s.edit = Some(Edit { knob, end, text, fresh: true });
         s.caret = true;
@@ -1402,6 +1535,8 @@ impl Ui {
         let unit = edit.text.chars().find(|c| c.is_ascii_alphabetic()).map(|c| c.to_ascii_lowercase());
         let digits: String = edit.text.chars().filter(|c| !c.is_ascii_alphabetic()).collect();
         let Some(value) = parse_number(&digits).filter(|_| !edit.fresh) else { return };
+        // The preview goes on from the new place.
+        let plays = edit.knob == Knob::Place && self.stop_player();
         let s = &mut self.state;
         let whole = value.round().clamp(0.0, 1e6);
         let (first, last) = s.range_ends();
@@ -1448,7 +1583,10 @@ impl Ui {
             Knob::Place => s.chosen_place = Some(value.clamp(first, (last - 0.1).max(0.0))),
             Knob::Zoom => s.zoom_look(s.lens.zoom * value as f32 / s.shown_zoom().max(0.1), None),
             Knob::Dial(d) => s.set_dial(d, value as f32),
-            Knob::Split | Knob::Pan | Knob::Ink | Knob::Pages | Knob::Options | Knob::Edge(_) | Knob::Name | Knob::Part => {}
+            Knob::Split | Knob::Pan | Knob::Ink | Knob::Shape | Knob::Pages | Knob::Options | Knob::Edge(_) | Knob::Name | Knob::Part => {}
+        }
+        if plays {
+            self.play();
         }
     }
 
@@ -1526,6 +1664,10 @@ impl Ui {
             }
             _ => {}
         }
+        if knob == Knob::Shape {
+            s.held = Some((knob, 0.0));
+            return s.settings.set_num(Num::MergeShape, merge::shape_at(x - r.x - r.w / 2.0, y - r.y - r.h / 2.0));
+        }
         // The area is 8 wider than the track on both sides.
         let part = ((x - r.x - 8.0) / (r.w - 16.0)).clamp(0.0, 1.0);
         s.held = Some((knob, part));
@@ -1537,9 +1679,11 @@ impl Ui {
             Knob::Num(num) => {
                 let range = num.range();
                 let mut value = range.min + (part * range.steps() as f32).round() as i32 * range.step;
-                if num == Num::MergeSheet {
-                    let stops = s.sheet_stops();
-                    value = stops[(part * (stops.len() - 1) as f32).round() as usize] as i32;
+                if let Some(stops) = s.num_stops(num) {
+                    value = stops[(part * (stops.len() - 1) as f32).round() as usize];
+                }
+                if num == Num::Volume {
+                    s.settings.set_flag(Flag::Muted, value == 0);
                 }
                 if num == Num::Zoom {
                     // Applied later. Now it would move the slider away from the mouse.
@@ -1548,6 +1692,7 @@ impl Ui {
                     s.settings.set_num(num, value);
                     self.apply();
                 }
+                self.set_volume();
             }
             Knob::Option(Control::Range) => {
                 let end = s.held_end;
@@ -1564,7 +1709,13 @@ impl Ui {
             Knob::Place => s.chosen_place = Some(if pages { place - 1.0 } else { place.min((last - 0.1).max(0.0)) }),
             Knob::Zoom => s.zoom_look(MAX_LENS.powf(part), None),
             Knob::Dial(d) => s.slide_dial(d, part),
-            Knob::Split | Knob::Pan | Knob::Ink | Knob::Pages | Knob::Options | Knob::Edge(_) | Knob::Name | Knob::Part => {}
+            Knob::Split | Knob::Pan | Knob::Ink | Knob::Shape | Knob::Pages | Knob::Options | Knob::Edge(_) | Knob::Name | Knob::Part => {}
+        }
+    }
+
+    fn set_volume(&self) {
+        if let Some((player, _)) = &self.player {
+            player.set_volume(self.state.volume());
         }
     }
 
@@ -1582,6 +1733,11 @@ impl Ui {
                 self.save_settings();
                 self.number_changed(num);
             }
+            Knob::Shape => {
+                self.save_settings();
+                self.number_changed(Num::MergeShape);
+            }
+            Knob::Place if std::mem::take(&mut self.resume) => self.play(),
             Knob::Ink => self.state.drop_ink(),
             // A click next to the pages goes back to the files.
             Knob::Pan if std::mem::take(&mut self.state.editor.blank) => self.show_large(false),
@@ -1690,7 +1846,11 @@ impl Ui {
             }
         }
         let hit = if knob == Knob::Pan { Hit::Look } else { Hit::Slide(knob) };
-        self.drag = self.areas[0].iter().rev().find(|a| a.1 == hit).map(|a| (knob, a.0));
+        let (x, y) = self.point(lparam);
+        self.drag = self.areas[0].iter().rev().find(|a| a.1 == hit && a.0.contains(x, y)).map(|a| (knob, a.0));
+        if knob == Knob::Place {
+            self.resume = self.stop_player();
+        }
         self.old_options = self.state.options;
         self.pan = (self.point(lparam), self.state.lens.center, self.state.scroll.at);
         self.state.held_end = false;
@@ -1777,6 +1937,20 @@ impl Ui {
             Hit::Found(i) => self.open_found(i),
             Hit::New => self.new_conversion(),
             Hit::Large(on) => self.show_large(on),
+            Hit::Play if self.player.is_some() => {
+                self.stop_player();
+            }
+            Hit::Play => self.play(),
+            Hit::Mute => {
+                let set = &mut self.state.settings;
+                let silent = set.on(Flag::Muted) || set.num(Num::Volume) == 0;
+                set.set_flag(Flag::Muted, !silent);
+                if silent && set.num(Num::Volume) == 0 {
+                    set.set_num(Num::Volume, Settings::default().num(Num::Volume));
+                }
+                self.save_settings();
+                self.set_volume();
+            }
             Hit::Step(step) => self.step_file(step),
             Hit::Recent(i) => {
                 let path = self.state.recent.get(i).map(|r| r.path.clone())?;
@@ -2156,6 +2330,7 @@ impl Ui {
             Action::ChooseTarget if !self.state.compress() => self.show_menu(MenuKind::Target),
             Action::Convert if free => self.start(),
             Action::Cancel => self.stop(),
+            Action::Play if free => return self.click(0, Hit::Play),
             Action::Preview if free => self.show_large(!self.state.large),
             Action::Previous if free => self.step_file(-1),
             Action::Next if free => self.step_file(1),
@@ -2992,6 +3167,11 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
             WM_FRAME => {
                 let guess = *Box::from_raw(lparam.0 as *mut Option<Guess>);
                 with(|ui| ui.got_frame(wparam.0, guess));
+                return LRESULT(0);
+            }
+            WM_PLAY => {
+                let event = *Box::from_raw(lparam.0 as *mut player::Event);
+                with(|ui| ui.player_says(wparam.0, event));
                 return LRESULT(0);
             }
             WM_DRAFT => {
