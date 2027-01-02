@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.6.2
+
+### Changed
+
+- Every conversion shows its sliders. A slider that cannot change anything is gray and says "Not available". Rest the mouse on it to see the reason.
+- "Keep each file under" now also works for HDR, EXR, TIFF, BMP, QOI, TGA and PPM, and for PDF pages that become pictures. Morphite makes the picture smaller until the file fits.
+
+### Removed
+
+- The "Balanced" stop and the measuring behind it. Morphite no longer does a second test conversion after you choose a picture format.
+- The `--preset` option of the command line. Use `--quality` or `--kbps` for smaller files.
+
+### Update from 0.6.1
+
+Your settings stay. Close Morphite, then run the installer or replace the old `morphite.exe`.
+
+Not tested yet: HEIC, camera RAW, PSD, RAR and password-protected files.
+
 ## 0.6.1
 
 ### Changed
