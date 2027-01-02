@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.48.2
+
+### Steady expected sizes
+
+- The expected size of a video no longer depends on how busy or warm the computer is. In 0.48.1, a busy computer could show another size for the same video, or show it much later.
+- For example, a real video of 5 minutes shows 215 MB before it becomes a WebM, in every test run. The finished file has 218 MB. The size appears after 3.0 to 3.4 seconds, or after 4.8 to 5.5 seconds while another program uses 8 threads.
+- Most of the test videos are within 5% of the real size. Files with a size limit can still be about 8% off.
+
+The expected size of an MP4 or MPG can appear up to 1 second later than in 0.48.1. For AV1 it takes about 2 seconds longer. If a computer needs more than 8 seconds, the estimate uses fewer parts of the video.
+
+The files that Morphite makes are the same as in 0.48.1. Only videos with a size limit can differ, because the expected size also chooses their quality.
+
+### Update from 0.48.1
+
+Your settings, your colors, your presets and your recent list stay. Close Morphite, then run the installer or replace the old `morphite.exe`.
+
+Not tested yet: real HEIC and camera RAW photos (only sample files with the same structure), PSD files from Photoshop, RAR and password-protected files.
+
 ## 0.48.1
 
 ### Better expected sizes
