@@ -108,6 +108,11 @@ pub fn command(program: impl AsRef<OsStr>) -> Command {
     c
 }
 
+/// For work that ends in a few seconds while the user waits. Otherwise a busy program could hold it up for long.
+pub fn soon(c: &mut Command) {
+    c.creation_flags(CREATE_NO_WINDOW.0);
+}
+
 /// A Windows job object. Closing it ends every process inside, also when this app crashes.
 pub struct Group(HANDLE);
 
