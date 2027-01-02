@@ -36,7 +36,6 @@ pub mod glyph {
     pub const DOWNLOAD: char = '\u{E896}';
     pub const WARNING: char = '\u{E7BA}';
     pub const DELETE: char = '\u{E74D}';
-    pub const EDIT: char = '\u{E70F}';
     pub const EXPORT: char = '\u{EDE1}';
     pub const FORWARD: char = '\u{E72A}';
     pub const EXPAND: char = '\u{E740}';
@@ -208,9 +207,9 @@ pub fn select_box(c: &mut Canvas, hits: &mut Hits, x: f32, y: f32, label: Option
     r
 }
 
-/// A round button in one color, with a sign before its text.
-pub fn pill(c: &mut Canvas, r: Rect, icon: Option<char>, text: &str, size: f32, fill: Color, ink: Color) {
-    c.fill(r, r.h / 2.0, fill);
+/// A button in one color, with a sign before its text.
+pub fn color_button(c: &mut Canvas, r: Rect, icon: Option<char>, text: &str, size: f32, fill: Color, ink: Color) {
+    c.fill(r, small_radius(c), fill);
     let Some(icon) = icon else { return c.text(text, r, Medium, size, Center, ink) };
     let wide = c.measure(text, Medium, size) + 2.0;
     let x = r.x + ((r.w - wide - 24.0) / 2.0).max(4.0);
@@ -230,11 +229,11 @@ pub fn list_button(c: &mut Canvas, hits: &mut Hits, x: f32, y: f32, icon: char, 
     let warm = c.ease_on(("list", hit), hover);
     // The one that takes files away warns with its color.
     let away = hit == Hit::ClearFiles;
-    let main = hit == Hit::Options;
+    let main = matches!(hit, Hit::Options | Hit::Large(_));
     let tint = if away { c.t.status(WARM) } else { c.t.accent.alpha(1.0) };
-    c.fill(r, 15.0, if main { tint.alpha(0.24 + 0.16 * warm) } else { tint.alpha(0.18 * warm) });
+    c.fill(r, small_radius(c), if main { tint.alpha(0.24 + 0.16 * warm) } else { tint.alpha(0.18 * warm) });
     if !main {
-        c.stroke(r, 15.0, c.t.ink(0.16).blend(tint.alpha(0.6), warm));
+        c.stroke(r, small_radius(c), c.t.ink(0.16).blend(tint.alpha(0.6), warm));
     }
     let ink = c.t.ink(if main { TEXT } else { DIM + (TEXT - DIM) * warm });
     let sign = if main { c.t.ink(TEXT) } else { ink.blend(tint, warm) };
@@ -563,7 +562,7 @@ fn main_button(c: &mut Canvas, hits: &mut Hits, right: f32, y: f32, text: &str, 
         (_, true) => c.t.accent.mix(c.t.ink, 0.15),
         _ => c.t.accent,
     };
-    c.fill(r, r.h / 2.0, fill);
+    c.fill(r, small_radius(c), fill);
     let ink = if ready { c.t.accent.contrast() } else { c.t.ink(FAINT) };
     c.text(text, r, Medium, 12.5, Center, ink);
     w

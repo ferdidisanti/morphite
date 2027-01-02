@@ -304,25 +304,29 @@ fn stage(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect) {
     }
 
     let y = r.y + r.h - ROW;
-    let mut end = r.x + r.w;
-    end -= list_width(c, "Clear");
-    list_button(c, hits, end, y + 2.0, glyph::DELETE, "Clear", Hit::ClearFiles);
-    end -= 8.0;
+    let (mut x, mut end) = (r.x, r.x + r.w);
+    // A narrow window has room for the signs only.
+    let names = if r.w > 440.0 || !s.paired() { ["Clear list", "Maximize"] } else { ["", ""] };
+    x += list_button(c, hits, x, y + 2.0, glyph::DELETE, names[0], Hit::ClearFiles) + 12.0;
     if !s.paired() {
         return;
     }
     let sound = s.sounds();
     if !sound {
-        icon_button(c, hits, rect(end - 34.0, y + 2.0, 34.0, 30.0), glyph::EXPAND, 13.0, Hit::Large(true));
-        end -= 42.0;
-        // In a narrow window the time or page matters more. The mouse wheel still zooms.
-        let slides = s.pair_lengths().is_some_and(|(seconds, pages)| seconds > 0.0 || pages > 1);
-        if !slides || r.w > 440.0 {
+        end -= list_width(c, names[1]);
+        list_button(c, hits, end, y + 2.0, glyph::EXPAND, names[1], Hit::Large(true));
+        end -= 12.0;
+        // In a narrow window the time, the page and the volume matter more. The mouse wheel still zooms.
+        let least = match s.pair_lengths() {
+            Some((seconds, _)) if seconds > 0.0 => 800.0,
+            Some((_, pages)) if pages > 1 => 440.0,
+            _ => 0.0,
+        };
+        if r.w > least {
             editor::zoom(c, s, hits, end, y);
             end -= editor::ZOOM + 14.0;
         }
     }
-    let mut x = r.x;
     if s.play_length() > 0.0 {
         panel::play_button(c, s, hits, rect(x, y + 3.0, 36.0, 28.0));
         x += 46.0;
