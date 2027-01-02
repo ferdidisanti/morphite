@@ -10,8 +10,7 @@ use super::loader::{FULL, LARGE, LEAF, Want};
 use super::state::{Expected, less, Full, Group, Hit, Knob, Loaded, Mark, PAGE_GAP, Scroll, State, detent, file_size};
 use super::view::*;
 use crate::engine::merge::Kind;
-use crate::engine::options::{Axis, Control, place_of};
-use super::state::quality_place;
+use crate::engine::options::Control;
 use crate::engine::preview::{Facts, Pixels, clock};
 use crate::formats::{Family, Fmt, detect};
 use crate::settings::{AUTO, Flag, Num, Paint};
@@ -543,7 +542,7 @@ pub fn details_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect, 
     if c.t.borders {
         c.fill(rect(all.x, all.y, 1.0, all.h), 0.0, c.t.ink(0.11));
     }
-    c.text(if s.compare() { "Details" } else { "Options" }, rect(all.x + 16.0, 8.0, 90.0, 28.0), Medium, 14.0, Left, c.t.ink(TEXT));
+    c.text("Details", rect(all.x + 16.0, 8.0, 90.0, 28.0), Medium, 14.0, Left, c.t.ink(TEXT));
     let mut area = rect(all.x, TITLE_HEIGHT, all.w, (all.h - TITLE_HEIGHT - covered).max(1.0));
     if presets::has_footer(s) {
         // It keeps its place below everything that scrolls, away from the options.
@@ -618,10 +617,10 @@ pub fn details_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect, 
             }
         }
         let seeks = s.sounds() && hits.hover == Hit::Slide(Knob::Place);
-        if hover || seeks {
+        if hover || seeks || !s.large {
             let spot = rect(r.x + r.w - 32.0, r.y + 6.0, 26.0, 26.0);
             hits.add(spot, Hit::Large(true));
-            c.fill(spot, 6.0, BLACK.alpha(0.6));
+            c.fill(spot, 6.0, BLACK.alpha(if hover || seeks { 0.7 } else { 0.5 }));
             c.icon(glyph::EXPAND, spot, 12.0, WHITE.alpha(0.95));
         }
         y += r.h + 6.0;
@@ -646,76 +645,8 @@ pub fn details_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect, 
         }
     }
 
-    // Methods.
-    let methods = if s.compress() { s.method_rows() } else { vec![] };
-    let names: Vec<_> = methods.iter().filter_map(|m| m.picks.iter().find(|p| p.on)).map(|p| p.name).collect();
-    if !methods.is_empty() && head(c, s, hits, x, &mut y, w, Group::Method, "Method", &names.join(", ")) {
-        for m in &methods {
-            let Some(now) = m.picks.iter().find(|p| p.on) else { continue };
-            c.text(m.name, rect(x, y, w, 22.0), Regular, 12.5, Left, c.t.ink(DIM + 0.15));
-            let color = if now.lossless { c.t.status(GREEN) } else { c.t.ink(FAINT + 0.08) };
-            if m.picks.len() == 1 {
-                // Nothing to choose.
-                c.text(now.name, rect(x + 60.0, y, w - 60.0, 22.0), Regular, 12.5, Right, c.t.ink(TEXT));
-                c.text(&now.note, rect(x, y + 20.0, w, 20.0), Regular, 12.0, Left, color);
-                y += 52.0;
-                continue;
-            }
-            let num = if let Hit::Set(num, _) = now.hit { num } else { Num::VideoCodec };
-            let kind = |i: usize, name: &str| match name {
-                _ if num != Num::VideoCodec => i,
-                "H.264" => 0,
-                "AV1" => 2,
-                _ => 1,
-            };
-            let items: Vec<_> = m.picks.iter().enumerate().map(|(i, p)| (kind(i, p.name), p.name, p.on, p.hit)).collect();
-            y += 26.0;
-            y += art::cards(c, hits, x, y, w, num, &items) + 5.0;
-            c.text(&now.note, rect(x, y, w, 20.0), Regular, 12.0, Left, color);
-            y += 32.0;
-        }
-    }
-
-    // Options. The bar holds the quality and the size of Convert.
-    let sliders = s.sliders();
-    for (group, title, list) in [
-        (Group::Picture, "Picture", &[Control::Side, Control::Fps, Control::Dpi][..]),
-        (Group::Sound, "Sound", &[Control::Kbps]),
-        (Group::Part, if s.in_pages() { "Pages" } else { "Part" }, &[Control::Range]),
-    ] {
-        let mine: Vec<_> = sliders.iter().filter(|o| list.contains(&o.0)).collect();
-        // A section where nothing works would only take room.
-        if mine.iter().all(|o| o.1.is_some()) {
-            continue;
-        }
-        let inside: Vec<_> = mine.iter().filter(|o| o.1.is_none()).map(|o| match (o.0, s.options.range) {
-            (Control::Range, None) => "All".into(),
-            (Control::Range, Some((a, b))) if s.in_pages() => format!("{a} to {b}"),
-            (Control::Range, Some((a, b))) => format!("{} to {}", precise(a), precise(b)),
-            (Control::Kbps, _) if !s.compress() && s.value(Control::Kbps) == 0 => "Highest".into(),
-            (control, _) => option_text(control, s.value(control)),
-        }).collect();
-        // "Original, Original" says it twice.
-        let inside = if inside.iter().all(|t| *t == inside[0]) { inside[0].clone() } else { inside.join(", ") };
-        if !head(c, s, hits, x, &mut y, w, group, title, &inside) {
-            continue;
-        }
-        for (control, reason) in mine {
-            y += match reason {
-                None => option(c, s, hits, *control, x, y, w),
-                Some(_) => off_slider(c, hits, *control, x, y, w),
-            };
-        }
-        y += 2.0;
-    }
-
-    if s.merge() {
-        let meta = facts.as_ref().and_then(|f| f.meta.clone());
-        y = super::merge::options(c, s, hits, x, y, w, |c, hits, y| metadata(c, s, hits, x, y, w, meta.as_ref()));
-    }
-
     let meta = facts.as_ref().and_then(|f| f.meta.clone());
-    if !s.merge() && file.is_some() && head(c, s, hits, x, &mut y, w, Group::File, "Hidden info", &metadata_note(s, meta.as_ref())) {
+    if file.is_some() && head(c, s, hits, x, &mut y, w, Group::File, "Hidden info", &metadata_note(s, meta.as_ref())) {
         y = metadata(c, s, hits, x, y, w, meta.as_ref());
     }
 
@@ -730,7 +661,7 @@ pub fn details_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect, 
         } else if s.compress() {
             "Add a file to see its preview and how small it gets."
         } else {
-            "Add a file to see its preview, its options and its details."
+            "Add a file to see its preview and its details."
         };
         c.paragraph(hint, rect(x, y, w, 60.0), 12.5, c.t.ink(FAINT));
         y += 63.0;
@@ -749,6 +680,9 @@ pub fn details_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect, 
     } else if result {
         y = result_rows(c, s, x, y, w, format, &facts);
     } else {
+        if s.merge() {
+            pair(c, &mut y, "Place", &format!("{} of {}", s.selected + 1, s.files.len()), ink);
+        }
         pair(c, &mut y, "Type", &format.kind(), ink);
         if let Some(q) = &facts.quality {
             pair(c, &mut y, "Quality", q, ink);
@@ -814,19 +748,6 @@ fn metadata_note(s: &State, meta: Option<&Vec<String>>) -> String {
     }
 }
 
-/// The value of an option as the panel shows it.
-fn option_text(control: Control, now: u32) -> String {
-    match control {
-        Control::Kbps if now == 0 => "Auto".into(),
-        Control::Limit | Control::Goal if now == 0 => "Off".into(),
-        _ if now == 0 => "Original".into(),
-        Control::Side => format!("{now} px"),
-        Control::Kbps => format!("{now} kbps"),
-        Control::Limit => format!("{now} MB"),
-        _ => now.to_string(),
-    }
-}
-
 /// Ends the drawing of the panel and keeps its scroll position inside its content.
 fn finish_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect, top: f32, y: f32) {
     hits.range = None;
@@ -878,8 +799,6 @@ fn width_of(value: &str) -> Option<f64> {
 fn merge_rows(c: &mut Canvas, s: &State, x: f32, mut y: f32, w: f32) -> f32 {
     let ink = c.t.ink(TEXT);
     let faint = c.t.ink(FAINT);
-    let n = s.files.len();
-    fact(c, x, w, &mut y, "Place", &format!("{} of {n}", s.selected + 1), ink, None);
     let Some(to) = s.target else {
         c.paragraph("Choose the format of the new file.", rect(x, y, w, 40.0), 12.5, faint);
         return y + 44.0;
@@ -1021,99 +940,6 @@ fn expected_rows(s: &State, from: Fmt, to: Fmt, facts: &Facts) -> Vec<(&'static 
     rows
 }
 
-/// Draws one line for an option that cannot change anything. Its tip says why. Returns the used height.
-fn off_slider(c: &mut Canvas, hits: &mut Hits, control: Control, x: f32, y: f32, w: f32) -> f32 {
-    let name = match control {
-        Control::Quality => "Quality",
-        Control::Side => "Size",
-        Control::Fps => "Frames per second",
-        Control::Kbps => "Bit rate",
-        Control::Dpi => "Pixels per inch",
-        Control::Limit | Control::Goal => "Keep each file under",
-        Control::Range => "Part",
-    };
-    let hover = hits.add(rect(x - 4.0, y, w + 8.0, 26.0), Hit::Off(control));
-    let color = c.t.ink(if hover { FAINT + 0.06 } else { FAINT - 0.08 });
-    c.text(name, rect(x, y + 1.0, w, 24.0), Regular, 12.5, Left, color);
-    c.text("Not available", rect(x, y + 1.0, w, 24.0), Regular, 12.0, Right, color);
-    34.0
-}
-
-/// Draws one option. Returns the used height.
-fn option(c: &mut Canvas, s: &State, hits: &mut Hits, control: Control, x: f32, y: f32, w: f32) -> f32 {
-    let o = &s.options;
-    let knob = Knob::Option(control);
-    let label = |c: &mut Canvas, text: &str| c.text(text, rect(x, y + 1.0, w, 24.0), Regular, 12.5, Left, c.t.ink(DIM + 0.15));
-    // The size limits the width or the height. The two words work as tabs, so they do not look like the number.
-    let axis = |c: &mut Canvas, hits: &mut Hits| {
-        let height = s.axis() == Axis::Height;
-        c.text("Max", rect(x, y + 1.0, 40.0, 24.0), Regular, 12.5, Left, c.t.ink(DIM + 0.15));
-        let mut at = x + c.measure("Max", Regular, 12.5) + 9.0;
-        for (i, word) in ["width", "height"].into_iter().enumerate() {
-            let on = (i == 1) == height;
-            let tw = c.measure(word, Regular, 12.5);
-            let r = rect(at - 5.0, y + 1.0, tw + 10.0, 24.0);
-            let hover = hits.add(r, Hit::Set(Num::SideBy, i as i32));
-            if hover && !on {
-                c.fill(r, 5.0, c.t.ink(0.08));
-            }
-            let color = if on { c.t.ink(TEXT) } else { c.t.ink(if hover { DIM + 0.1 } else { FAINT }) };
-            c.text(word, rect(at, y + 1.0, tw + 2.0, 24.0), Regular, 12.5, Left, color);
-            if on {
-                c.fill(rect(at, y + 23.0, tw, 2.0), 1.0, c.t.accent);
-            }
-            at += tw + 10.0;
-        }
-    };
-    if control == Control::Range {
-        let (first, last) = s.range_ends();
-        if last <= first {
-            return 0.0;
-        }
-        let (a, b) = o.range.unwrap_or((first, last));
-        let pages = s.in_pages();
-        // The title above says what it is: "From 0:05 to 0:20".
-        label(c, "From");
-        let text = |v: f64| if pages { format!("{v}") } else { precise(v) };
-        let used = number(c, hits, s, x + w, y + 1.0, &text(b), knob, true);
-        c.text("to", rect(x + w - used - 22.0, y + 1.0, 20.0, 24.0), Regular, 12.0, Center, c.t.ink(FAINT));
-        number(c, hits, s, x + w - used - 24.0, y + 1.0, &text(a), knob, false);
-        let part = |v: f64| ((v - first) / (last - first)) as f32;
-        let sound = s.wave.as_ref().filter(|v| Some(&v.0) == s.files.get(s.selected)).map(|v| &v.1[..]);
-        let count = if pages { (last - first) as usize + 1 } else { 0 };
-        art::trim(c, hits, s, rect(x, y + 31.0, w, art::DRAWN), [part(a), part(b)], count, sound, knob);
-        return 31.0 + art::DRAWN + 14.0;
-    }
-    let now = s.value(control);
-    let name = match control {
-        Control::Quality => "Quality",
-        Control::Side => "Size",
-        Control::Fps => "Frames per second",
-        Control::Kbps => "Bit rate",
-        Control::Dpi => "Pixels per inch",
-        _ => "Keep each file under",
-    };
-    let text = match control {
-        Control::Quality if now == 0 => "100".into(),
-        // Compress picks one that fits the sound of the file.
-        Control::Kbps if now == 0 && !s.compress() => "Highest".into(),
-        _ => option_text(control, now),
-    };
-    number(c, hits, s, x + w, y + 1.0, &text, knob, false);
-    if control == Control::Side {
-        axis(c, hits);
-    } else {
-        label(c, name);
-    }
-    let stops = s.stops(control);
-    let (part, steps) = match stops.len() {
-        0 => (quality_place(if now > 0 { now } else { 100 }), if control == Control::Quality { super::state::QUALITY_STEPS } else { 0 }),
-        n => (place_of(&stops, now), n as i32 - 1),
-    };
-    art::drawn(c, hits, s, rect(x, y + 31.0, w, art::DRAWN), art::look_of(s, knob), part, steps, knob);
-    31.0 + art::DRAWN + 14.0
-}
-
 /// A size in KB as the user types it: 500 for 500 KB, 2.5 for 2.5 MB.
 pub fn goal_number(goal: u32) -> String {
     if goal < 1000 { goal.to_string() } else { (goal as f64 / 1000.0).to_string() }
@@ -1192,7 +1018,7 @@ pub fn large_preview(c: &mut Canvas, s: &mut State, hits: &mut Hits) {
         let light = c.t.accent.alpha(0.13);
         c.shade(rect(0.0, 0.0, c.w - s.editor.options.w, TITLE_HEIGHT), 0.0, light, light.alpha(0.03));
         c.t.ink = ink;
-        editor::back(c, hits);
+        editor::back(c, s, hits);
         c.t.ink = old;
         let many = s.draft.as_ref().is_some_and(|d| d.pages > 1);
         let left = editor::title_at(side, many || film);
@@ -1201,11 +1027,11 @@ pub fn large_preview(c: &mut Canvas, s: &mut State, hits: &mut Hits) {
             if side == 0.0 {
                 c.t.ink = ink;
             }
-            layout_button(c, hits, rect(90.0, 8.0, 36.0, 28.0), false, side > 0.0, Hit::Do(Do::Pages));
+            layout_button(c, hits, rect(118.0, 8.0, 36.0, 28.0), false, side > 0.0, Hit::Do(Do::Pages));
         }
         if film {
             c.t.ink = ink;
-            timeline_button(c, hits, rect(90.0, 8.0, 36.0, 28.0), s.settings.on(Flag::EditorPages));
+            timeline_button(c, hits, rect(118.0, 8.0, 36.0, 28.0), s.settings.on(Flag::EditorPages));
         }
         c.t.ink = old;
         // At the right are the tools or the buttons.
@@ -1222,25 +1048,45 @@ pub fn large_preview(c: &mut Canvas, s: &mut State, hits: &mut Hits) {
         c.t.ink = old;
         return;
     }
-    if s.merge() {
-        let old = std::mem::replace(&mut c.t.ink, ink);
-        super::merge::title(c, s, hits, 20.0, c.w - 240.0);
-        c.t.ink = old;
-    } else {
+    // Compare has its options next to its pictures. The other tools have them at the side.
+    let side = if s.compare() || !s.settings.on(Flag::EditorOptions) { 0.0 } else { (s.settings.num(Num::OptionsWidth) as f32).min(c.w - 330.0) };
+    let room = c.w - side;
+    if s.compare() {
         c.text(&preview_name(s), rect(20.0, 8.0, c.w - 240.0, 28.0), Medium, 14.0, Left, ink.alpha(TEXT));
+    } else {
+        // A click next to the picture must not close the options.
+        hits.add(rect(0.0, TITLE_HEIGHT, room, c.h - TITLE_HEIGHT), Hit::Modal);
+        let light = c.t.accent.alpha(0.13);
+        c.shade(rect(0.0, 0.0, room, TITLE_HEIGHT), 0.0, light, light.alpha(0.03));
+        let old = std::mem::replace(&mut c.t.ink, ink);
+        editor::back(c, s, hits);
+        let left = editor::title_at(0.0, false);
+        let wide = (editor::title_end(c, side) - left).max(0.0);
+        if s.merge() {
+            super::merge::title(c, s, hits, left, wide);
+        } else {
+            c.text(&preview_name(s), rect(left, 8.0, wide, 28.0), Medium, 14.0, Left, c.t.ink(TEXT));
+        }
+        c.t.ink = old;
+        if side == 0.0 {
+            super::home::small_export(c, s, hits, rect(c.w - 188.0 - editor::EXPORT, 8.0, editor::EXPORT, 28.0));
+        }
     }
     // Compare has both files on screen.
     let steps = s.files.len() > 1 && !s.compare();
     let edge = if steps { 48.0 } else { 24.0 };
     let (seconds, pages) = lengths(s);
-    shot(c, s, hits, rect(edge, TITLE_HEIGHT + 4.0, c.w - edge * 2.0, height - 4.0), true);
-    editor::short_bar(c, s, hits, pages > 1 || seconds > 0.2);
+    shot(c, s, hits, rect(edge, TITLE_HEIGHT + 4.0, room - edge * 2.0, height - 4.0), true);
+    editor::short_bar(c, s, hits, room, pages > 1 || seconds > 0.2);
 
     if steps {
         let old = std::mem::replace(&mut c.t.ink, ink);
-        for (x, icon, step) in [(6.0, glyph::LEFT, -1), (c.w - 42.0, glyph::RIGHT, 1)] {
+        for (x, icon, step) in [(6.0, glyph::LEFT, -1), (room - 42.0, glyph::RIGHT, 1)] {
             icon_button(c, hits, rect(x, c.h / 2.0 - 24.0, 36.0, 48.0), icon, 16.0, Hit::Step(step));
         }
         c.t.ink = old;
+    }
+    if side > 0.0 {
+        editor::side_panel(c, s, hits, side);
     }
 }

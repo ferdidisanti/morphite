@@ -306,7 +306,7 @@ pub fn main_window(c: &mut Canvas, s: &mut State, maximized: bool, hits: &mut Hi
     let x = window_buttons(c, hits, &[(glyph::CLOSE, Hit::Close), (size, Hit::Maximize), (glyph::MINIMIZE, Hit::Minimize)]);
     if s.large && s.page.is_none() {
         let mut end = x;
-        if s.edits() {
+        if !s.compare() {
             layout_button(c, hits, rect(x - 44.0, 8.0, 36.0, 28.0), true, s.editor.options.w > 0.0, Hit::Do(Do::Options));
             end -= 40.0;
         }
@@ -317,8 +317,8 @@ pub fn main_window(c: &mut Canvas, s: &mut State, maximized: bool, hits: &mut Hi
                 c.t.ink = panel::preview_ink(c, s);
             }
         }
-        // An editor has the button that goes back to the files.
-        if !s.edits() {
+        // The others have the button that goes back to the files.
+        if s.compare() {
             icon_button(c, hits, rect(end - 44.0, 8.0, 36.0, 28.0), glyph::REMOVE, 12.0, Hit::Large(false));
         }
     } else if s.page.is_none() && !s.files.is_empty() {
@@ -611,8 +611,7 @@ fn sidebar(c: &mut Canvas, s: &mut State, hits: &mut Hits, width: f32) {
         if c.t.borders {
             c.fill(rect(width - 1.0, 0.0, 1.0, c.h), 0.0, c.t.ink(0.09));
         }
-        art::logo(c, rect(50.0, 11.0, 22.0, 22.0));
-        c.text("Morphite", rect(81.0, 8.0, width - 88.0, 28.0), Medium, 14.5, Left, c.t.ink(TEXT));
+        c.text("Morphite", rect(52.0, 8.0, width - 60.0, 28.0), Medium, 14.5, Left, c.t.ink(TEXT));
         tool_lists(c, s, hits, 56.0, width);
     }
     layout_button(c, hits, rect(8.0, 8.0, 34.0, 28.0), false, width > 0.0, Hit::Toggle(Flag::Sidebar));
@@ -1126,7 +1125,7 @@ fn page_rows(s: &State, page: usize) -> Vec<(&'static str, Vec<Row>)> {
             ("Layout", vec![
                 row("Window", "Click a part to show or hide it", Window),
                 row("Sidebar", "The tools and the recent files", Toggle(Flag::Sidebar)),
-                row("Details panel", "Preview, options, expected size and file details", Toggle(Flag::Panel)),
+                row("Details panel", "Preview, hidden info, expected size and file details", Toggle(Flag::Panel)),
                 row("Show Compress", "The tool that makes files smaller", Toggle(Flag::Compress)),
                 row("Show Merge", "The tool that joins files into one", Toggle(Flag::Merge)),
                 row("Show Compare", "The tool that shows two files next to each other", Toggle(Flag::Compare)),
@@ -1236,7 +1235,7 @@ fn page_rows(s: &State, page: usize) -> Vec<(&'static str, Vec<Row>)> {
         3 => vec![
             hero(Tool::Compress),
             ("Compress to", vec![
-                row("Aim", "Max size keeps each file under a limit", Choice(Num::CompressBy, &["Quality", "Max size"])),
+                row("Aim", "Max file size keeps each file under a limit", Choice(Num::CompressBy, &["Quality", "Max file size"])),
                 row("Compression quality", "Lower numbers make smaller files", Slider(Num::Quality)),
             ]),
             ("Method", vec![
