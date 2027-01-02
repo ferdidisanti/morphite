@@ -2,8 +2,8 @@
 
 use super::gfx::{Align::*, Canvas, Color, Font::*, Rect, rect};
 use super::gallery::has_picture;
-use super::loader::{LARGE, Want};
-use super::state::{Expected, Full, Hit, Knob, Loaded, MAX_LENS, Mark, Scroll, State, detent, file_size};
+use super::loader::{FULL, LARGE, LEAF, Want};
+use super::state::{Expected, Full, Hit, Knob, Loaded, MAX_LENS, Mark, PAGE_GAP, Scroll, State, detent, file_size};
 use super::view::*;
 use crate::engine::merge::Kind;
 use crate::engine::options::{Axis, Control, place_of};
@@ -77,25 +77,31 @@ fn lengths(s: &State) -> (f64, u32) {
     s.current_facts().map_or((0.0, 0), |f| (if f.ratio > 0.0 { f.seconds } else { 0.0 }, f.pages))
 }
 
-/// The space between two pages of the document.
-const PAGE_GAP: f32 = 8.0;
-
-/// Draws the merged PDF as one long document, as a reader shows it.
-fn document(c: &mut Canvas, s: &mut State, view: Rect) {
-    c.fill(view, small_radius(c), c.t.ink(0.045));
+/// Draws the merged PDF as one long document, as a reader shows it. The large one has a zoom.
+fn document(c: &mut Canvas, s: &mut State, hits: &mut Hits, view: Rect, large: bool) {
+    if !large {
+        c.fill(view, small_radius(c), c.t.ink(0.045));
+    }
     let Some(d) = s.draft.as_ref().filter(|d| !d.sizes.is_empty()) else { return };
-    let inner = rect(view.x + 10.0, view.y, view.w - 24.0, view.h);
+    let inner = if large { view } else { rect(view.x + 10.0, view.y, view.w - 24.0, view.h) };
+    // At 100% every page fits into the large preview, and the next one shows its edge.
+    let (highest, zoom) = if large { (view.h * 0.94, s.lens.zoom) } else { (f32::MAX, 1.0) };
     let widest = d.sizes.iter().fold(1.0f32, |a, p| a.max(p.0));
     // Wider pages look wider, but a small page next to a large photo stays readable.
     let mut y = PAGE_GAP;
     let mut places = vec![];
     for (w, h) in &d.sizes {
-        let wide = inner.w * (w / widest).clamp(0.45, 1.0);
+        let wide = (inner.w * (w / widest).clamp(0.45, 1.0)).min(highest * w / h.max(1.0)) * zoom;
         let high = wide * h / w.max(1.0);
         places.push((y, wide, high));
         y += high + PAGE_GAP;
     }
     let room = (y - view.h).max(0.0);
+    let wide = places.iter().fold(1.0f32, |a, p| a.max(p.1));
+    // Pages that are wider than the view move to the side, up to their edge.
+    let edge = (view.w / wide / 2.0).min(0.5);
+    s.lens.center.0 = if large { s.lens.center.0.clamp(edge, 1.0 - edge) } else { 0.5 };
+    let middle = inner.x + inner.w / 2.0 + (0.5 - s.lens.center.0) * wide;
     // The document starts at the selected file.
     let place = s.chosen_place.unwrap_or_else(|| d.starts.get(s.selected).copied().unwrap_or(0.0));
     let goal = (place as usize).min(places.len() - 1);
@@ -104,9 +110,10 @@ fn document(c: &mut Canvas, s: &mut State, view: Rect) {
     let at = at.clamp(0.0, room);
     c.clip(view);
     let mut wants = vec![];
-    // The page at this line counts as the current one. The line moves down the view with the scroll bar,
+    // The page in the middle counts as the current one. Near the ends the line moves to the edge of the view,
     // so the first page counts at the start and the last page at the end.
-    let line = at + view.h * at / room.max(1.0);
+    let half = (view.h.min(room) / 2.0).max(1.0);
+    let line = at + view.h / 2.0 * ((at / half).min(1.0) + 1.0 - ((room - at) / half).min(1.0));
     let mut current = 0;
     for (i, (top, w, h)) in places.iter().enumerate() {
         if if jumped { i == goal } else { *top <= line } {
@@ -119,25 +126,46 @@ fn document(c: &mut Canvas, s: &mut State, view: Rect) {
         // Whole pixels keep the text of a page sharp.
         let k = c.scale();
         let whole = |v: f32| (v * k).round() / k;
-        let r = rect(whole(inner.x + (inner.w - w) / 2.0), whole(view.y + top - at), *w, *h);
+        let r = rect(whole(middle - w / 2.0), whole(view.y + top - at), *w, *h);
         c.fill(r, 3.0, WHITE);
-        if let Some(leaf) = s.leaves.get(&(i as u32)) {
+        let leaf = s.leaves.get(&(i as u32));
+        if large {
+            let (x, y) = (r.x.max(view.x), r.y.max(view.y));
+            let cut = rect(x, y, (r.x + r.w).min(view.x + view.w) - x, (r.y + r.h).min(view.y + view.h) - y);
+            if cut.w < 0.5 || cut.h < 0.5 {
+                continue;
+            }
+            hits.add(cut, Hit::Look);
+            let need = w.max(*h) * k * 0.95;
+            if need > LEAF as f32 {
+                let limit = [LARGE, FULL / 2].into_iter().find(|l| *l as f32 >= need).unwrap_or(FULL);
+                s.sharp_wants.push((i as u32, limit));
+            }
+            // An older picture with more pixels does not cover a newer one.
+            let sharp = s.sharp.get(&(i as u32)).filter(|p| leaf.is_none_or(|l| p.id >= l.id));
+            if let Some(leaf) = sharp.or(leaf) {
+                c.picture_part(&leaf.picture, r, r, cut, 3.0);
+            }
+        } else if let Some(leaf) = leaf {
             c.rounded_picture(&leaf.picture, r, 3.0, 0);
         }
         c.stroke(r, 3.0, c.t.ink(0.14));
     }
     // The next page is ready before it comes into view.
     wants.extend(wants.last().map(|p| p + 1).filter(|p| (*p as usize) < places.len()));
-    let text = format!("{} of {}", current + 1, places.len());
-    let w = c.measure(&text, Medium, 10.5) + 14.0;
-    let pill = rect(view.x + 6.0, view.y + view.h - 26.0, w, 20.0);
-    c.fill(pill, 5.0, BLACK.alpha(0.62));
-    c.text(&text, pill, Medium, 10.5, Center, WHITE.alpha(0.94));
+    // The large preview has the number at its slider.
+    if !large {
+        let text = format!("{} of {}", current + 1, places.len());
+        let w = c.measure(&text, Medium, 10.5) + 14.0;
+        let pill = rect(view.x + 6.0, view.y + view.h - 26.0, w, 20.0);
+        c.fill(pill, 5.0, BLACK.alpha(0.62));
+        c.text(&text, pill, Medium, 10.5, Center, WHITE.alpha(0.94));
+    }
     c.unclip();
     scroll_bar(c, view.inset(0.0, 4.0), y, at);
     s.leaf_wants[0] = wants;
     let pages = places.iter().map(|p| (p.0, p.2)).collect();
-    s.scroll = Scroll { area: view, at, room, pages, page: current };
+    s.scroll = Scroll { area: view, at, room, pages, wide, page: current };
 }
 
 /// Draws the loudness of the merged sound. The part of the selected file has the accent color.
@@ -395,7 +423,7 @@ pub fn details_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect, 
         // The large preview covers this one.
         if !s.large {
             if s.merge() && s.in_pages() && s.draft.as_ref().is_none_or(|d| d.problem.is_none()) {
-                document(c, s, r);
+                document(c, s, hits, r, false);
                 if s.draft.is_none() {
                     // The first picture has no size yet, so any page will do.
                     s.leaf_wants[0] = vec![0];
@@ -481,12 +509,8 @@ pub fn details_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect, 
         divider(c, y);
     }
     let result = s.show_result;
-    if s.merge() {
-        // The panel is about the new file, and the selected one comes second.
-        segmented(c, hits, x, y + 12.0, &[("Result", result, Hit::ShowResult(true)), ("Selected file", !result, Hit::ShowResult(false))]);
-    } else {
-        segmented(c, hits, x, y + 12.0, &[("Details", !result, Hit::ShowResult(false)), ("Result", result, Hit::ShowResult(true))]);
-    }
+    let selected = if s.merge() { "Selected file" } else { "Details" };
+    segmented(c, hits, x, y + 12.0, &[(selected, !result, Hit::ShowResult(false)), ("Result", result, Hit::ShowResult(true))]);
     y += 54.0;
     let facts = facts.unwrap_or_default();
     if result && s.merge() {
@@ -842,7 +866,16 @@ pub fn large_preview(c: &mut Canvas, s: &mut State, hits: &mut Hits) {
     let moves = pages > 1 || seconds > 0.2;
     let height = 12.0 + if moves { 68.0 } else { 34.0 };
     let bar = rect(x, c.h - height, w, height);
-    shot(c, s, hits, rect(edge, TITLE_HEIGHT + 4.0, c.w - edge * 2.0, bar.y - TITLE_HEIGHT - 14.0), true);
+    let view = rect(edge, TITLE_HEIGHT + 4.0, c.w - edge * 2.0, bar.y - TITLE_HEIGHT - 14.0);
+    if s.merge() && s.in_pages() {
+        // Also after an error, so that the next change tries again.
+        s.leaf_wants[0] = vec![0];
+    }
+    if s.merge() && s.in_pages() && s.draft.as_ref().is_some_and(|d| d.problem.is_none()) {
+        document(c, s, hits, view, true);
+    } else {
+        shot(c, s, hits, view, true);
+    }
     hits.add(bar, Hit::Modal);
     let used = place_slider(c, s, hits, x, bar.y, w);
 

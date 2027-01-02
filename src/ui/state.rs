@@ -318,13 +318,14 @@ pub struct Draft {
     pub problem: Option<String>,
 }
 
-/// A drawn page of the merged PDF. `id` is the number of the wish that drew it.
+/// A drawn page of the merged PDF. `id` is the number of the wish that drew it, `limit` its longest side.
 pub struct Leaf {
     pub id: usize,
+    pub limit: u32,
     pub picture: Pixels,
 }
 
-/// The merged PDF in the details panel, as a document that scrolls.
+/// The merged PDF in the details panel or in the large preview, as a document that scrolls.
 #[derive(Default)]
 pub struct Scroll {
     /// Where the document is on screen, how far it is scrolled, and how far it can go.
@@ -333,21 +334,25 @@ pub struct Scroll {
     pub room: f32,
     /// The upper edge and the height of each page.
     pub pages: Vec<(f32, f32)>,
+    /// The width of the widest page.
+    pub wide: f32,
     /// The page that the counter shows.
     pub page: usize,
 }
+
+/// The space between two pages of the document.
+pub const PAGE_GAP: f32 = 8.0;
 
 /// The most pages that Merge puts on a sheet.
 pub const MOST_ON_SHEET: usize = 16;
 
 /// The settings that only Merge uses.
-pub const MERGE_NUMS: [Num; 17] = [
+pub const MERGE_NUMS: [Num; 16] = [
     Num::MergePaper,
     Num::MergeTurn,
     Num::MergeMargin,
     Num::MergeSheet,
     Num::MergeNumbers,
-    Num::MergeOrder,
     Num::MergeFrame,
     Num::MergeShape,
     Num::MergeFill,
@@ -479,6 +484,10 @@ pub struct State {
     pub leaves: HashMap<u32, Leaf>,
     /// The pages that the last paint shows: in the details panel, and on the files.
     pub leaf_wants: [Vec<u32>; 2],
+    /// Pages with more pixels, only for the large preview.
+    pub sharp: HashMap<u32, Leaf>,
+    /// The pages that need more pixels, with the longest side.
+    pub sharp_wants: Vec<(u32, u32)>,
     pub scroll: Scroll,
     pub options: Options,
     /// The file that the right sidebar shows, as a position in `files`.
@@ -742,6 +751,8 @@ impl State {
             draft: None,
             leaves: HashMap::new(),
             leaf_wants: [vec![], vec![]],
+            sharp: HashMap::new(),
+            sharp_wants: vec![],
             scroll: Scroll::default(),
             options: Options::default(),
             selected: 0,
@@ -1024,7 +1035,43 @@ impl State {
 
     /// Scrolls the document in the details panel.
     pub fn scroll_pages(&mut self, by: f32) {
-        let at = (self.scroll.at + by).clamp(0.0, self.scroll.room);
+        self.scroll_to(self.scroll.at + by);
+    }
+
+    /// True while the document is on screen.
+    pub fn scrolls(&self) -> bool {
+        self.scroll.area.w > 0.0
+    }
+
+    /// Changes the zoom of the large preview. The point under `at` stays there, or else the middle.
+    pub fn zoom_look(&mut self, zoom: f32, at: Option<(f32, f32)>) {
+        if !self.scrolls() {
+            return self.lens.zoom_to(zoom, at);
+        }
+        let (doc, lens) = (&mut self.scroll, &mut self.lens);
+        let k = zoom.clamp(1.0, MAX_LENS) / lens.zoom;
+        lens.zoom *= k;
+        let middle = (doc.area.x + doc.area.w / 2.0, doc.area.y + doc.area.h / 2.0);
+        let (x, y) = at.unwrap_or(middle);
+        let point = lens.center.0 + (x - middle.0) / doc.wide.max(1.0);
+        doc.wide *= k;
+        lens.center.0 = point - (x - middle.0) / doc.wide.max(1.0);
+        // The space between the pages keeps its height.
+        let below = doc.at + y - doc.area.y;
+        let i = doc.pages.iter().rposition(|p| p.0 <= below).unwrap_or(0);
+        let part = doc.pages.get(i).map_or(0.0, |(top, h)| ((below - top) / h.max(1.0)).min(1.0));
+        let mut top = PAGE_GAP;
+        for p in &mut doc.pages {
+            *p = (top, p.1 * k);
+            top += p.1 + PAGE_GAP;
+        }
+        doc.room = (top - doc.area.h).max(0.0);
+        let goal = doc.pages.get(i).map_or(0.0, |(top, h)| top + part * h);
+        self.scroll_to(goal - (y - self.scroll.area.y));
+    }
+
+    pub fn scroll_to(&mut self, at: f32) {
+        let at = at.clamp(0.0, self.scroll.room);
         let pages = &self.scroll.pages;
         let i = pages.iter().rposition(|p| p.0 <= at).unwrap_or(0);
         if let Some((top, h)) = pages.get(i) {
@@ -1265,6 +1312,7 @@ impl State {
             self.before = None;
             self.draft = None;
             self.leaves.clear();
+            self.sharp.clear();
         }
         self.after = None;
         self.full = [None, None];
@@ -1347,7 +1395,11 @@ impl State {
         if self.merge() {
             let place = self.chosen_place.or(self.draft.as_ref().map(|d| d.place)).unwrap_or(0.0);
             // While the document scrolls, the place can be inside a page.
-            return if self.in_pages() { place.floor() } else { place };
+            return match self.in_pages() {
+                true if self.scrolls() => self.scroll.page as f64,
+                true => place.floor(),
+                false => place,
+            };
         }
         let Some(f) = self.current_facts() else { return 0.0 };
         self.chosen_place.unwrap_or(if f.pages == 0 && f.ratio > 0.0 { (f.seconds / 2.0).min(1.0) } else { 0.0 })
@@ -2025,6 +2077,23 @@ mod tests {
         assert_eq!(parse_number("85"), Some(85.0));
         assert_eq!(parse_number("1:02,5"), Some(62.5));
         assert_eq!((parse_number(":"), parse_number("1.2.3"), parse_number("")), (None, None, None));
+    }
+
+    #[test]
+    fn zoom_of_a_document_keeps_the_point_under_the_mouse() {
+        let mut s = State::new(Settings::default());
+        let pages: Vec<(f32, f32)> = (0..3).map(|i| (PAGE_GAP + i as f32 * (400.0 + PAGE_GAP), 400.0)).collect();
+        let area = Rect { x: 0.0, y: 100.0, w: 600.0, h: 420.0 };
+        s.scroll = Scroll { area, at: 500.0, room: 812.0, pages, wide: 300.0, page: 1 };
+        // The mouse is over the second page, at 192 of its 400 points.
+        s.zoom_look(2.0, Some((300.0, 200.0)));
+        let (top, h) = s.scroll.pages[1];
+        assert_eq!((top, h, s.scroll.wide, s.lens.zoom), (816.0, 800.0, 600.0, 2.0));
+        let part = (s.scroll.at + 100.0 - top) / h;
+        assert!((part - (600.0 - 416.0) / 400.0).abs() < 0.001, "{part}");
+        assert!((s.chosen_place.unwrap() - 1.0 - ((s.scroll.at - top) / h) as f64).abs() < 0.001);
+        s.zoom_look(1.0, Some((300.0, 200.0)));
+        assert!((s.scroll.at - 500.0).abs() < 0.1, "{}", s.scroll.at);
     }
 
     #[test]
