@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.47.0
+
+### Changed
+
+- The row at the bottom has no box anymore. The folders, the expected size and the start button line up with the file area.
+- Compare has "Clear list" at the left, as in the other tools, and the button for the large preview now says "Maximize". For videos in a window of normal width, the zoom buttons make room for the volume. The mouse wheel still zooms, and a wider window shows the buttons.
+- The button that opens the PDF, video or audio editor in Merge says "Preview and options", as in Convert and Compress.
+- The buttons have the same corners as the other parts of the window. Their icons and colors stay.
+
+### Update from 0.46.0
+
+Your settings, your colors, your presets and your recent list stay. Close Morphite, then run the installer or replace the old `morphite.exe`.
+
+Not tested yet: real HEIC and camera RAW photos (only sample files with the same structure), PSD files from Photoshop, RAR and password-protected files.
+
 ## 0.46.0
 
 ### Changed
