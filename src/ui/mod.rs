@@ -290,7 +290,7 @@ pub fn run(mode: Mode) -> Result<()> {
         }
 
         let mut size = SIZE;
-        let mut open_menu = false;
+        let mut any = false;
         let mut state = State::new(match mode {
             Mode::Convert(_) => Settings::load(),
             _ => Settings::default(),
@@ -298,7 +298,7 @@ pub fn run(mode: Mode) -> Result<()> {
         state.see_through = gfx::transparency_on();
         state.setup = match mode {
             Mode::Convert(files) => {
-                open_menu = !files.is_empty() && state.set_files(files) && state.settings.on(Flag::AskTarget);
+                any = !files.is_empty() && state.set_files(files);
                 None
             }
             Mode::Install => Some(Setup::install(setup::install_dir())),
@@ -345,8 +345,8 @@ pub fn run(mode: Mode) -> Result<()> {
         UI.with(|u| *u.borrow_mut() = Some(ui));
         place_in_center(main, size);
         let _ = ShowWindow(main, SW_SHOW);
-        if open_menu {
-            with(|ui| ui.show_menu(MenuKind::Target));
+        if any {
+            with(|ui| ui.files_came(true));
         }
 
         let mut msg = MSG::default();
@@ -1460,6 +1460,11 @@ impl Ui {
         }
         self.hide_menu();
         let any = self.state.add_files(files);
+        self.files_came(any);
+    }
+
+    /// Does what the settings want for new files. `any` says if the tool can use one of them.
+    fn files_came(&mut self, any: bool) {
         self.guess_soon();
         if self.state.compress() {
             if any && self.state.settings.on(Flag::CompressStart) {
@@ -1836,6 +1841,7 @@ impl Ui {
         }
         self.hide_menu();
         self.state.set_tool(tool);
+        self.state.settings.save();
         self.state.how = None;
         self.guess_soon();
         self.apply();
@@ -1947,11 +1953,11 @@ impl Ui {
             Knob::Place if s.in_pages() => (s.place() + 1.0).to_string(),
             Knob::Place => panel::precise(s.place()),
             Knob::Zoom => s.shown_zoom().round().to_string(),
-            Knob::Dial(d @ (Dial::From | Dial::To | Dial::Span | Dial::Since(_) | Dial::Lasts(_))) => panel::precise(s.dial(d) as f64 + 1e-4),
+            Knob::Dial(d @ (Dial::From | Dial::To | Dial::Span)) => panel::precise(s.dial(d) as f64 + 1e-4),
             Knob::Dial(Dial::Loud) if s.dial(Dial::Loud) < -60.0 => "-\u{221E}".into(),
             Knob::Dial(Dial::Speed) => (s.dial(Dial::Speed) / 100.0).to_string(),
             Knob::Dial(d) => ((s.dial(d) * 10.0).round() / 10.0).to_string(),
-            Knob::Split | Knob::Pan | Knob::Ink | Knob::Pages | Knob::Options | Knob::Edge(_) | Knob::Paper | Knob::Join(_) | Knob::Pad | Knob::Tones | Knob::Spot | Knob::Track | Knob::TrackZoom => return,
+            Knob::Split | Knob::Pan | Knob::Ink | Knob::Pages | Knob::Options | Knob::Edge(_) | Knob::Paper | Knob::Join(_) | Knob::Effect(..) | Knob::Pad | Knob::Tones | Knob::Spot | Knob::Track | Knob::TrackZoom => return,
         };
         s.edit = Some(Edit { knob, end, text, fresh: true });
         s.caret = true;
@@ -2031,10 +2037,17 @@ impl Ui {
                 let largest = s.stops(Control::Goal).last().copied().unwrap_or(high) as f64;
                 let unit = match unit {
                     Some('k') => 1.0,
+                    Some('g') => 1_000_000.0,
                     Some(_) => 1000.0,
-                    // Without a unit, the number has the unit that the field showed. A size far too large for this file means KB.
-                    None if s.goal() >= 1000 && value * 1000.0 <= largest => 1000.0,
-                    None => 1.0,
+                    // Without a unit, the number has the unit that the field showed. A size far too large for this file means a smaller one.
+                    None => {
+                        let shown = match s.goal() {
+                            0..1000 => 1.0,
+                            1000..1_000_000 => 1000.0,
+                            _ => 1_000_000.0,
+                        };
+                        [1_000_000.0, 1000.0].into_iter().find(|u| *u <= shown && value * u <= largest * 10.0).unwrap_or(1.0)
+                    }
                 };
                 s.options.goal = ((value * unit).min(high as f64).round() as u32).clamp(low, high);
                 self.options_changed();
@@ -2053,7 +2066,7 @@ impl Ui {
             // 2 is twice the speed, and so is 200.
             Knob::Dial(Dial::Speed) if value <= 30.0 => s.set_dial(Dial::Speed, value as f32 * 100.0),
             Knob::Dial(d) => s.set_dial(d, value as f32),
-            Knob::Split | Knob::Pan | Knob::Ink | Knob::Pages | Knob::Options | Knob::Edge(_) | Knob::Name | Knob::Part | Knob::Preset(_) | Knob::Paper | Knob::Join(_) | Knob::Pad | Knob::Tones | Knob::Spot | Knob::Track | Knob::TrackZoom => {}
+            Knob::Split | Knob::Pan | Knob::Ink | Knob::Pages | Knob::Options | Knob::Edge(_) | Knob::Name | Knob::Part | Knob::Preset(_) | Knob::Paper | Knob::Join(_) | Knob::Effect(..) | Knob::Pad | Knob::Tones | Knob::Spot | Knob::Track | Knob::TrackZoom => {}
         }
     }
 
@@ -2119,7 +2132,7 @@ impl Ui {
                 return s.lens.center = (center.0 - (x - from.0) / p.w, center.1 - (y - from.1) / p.h);
             }
             Knob::Track => return s.drag_film(x, y),
-            Knob::Join(_) => return s.drag_card(x, y),
+            Knob::Join(_) | Knob::Effect(..) => return s.drag_card(x, y),
             Knob::Pad => return s.drag_pad(r, x, y),
             Knob::Tones => {
                 s.held = Some((knob, 0.0));
@@ -2191,7 +2204,7 @@ impl Ui {
             Knob::Zoom => s.zoom_look(MAX_LENS.powf(part), None),
             Knob::Dial(d) => s.slide_dial(d, part),
             Knob::TrackZoom => s.show_film(part),
-            Knob::Split | Knob::Pan | Knob::Ink | Knob::Pages | Knob::Options | Knob::Edge(_) | Knob::Name | Knob::Part | Knob::Preset(_) | Knob::Paper | Knob::Join(_) | Knob::Pad | Knob::Tones | Knob::Spot | Knob::Track => {}
+            Knob::Split | Knob::Pan | Knob::Ink | Knob::Pages | Knob::Options | Knob::Edge(_) | Knob::Name | Knob::Part | Knob::Preset(_) | Knob::Paper | Knob::Join(_) | Knob::Effect(..) | Knob::Pad | Knob::Tones | Knob::Spot | Knob::Track => {}
         }
     }
 
@@ -2222,6 +2235,12 @@ impl Ui {
             Knob::Ink => self.state.drop_ink(),
             Knob::Track => self.state.release_film(),
             Knob::Join(_) => self.state.drop_card(),
+            Knob::Effect(..) => {
+                if self.state.card_moves() {
+                    self.stop_player();
+                }
+                self.state.drop_effect();
+            }
             Knob::Pan if std::mem::take(&mut self.state.eye.taps) => self.state.choose_spot(self.pan.0),
             // A click next to the pages or the video goes back to the files.
             Knob::Pan if std::mem::take(&mut self.state.editor.blank) => self.show_large(false),
@@ -2355,6 +2374,7 @@ impl Ui {
                 return redraw(self.main);
             }
             Knob::Join(kind) => return self.state.press_card(kind, x, y),
+            Knob::Effect(look, kind) => return self.state.press_effect(look, kind, x, y),
             Knob::Pad => {
                 if let Some((_, r)) = self.drag {
                     self.state.press_pad(r, x, y);
@@ -2600,6 +2620,9 @@ impl Ui {
                     self.state.settings.set_flag(Flag::Panel, false);
                 }
                 self.state.settings.set_flag(flag, on);
+                if let Some(tool) = self.state.next_tool() {
+                    self.open_tool(tool);
+                }
                 if flag == Flag::Remember {
                     save_recent(if on { &self.state.recent } else { &[] });
                 }
@@ -2652,7 +2675,7 @@ impl Ui {
             }
             Hit::RemovePart(part) => {
                 if self.state.running.is_some() {
-                    self.state.status = Status::Failed("Wait for the conversion to end first".into());
+                    self.state.status = Status::Failed("Wait until the files are ready".into());
                 } else if sure == Some(Confirm::Part(part)) {
                     self.start_part(part, true);
                 } else {
@@ -2689,7 +2712,7 @@ impl Ui {
             }
             Hit::ResetAll => {
                 if self.state.running.is_some() {
-                    self.state.status = Status::Failed("Wait for the conversion to end first".into());
+                    self.state.status = Status::Failed("Wait until the files are ready".into());
                 } else if sure == Some(Confirm::Reset) {
                     self.state.reset_all();
                     self.restored();
@@ -3068,7 +3091,7 @@ impl Ui {
             return redraw(self.main);
         }
         if let Some(edit) = &mut self.state.edit {
-            let size = edit.knob == Knob::Option(Control::Goal) && "kKmMbB".contains(c);
+            let size = edit.knob == Knob::Option(Control::Goal) && "kKmMgGbB".contains(c);
             let (known, longest) = match edit.knob {
                 // Windows does not allow these in a name.
                 Knob::Name => (!c.is_control() && !r#"<>:"/\|?*"#.contains(c), 120),

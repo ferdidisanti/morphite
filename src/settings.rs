@@ -64,6 +64,8 @@ pub enum Flag {
     Compare,
     /// Buttons, sliders and drawings move.
     Motion,
+    /// Shows Convert in the sidebar.
+    Convert,
 }
 
 /// What the main window does with the files.
@@ -78,7 +80,7 @@ pub enum Tool {
     Compare,
 }
 
-const FLAGS: [(&str, bool); 32] = [
+const FLAGS: [(&str, bool); 33] = [
     ("quiet", false),
     ("strip_metadata", false),
     ("lossless_only", false),
@@ -111,6 +113,7 @@ const FLAGS: [(&str, bool); 32] = [
     ("merge_sound_chapters", true),
     ("compare", true),
     ("motion", true),
+    ("convert", true),
 ];
 
 /// Settings that hold a number. Choices store the index of the option. The order matches `NUMS`.
@@ -192,6 +195,8 @@ pub enum Num {
     Volume,
     /// The closed sections of the details, one bit for each `Group`.
     Folded,
+    /// The tool that was open last, as its place in the sidebar.
+    LastTool,
 }
 
 pub struct Range {
@@ -236,7 +241,7 @@ const fn stepped(step: i32, range: Range) -> Range {
     Range { step, ..range }
 }
 
-const NUMS: [Range; 44] = [
+const NUMS: [Range; 45] = [
     range("background", 0, 2, 0, ""),
     range("image_fit", 0, 2, 0, ""),
     range("image_blur", 0, 60, 0, " px"),
@@ -281,6 +286,7 @@ const NUMS: [Range; 44] = [
     range("options_width", 248, 420, 264, " px"),
     range("preview_volume", 0, 100, 70, "%"),
     range("details_folded", 0, 262_143, 0b11_0000_0000_1100_0000, ""),
+    range("last_tool", 0, 3, 0, ""),
 ];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
