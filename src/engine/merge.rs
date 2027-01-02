@@ -9,13 +9,17 @@ use std::sync::atomic::AtomicBool;
 /// What the user changed on one clip of a video.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Touch {
-    /// All of these are in percent. The first two are 100 for the clip as it is, and the last three are 0.
+    /// In percent, from `SPEEDS`. 100 is the clip as it is.
     pub speed: i32,
+    /// The change of the volume in tenths of a decibel, up to `LOUDEST`. `SILENT` turns the sound off.
     pub volume: i32,
+    /// These three are in percent, and 0 is the clip as it is.
     pub light: i32,
     pub contrast: i32,
     pub vivid: i32,
     pub mirror: bool,
+    /// Mirrored upside down.
+    pub flip: bool,
     /// The size of the picture in the frame in percent, and its place from -100 to 100.
     pub zoom: i32,
     pub x: i32,
@@ -25,9 +29,23 @@ pub struct Touch {
     pub fall: i32,
 }
 
+/// The slowest and the fastest speed of a clip in percent.
+pub const SPEEDS: (i32, i32) = (10, 3000);
+/// The quietest volume that still has a sound, -60 decibels.
+pub const QUIET: i32 = -600;
+pub const SILENT: i32 = QUIET - 1;
+pub const LOUDEST: i32 = 200;
+
+impl Touch {
+    /// What the volume multiplies the sound with.
+    pub fn gain(&self) -> f64 {
+        if self.volume < QUIET { 0.0 } else { 10f64.powf(self.volume.min(LOUDEST) as f64 / 200.0) }
+    }
+}
+
 impl Default for Touch {
     fn default() -> Self {
-        Touch { speed: 100, volume: 100, light: 0, contrast: 0, vivid: 0, mirror: false, zoom: 100, x: 0, y: 0, rise: 0, fall: 0 }
+        Touch { speed: 100, volume: 0, light: 0, contrast: 0, vivid: 0, mirror: false, flip: false, zoom: 100, x: 0, y: 0, rise: 0, fall: 0 }
     }
 }
 
@@ -167,7 +185,6 @@ fn merge_here(items: &[Item], name: &str, plan: &Plan, cancel: &AtomicBool, prog
         work: work.0.clone(),
         settings,
         options: &options,
-        edits: None,
         cancel,
         progress,
     };
@@ -204,7 +221,7 @@ fn join_pages(job: &Job, items: &[Item]) -> Res<Option<String>> {
             std::fs::create_dir_all(work.join("out")).map_err(err("Cannot write to the output folder"))?;
             let options = super::Options::default();
             let report = |p: f32| (job.progress)((i as f32 + p * 0.9) / count);
-            let part = Job { src: f, from, to: pdf, stem: "part".into(), work: work.clone(), settings: job.settings, options: &options, edits: None, cancel: job.cancel, progress: &report };
+            let part = Job { src: f, from, to: pdf, stem: "part".into(), work: work.clone(), settings: job.settings, options: &options, cancel: job.cancel, progress: &report };
             super::dispatch(&part)?;
             part.out()
         };

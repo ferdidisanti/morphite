@@ -3,7 +3,6 @@
 use super::gfx::Backdrop;
 use crate::engine::preview::{self, Facts};
 use crate::formats::{Cat, detect};
-use crate::settings::Settings;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -16,8 +15,6 @@ pub enum Want {
     Shot(PathBuf, f64, bool),
     /// The same picture with all its pixels.
     Full(PathBuf, f64, bool),
-    /// The picture in the right sidebar as Bulk edit makes it.
-    Edit(PathBuf, f64, Box<Settings>),
     /// The loudness of a sound over time.
     Wave(PathBuf),
     /// A small picture for the timeline: its number and its place in milliseconds.
@@ -80,7 +77,7 @@ impl Loader {
                     let got = std::panic::catch_unwind(|| load(&want)).unwrap_or(match want {
                         Want::Facts(_) => Got::Facts(Facts::default()),
                         Want::Thumb(..) => Got::Thumb(None),
-                        Want::Shot(..) | Want::Edit(..) => Got::Shot(None),
+                        Want::Shot(..) => Got::Shot(None),
                         Want::Full(..) => Got::Full(None),
                         Want::Wave(_) => Got::Wave(vec![]),
                         Want::Still(..) => Got::Still(None),
@@ -118,7 +115,6 @@ fn load(want: &Want) -> Got {
             Got::Thumb(later.or_else(|| preview::picture(path, *limit, 0.0)))
         }
         Want::Shot(path, place, _) => Got::Shot(preview::picture(path, LARGE, *place).map(Shot::new)),
-        Want::Edit(path, place, set) => Got::Shot(crate::engine::bulk::look(path, LARGE, *place, set).map(preview::pixels).map(Shot::new)),
         Want::Full(path, place, _) => Got::Full(preview::picture(path, FULL, *place)),
         Want::Wave(path) => Got::Wave(crate::engine::media::loudness(path).unwrap_or_default()),
         Want::Still(path, _, place) => Got::Still(crate::engine::media::still(path, *place as f64 / 1000.0, super::film::STILL).map(preview::pixels)),

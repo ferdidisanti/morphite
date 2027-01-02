@@ -24,7 +24,6 @@ pub mod glyph {
     pub const CONVERT: char = '\u{E8AB}';
     pub const COMPRESS: char = '\u{E73F}';
     pub const MERGE: char = '\u{E71B}';
-    pub const BULK: char = '\u{E762}';
     pub const STOP: char = '\u{E71A}';
     pub const SEARCH: char = '\u{E721}';
     pub const CHECK: char = '\u{E73E}';
@@ -646,7 +645,6 @@ fn sidebar(c: &mut Canvas, s: &mut State, hits: &mut Hits, width: f32) {
             Tool::Convert => "New conversion",
             Tool::Compress => "New compression",
             Tool::Merge => "New merge",
-            Tool::Bulk => "New bulk edit",
         };
         side_row(c, hits, &mut y, 8.0, width, glyph::ADD, new, "", TEXT, Hit::New);
         y += 10.0;
@@ -667,7 +665,6 @@ fn tool_lists(c: &mut Canvas, s: &mut State, hits: &mut Hits, top: f32, width: f
         (Tool::Convert, glyph::CONVERT, "Convert", true),
         (Tool::Compress, glyph::COMPRESS, "Compress", shown(Tool::Compress, Flag::Compress)),
         (Tool::Merge, glyph::MERGE, "Merge", shown(Tool::Merge, Flag::Merge)),
-        (Tool::Bulk, glyph::BULK, "Bulk edit", shown(Tool::Bulk, Flag::Bulk)),
     ]
     .into_iter()
     .filter(|t| t.3)
@@ -794,7 +791,6 @@ fn center(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
             Tool::Convert => "What should we convert?",
             Tool::Compress => "What should we compress?",
             Tool::Merge => "What should we merge?",
-            Tool::Bulk => "What should we edit?",
         };
         c.text(question, rect(x, y, w, 46.0), Regular, 28.0, Center, c.t.ink(TEXT));
         y += 66.0;
@@ -819,9 +815,6 @@ fn center(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
         let from = r.x + r.w + 10.0;
         shrunk_size(c, s, rect(from, y + 14.0, (x + w - 62.0 - from).max(0.0), 34.0));
         shrink_options(c, s, hits, rect(x + 14.0, y + 62.0, w - 28.0, 34.0));
-    } else if s.bulk() {
-        let from = r.x + r.w + 14.0;
-        super::bulk::summary(c, s, hits, rect(from, y + 14.0, (x + w - 62.0 - from).max(0.0), 34.0));
     } else {
         let at = word(c, r.x + r.w + 10.0, if s.merge() { "into" } else { "to" });
         let open = menu_open(s, MenuKind::Target);
@@ -848,7 +841,6 @@ fn center(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
         Tool::Convert => glyph::CONVERT,
         Tool::Compress => glyph::COMPRESS,
         Tool::Merge => glyph::MERGE,
-        Tool::Bulk => glyph::BULK,
     };
     c.icon(icon, go, 15.0, ink);
     if let Status::Working { progress, .. } = &s.status {
@@ -1286,21 +1278,19 @@ pub fn tool_verb(tool: Tool) -> &'static str {
         Tool::Convert => "Convert",
         Tool::Compress => "Compress",
         Tool::Merge => "Merge",
-        Tool::Bulk => "Edit",
     }
 }
 
 /// The page that shows FFmpeg and LibreOffice.
-pub const PROGRAMS: usize = 6;
-const SHORTCUTS: usize = 7;
-const ABOUT: usize = 8;
-pub const PAGES: [(char, &str); 9] = [
+pub const PROGRAMS: usize = 5;
+const SHORTCUTS: usize = 6;
+const ABOUT: usize = 7;
+pub const PAGES: [(char, &str); 8] = [
     ('\u{E9E9}', "General"),
     ('\u{E790}', "Appearance"),
     (glyph::CONVERT, "Convert"),
     (glyph::COMPRESS, "Compress"),
     (glyph::MERGE, "Merge"),
-    (glyph::BULK, "Bulk edit"),
     (glyph::DOWNLOAD, "Programs"),
     (glyph::KEYBOARD, "Shortcuts"),
     (glyph::INFO, "About"),
@@ -1322,7 +1312,6 @@ fn page_rows(s: &State, page: usize) -> Vec<(&'static str, Vec<Row>)> {
                 row("Details panel", "Preview, options, expected size and file details", Toggle(Flag::Panel)),
                 row("Show Compress", "The tool that makes files smaller", Toggle(Flag::Compress)),
                 row("Show Merge", "The tool that joins files into one", Toggle(Flag::Merge)),
-                row("Show Bulk edit", "The tool that changes many files at once", Toggle(Flag::Bulk)),
                 row("Sidebar width", "Or drag its edge. A double-click resets it", Slider(Num::SideWidth)),
                 row("Details width", "Or drag its edge. A double-click resets it", Slider(Num::PanelWidth)),
             ]),
@@ -1375,7 +1364,6 @@ fn page_rows(s: &State, page: usize) -> Vec<(&'static str, Vec<Row>)> {
                 row("Convert accent", "The color of Convert", Colors(Paint::Accent, ACCENTS)),
                 row("Compress accent", "The color of Compress", Colors(Paint::Compress, ACCENTS)),
                 row("Merge accent", "The color of Merge", Colors(Paint::Merge, ACCENTS)),
-                row("Bulk edit accent", "The color of Bulk edit", Colors(Paint::Bulk, ACCENTS)),
                 row("Text", "A is automatic", Colors(Paint::Text, INKS)),
             ]),
             ("Background", main),
@@ -1432,17 +1420,6 @@ fn page_rows(s: &State, page: usize) -> Vec<(&'static str, Vec<Row>)> {
             ("Order", vec![row("Left to right", "Drag a file, or move the selected one with Alt+Left and Alt+Right", Text("".into()))]),
             ("New files", vec![row("Save merged files to", "Without a name of your own, photo.jpg becomes photo-merged.pdf", Folder(Tool::Merge))]),
         ],
-        5 => vec![
-            ("What it changes", vec![
-                row("Pictures and videos", "Crop, turn, size and watermark, then the format", Text("New files".into())),
-                row("Names", "Any kind of file can get a new name", Text("All files".into())),
-            ]),
-            ("New files", vec![
-                row("Save edited files to", "Without a new name, photo.jpg becomes photo-edited.jpg", Folder(Tool::Bulk)),
-                row("Quality", "For files that lose data. PNG keeps every pixel", Slider(Num::BulkQuality)),
-            ]),
-            ("Originals", vec![row("Rename the original files", "Changes only their names, and you can undo it", Toggle(Flag::BulkRename))]),
-        ],
         PROGRAMS => {
             let e = engines();
             let found = |ok: bool| Text(if ok { "Found" } else { "Not found" }.into());
@@ -1470,7 +1447,7 @@ fn page_rows(s: &State, page: usize) -> Vec<(&'static str, Vec<Row>)> {
             };
             let keys = |from: Action, to: Action| ACTIONS[from as usize..=to as usize].iter().map(|a| key(a.action)).collect();
             vec![
-                ("Tools", keys(Action::ToolConvert, Action::ToolBulk)),
+                ("Tools", keys(Action::ToolConvert, Action::ToolMerge)),
                 ("Files", keys(Action::ChooseFiles, Action::New)),
                 ("Format menu", keys(Action::PickRow, Action::NextTab)),
                 ("Window", keys(Action::Settings, Action::ZoomReset)),
@@ -1890,7 +1867,7 @@ mod tests {
     fn settings_search() {
         assert!(found("").is_empty() && found("  ").is_empty() && found("qqq").is_empty());
         assert_eq!(found("remove meta"), ["Remove metadata"]);
-        assert_eq!(found("accent"), ["Convert accent", "Compress accent", "Merge accent", "Bulk edit accent"]);
+        assert_eq!(found("accent"), ["Convert accent", "Compress accent", "Merge accent"]);
         // The words can be in the title, the group, the page or the choices.
         assert!(found("color").contains(&"Background"));
         assert!(found("appearance borders").contains(&"Borders"));
