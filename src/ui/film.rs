@@ -166,14 +166,14 @@ const LEAST: f64 = 0.2;
 const HEAD: f32 = 36.0;
 const RULER: f32 = 26.0;
 const LANE: f32 = 25.0;
-const CLIP: f32 = 96.0;
+const CLIP: f32 = 69.0;
 /// The line with the effects of the pictures above the clips, and the one with those of the sounds below them.
 const EFFECT: f32 = 23.0;
 /// How long an effect lasts that the mouse drops on a clip.
 const DROPPED: f64 = 3.0;
 /// The parts of a clip above and below its pictures: the name and the sound.
 const NAME: f32 = 18.0;
-const SOUND: f32 = 32.0;
+const SOUND: f32 = 20.0;
 /// The space for the button at the left of the clips.
 const SIDE: f32 = 36.0;
 /// The space at both ends of the timeline.
@@ -322,10 +322,6 @@ impl State {
     }
 
     /// The height of a clip in the timeline, and the part of it below the pictures.
-    fn clip_high(&self) -> f32 {
-        if self.gif() { CLIP - SOUND + 5.0 } else { CLIP }
-    }
-
     /// The option for the transitions of all sounds.
     fn usual_join(&self) -> (i32, i32) {
         (self.settings.num(Num::MergeSoundJoin), self.settings.num(Num::MergeSoundCross))
@@ -1401,7 +1397,7 @@ impl State {
         if self.tape() {
             return HEAD + RULER + 8.0 + tape::HIGH + 20.0 + more;
         }
-        HEAD + RULER + self.lanes().clamp(1, 3) as f32 * LANE + 6.0 + self.clip_high() + if self.gif() { 12.0 } else { 20.0 } + more
+        HEAD + RULER + self.lanes().clamp(1, 3) as f32 * LANE + 6.0 + CLIP + 12.0 + more
     }
 
     /// True if a clip has an effect of its picture, or of its sound. A sound has no picture.
@@ -1427,7 +1423,7 @@ impl State {
             let (a, b) = (plan.x(f.area, span.0), plan.x(f.area, span.1));
             plan.bars.push(Bar { ink, span, r: rect(a, top + line as f32 * lane, (b - a).max(4.0), (lane - 2.0).max(2.0)) });
         }
-        let (y, high) = if self.tape() { (top + 6.0, tape::HIGH) } else { (top + count.clamp(1, 3) as f32 * LANE + 4.0, self.clip_high()) };
+        let (y, high) = if self.tape() { (top + 6.0, tape::HIGH) } else { (top + count.clamp(1, 3) as f32 * LANE + 4.0, CLIP) };
         let y = y + if self.has_effects(true) { EFFECT } else { 0.0 };
         for (i, t) in tracks.iter().enumerate() {
             let more = shift.filter(|s| i >= s.0).map_or(0.0, |s| s.1);
@@ -1985,8 +1981,7 @@ pub const PLAYER: f32 = editor::LOW;
 pub fn player(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect) {
     let tape = s.tape();
     let y = r.y + (r.h - 30.0) / 2.0;
-    // A click next to a button must not close the preview.
-    hits.add(r, Hit::Modal);
+    editor::low_bar(c, hits, r);
     let end = s.tracks().map_or(0.0, |t| t.1);
     let now = panel::precise(s.place());
     let wide = panel::number_width(c, s, &now, Knob::Place, false).max(54.0);

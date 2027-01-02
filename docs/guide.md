@@ -44,7 +44,7 @@ The options are in a panel at the right side of the large preview. They apply to
 - Sound: the bit rate.
 - Part or Pages: the part of a video or a sound, or the pages of a PDF. This works only with one file in the list.
 
-The gear at the top of every large preview opens a small menu with the color behind the file (with a plus for your own colors), its opacity and the blur of the window behind it. It does not change the new file. The same choices are in Settings, Appearance.
+The gear at the top of every large preview opens a small menu with the color behind the file (with a plus for your own colors), its opacity and the blur of the window behind it. At first the color is off (0%) and the blur is at its highest (60 px). It does not change the new file. The same choices are in Settings, Appearance.
 
 To give a new file another name, click the name below the file, in the details sidebar or at the top of the large preview. F2 does the same for the selected file. This works in Convert and Compress. An empty name brings the usual one back.
 

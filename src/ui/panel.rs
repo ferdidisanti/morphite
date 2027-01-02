@@ -681,6 +681,8 @@ pub fn details_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect, 
             }
             if let Some(kept) = kept {
                 (s.lens, s.scroll) = kept;
+                // The sharp pages are for the large preview.
+                s.sharp_wants.clear();
             }
         }
         let seeks = s.sounds() && hits.hover == Hit::Slide(Knob::Place);
