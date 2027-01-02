@@ -71,6 +71,18 @@ A method that keeps every pixel ignores the quality. PNG and WebP at quality 100
 
 A new file gets "-small" in its name, such as photo-small.jpg. If the new file would not be smaller, Morphite keeps the original and saves nothing. The bar shows the size of all files before and after, and each file shows its own sizes. Convert and Compress each have a page in the settings with the same groups: Start and New files. Compress also sets the first quality and the methods there. Settings, Appearance sets the accent color of each tool. "Show Compress" in Settings, General hides it from the sidebar.
 
+### Merge
+
+Merge joins two or more files into one. The first file decides what it makes:
+
+| Files | New file | How |
+|---|---|---|
+| PDFs, pictures, Word, PowerPoint, Excel, Markdown and text | One PDF | PDF pages stay as they are. Other files become pages first, as in Convert. |
+| Videos | One video in any video format | The streams are copied without loss if all videos have the same format, size, frame rate and sound. Otherwise Morphite encodes them once at quality 90, at the size of the first video, with black bars where a picture has another shape. A video without sound gets silence. |
+| Audio files | One audio file in any audio format | The sound is copied without loss if all files match and the format can hold it. Otherwise it is encoded once. WAV, AIFF and FLAC stay lossless. |
+
+Files of another kind stay out, and the line under the files says so. The target starts at the format of the first file, or PDF for pages. Merge joins the files from left to right, and each picture shows its place. Rest the mouse on a picture and click its arrows to move it, or press Alt+Left and Alt+Right to move the selected file. The new file takes the name of the first file with "-merged", such as photo-merged.pdf. Result in the details sidebar shows the name, the pages or the length, and how the files joined. Merge has its own folder and accent color in the settings. "Show Merge" in Settings, General hides it from the sidebar.
+
 Each sidebar has its own width. Drag its inner edge to change it, and double-click the edge to reset it. Both can be hidden. Rest the mouse on an icon to see its name.
 
 The gear at the bottom left opens the settings: colors, background (a color, your own image, or see-through with blur), pattern, panel opacity, font, text size, zoom (100 to 200%), shortcuts, what happens after a conversion, and the program for Office files. Start typing there to search for a setting.
@@ -85,13 +97,14 @@ These are the first shortcuts. You can change all of them except the last one in
 | Ctrl+K | Open the target menu |
 | Ctrl+1 to Ctrl+9 | Pick a row in the menu |
 | Tab | Next category |
-| Enter | Convert or compress |
+| Enter | Convert, compress or merge |
 | Esc | Close the menu, or cancel |
 | Space | Large preview |
 | Left, Right | Select another file |
+| Alt+Left, Alt+Right | Move the selected file in Merge |
 | Delete | Take the selected file off the list |
 | Ctrl+N | New conversion |
-| Alt+1, Alt+2 | Open Convert, open Compress |
+| Alt+1, Alt+2, Alt+3 | Open Convert, Compress or Merge |
 | Ctrl+B | Show or hide the sidebar |
 | Ctrl+D | Show or hide the details sidebar |
 | Ctrl+, | Settings |
@@ -142,7 +155,7 @@ The menu shows only targets that fit the selected files.
 
 ## Quality
 
-A second line of the bar sets Quality or Max size, as in Compress. You can set the quality before you add files. Max size needs a file and a target. Max size lowers the quality and the size until each file fits under the limit, such as 500 KB or 8 MB. Every slider starts at its right end. For quality and bit rate that end is called "Highest". Where the format can keep everything, the result is lossless. JPG, MP3 and similar formats always lose a little. "Highest" can make large files.
+A second line of the bar sets Quality or Max size, as in Compress. You can set the quality before you add files. Max size needs a file and a target. Max size lowers the quality and the size until each file fits under the limit, such as 500 KB or 8 MB. Every slider starts at its right end. The quality slider stops every 5 and ends at 100, which keeps the most. The bit rate slider ends at "Highest". Where the format can keep everything, the result is lossless. JPG, MP3 and similar formats always lose a little. Quality 100 can make large files.
 
 A slider that cannot change anything for a format is gray and says "Not available". Rest the mouse on it to see the reason. In the bar, the reason takes the place of the slider. For example, PNG always keeps every pixel, so it has no quality setting.
 
@@ -212,7 +225,7 @@ The installer is the same file as the program. It installs when its name contain
 ## Code
 
 - `src/formats.rs`: the format list and the rules for what converts to what
-- `src/engine/`: one file per group of formats, `options.rs` for the options, `preview.rs` for thumbnails, file details and the expected size, `parts.rs` for downloads and `setup.rs` for the installer
+- `src/engine/`: one file per group of formats, `merge.rs` for Merge, `options.rs` for the options, `preview.rs` for thumbnails, file details and the expected size, `parts.rs` for downloads and `setup.rs` for the installer
 - `src/ui/`: the window, drawn with Direct2D on the CPU. `gallery.rs` is the file view and `panel.rs` is the details sidebar
 - `src/keys.rs`: the shortcuts
 

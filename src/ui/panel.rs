@@ -314,7 +314,9 @@ pub fn details_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect, 
             divider(c, y);
             y += 16.0;
         }
-        let hint = if s.compress() {
+        let hint = if s.merge() {
+            "Add two or more files to see their order and the file that they make."
+        } else if s.compress() {
             "Add a file to see its preview and how small it gets."
         } else {
             "Add a file to see its preview, its options and its details."
@@ -330,7 +332,9 @@ pub fn details_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect, 
     segmented(c, hits, x, y + 12.0, &[("Details", !result, Hit::ShowResult(false)), ("Result", result, Hit::ShowResult(true))]);
     y += 54.0;
     let facts = facts.unwrap_or_default();
-    if result {
+    if result && s.merge() {
+        y = merge_rows(c, s, x, y, w);
+    } else if result {
         y = result_rows(c, s, x, y, w, format, &facts);
     } else {
         pair(c, &mut y, "Type", &format.kind(), ink);
@@ -415,6 +419,55 @@ fn width_of(value: &str) -> Option<f64> {
 }
 
 /// The facts of the selected file as it becomes: measured from the new file, or expected from the options.
+/// The one file that Merge makes: its name, its length or pages, and how the files join.
+fn merge_rows(c: &mut Canvas, s: &State, x: f32, mut y: f32, w: f32) -> f32 {
+    let ink = c.t.ink(TEXT);
+    let faint = c.t.ink(FAINT);
+    let n = s.files.len();
+    fact(c, x, w, &mut y, "Place", &format!("{} of {n}", s.selected + 1), ink, None);
+    let Some(to) = s.target else {
+        c.paragraph("Choose the format of the new file.", rect(x, y, w, 40.0), 12.5, faint);
+        return y + 44.0;
+    };
+    let made = s.made.first().cloned().flatten();
+    let name = match &made {
+        Some(m) => m.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+        None => {
+            let (stem, _) = s.files.first().map(|f| crate::formats::split_name(f)).unwrap_or_default();
+            format!("{stem}-merged.{}", to.exts[0])
+        }
+    };
+    fact(c, x, w, &mut y, "New file", &name, ink, None);
+    let all: Vec<_> = s.files.iter().filter_map(|f| s.facts.get(f)).collect();
+    if all.len() == n {
+        let seconds: f64 = all.iter().map(|f| f.seconds).sum();
+        let pages: u32 = all.iter().map(|f| f.pages.max(1)).sum();
+        match s.merge_kind() {
+            Some(crate::engine::merge::Kind::Pages) => {
+                fact(c, x, w, &mut y, "Pages", &format!("About {pages}"), ink, None)
+            }
+            Some(_) if seconds > 0.0 => fact(c, x, w, &mut y, "Length", &clock(seconds), ink, None),
+            _ => {}
+        }
+    }
+    match (&made, s.new_sizes.first()) {
+        (Some(_), Some(&after)) if after > 0 => fact(c, x, w, &mut y, "Size", &file_size(after), ink, None),
+        _ => fact(c, x, w, &mut y, "Size", "After merging", faint, None),
+    }
+    let how = match (&made, s.merge_kind()) {
+        (Some(_), _) => s.notes.first().cloned().unwrap_or_default(),
+        (None, Some(crate::engine::merge::Kind::Pages)) => "Pages stay as they are. Pictures and documents become pages first".into(),
+        (None, _) => "Copied without loss if all files match. Otherwise encoded once".into(),
+    };
+    if !how.is_empty() {
+        y += 4.0;
+        let h = c.paragraph_height(&how, w, 12.0);
+        c.paragraph(&how, rect(x, y, w, h + 4.0), 12.0, c.t.ink(DIM));
+        y += h + 10.0;
+    }
+    y
+}
+
 fn result_rows(c: &mut Canvas, s: &State, x: f32, mut y: f32, w: f32, from: Fmt, facts: &Facts) -> f32 {
     let ink = c.t.ink(TEXT);
     let Some(to) = s.to() else {
@@ -591,7 +644,7 @@ fn option(c: &mut Canvas, s: &State, hits: &mut Hits, control: Control, x: f32, 
     }
     let now = s.value(control);
     let (name, zero) = match control {
-        Control::Quality => ("Quality", "Highest"),
+        Control::Quality => ("Quality", "100"),
         Control::Side => ("Size", "Original"),
         Control::Fps => ("Frames per second", "Original"),
         Control::Kbps => ("Bit rate", "Highest"),
@@ -614,7 +667,8 @@ fn option(c: &mut Canvas, s: &State, hits: &mut Hits, control: Control, x: f32, 
     }
     let stops = s.stops(control);
     if stops.is_empty() {
-        slider(c, hits, s, track, &[quality_place(if now > 0 { now } else { 100 })], 0, knob);
+        let steps = if control == Control::Quality { super::state::QUALITY_STEPS } else { 0 };
+        slider(c, hits, s, track, &[quality_place(if now > 0 { now } else { 100 })], steps, knob);
         return 62.0;
     }
     slider(c, hits, s, track, &[place_of(&stops, now)], stops.len() as i32 - 1, knob);
