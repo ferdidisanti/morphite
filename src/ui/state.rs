@@ -40,7 +40,9 @@ pub enum Hit {
     DropSpot,
     /// Shows or hides the recent files of a tool.
     Fold(Tool),
-    /// Opens or closes a section of the details.
+    /// Opens the large preview with its options.
+    Options,
+    /// Opens or closes a section of the options.
     Group(Group),
     /// Shows the file as it is (false) or as it becomes (true).
     ShowResult(bool),

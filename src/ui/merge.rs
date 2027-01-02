@@ -1,4 +1,4 @@
-//! The options of Merge in the details panel, and the text fields for a name and for a part of a file.
+//! The options of Merge for its editors, and the text fields for a name and for a part of a file.
 
 use super::gfx::{Align::*, Canvas, Font::*, Rect, rect};
 use super::{art, panel};
@@ -34,7 +34,7 @@ pub enum Row {
     Cards(&'static str, Num, &'static [&'static str]),
 }
 
-/// The options that are only in the editor. The editor also has all the ones of the panel.
+/// The options of the editors that are not in a section.
 fn in_editor(kind: Kind) -> (&'static [Num], &'static [Flag]) {
     match kind {
         Kind::Pages => (&[Num::MergeNumbers], &[]),
@@ -43,12 +43,12 @@ fn in_editor(kind: Kind) -> (&'static [Num], &'static [Flag]) {
     }
 }
 
-/// The options in the panel that change something for this kind of merge.
+/// The options in the sections that change something for this kind of merge.
 fn rows(s: &State, kind: Kind) -> Vec<Row> {
     sections(s, kind).into_iter().flat_map(|g| g.2).collect()
 }
 
-/// The same options in the sections of the panel.
+/// The same options in their sections.
 pub fn sections(s: &State, kind: Kind) -> Vec<(Group, &'static str, Vec<Row>)> {
     use Row::*;
     let num = |n| s.settings.num(n);
@@ -61,7 +61,7 @@ pub fn sections(s: &State, kind: Kind) -> Vec<(Group, &'static str, Vec<Row>)> {
                 Color("Page color", Paint::Page, PAPER_COLORS),
             ];
             let layout = vec![Sheet("Pages on a sheet", Num::MergeSheet)];
-            vec![(Group::Pages, "Pages", pages), (Group::Layout, "Layout", layout), (Group::File, "File", vec![])]
+            vec![(Group::Pages, "Page format", pages), (Group::Layout, "Layout", layout), (Group::File, "File", vec![])]
         }
         Kind::Video => {
             let mut picture = vec![
@@ -334,26 +334,6 @@ fn shapes(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, w: f32, nu
     12usize.div_ceil(columns) as f32 * (CARD + GAP) - GAP
 }
 
-/// Draws the options in their sections. `file` draws what every tool has in the last one. Returns the end.
-pub fn options(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, mut y: f32, w: f32, file: impl Fn(&mut Canvas, &mut Hits, f32) -> f32) -> f32 {
-    let Some(kind) = s.merge_kind() else { return y };
-    // Only this file.
-    let pages = s.part(s.selected).0;
-    if kind == Kind::Pages && several(s) && panel::head(c, s, hits, x, &mut y, w, Group::Part, "Selected file", if pages.is_empty() { "All pages" } else { pages }) {
-        y = part(c, s, hits, x, y, w);
-    }
-    for (group, title, list) in sections(s, kind) {
-        if !panel::head(c, s, hits, x, &mut y, w, group, title, &inside(s, group, &list)) {
-            continue;
-        }
-        for one in list {
-            y = row(c, s, hits, x, y, w, one);
-        }
-        y = if group == Group::File { file(c, hits, y) } else { y + 4.0 };
-    }
-    y
-}
-
 /// True if the selected file can have more than one page.
 pub fn several(s: &State) -> bool {
     let format = s.files.get(s.selected).and_then(|f| detect(f));
@@ -362,8 +342,8 @@ pub fn several(s: &State) -> bool {
 
 /// The pages that the merge takes from the selected file. Returns the end.
 pub fn part(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, w: f32) -> f32 {
-    c.text("Pages", rect(x, y, 60.0, 30.0), Regular, 12.5, Left, c.t.ink(DIM + 0.15));
-    field(c, s, hits, rect(x + 60.0, y, w - 60.0, 30.0), s.part(s.selected).0, "All, or 1-3, 8", Knob::Part);
+    c.text("Use pages", rect(x, y, 70.0, 30.0), Regular, 12.5, Left, c.t.ink(DIM + 0.15));
+    field(c, s, hits, rect(x + 72.0, y, w - 72.0, 30.0), s.part(s.selected).0, "All, or 1-3, 8", Knob::Part);
     y + 44.0
 }
 
@@ -527,9 +507,6 @@ pub fn name_line(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect) {
     let from = c.measure(title, Regular, 12.5) + 14.0;
     c.text(title, rect(r.x + 4.0, r.y, from, r.h), Regular, 12.5, Left, c.t.ink(DIM));
     let mut end = r.x + r.w;
-    if !s.settings.on(Flag::Panel) {
-        end -= button(c, hits, end, r.y + 2.0, "Options", Hit::Toggle(Flag::Panel)) + 10.0;
-    }
     if let Some(to) = s.target {
         let ext = format!(".{}", to.exts[0]);
         let w = c.measure(&ext, Regular, 12.5) + 4.0;

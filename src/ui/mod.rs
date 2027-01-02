@@ -11,6 +11,7 @@ mod loader;
 mod merge;
 mod panel;
 mod presets;
+mod side;
 mod state;
 mod tape;
 mod view;
@@ -581,7 +582,7 @@ impl Ui {
         s.same_sound = false;
         // Compress shows the size in the middle too.
         // Merge makes one file, and its size is about the sum.
-        let ready = s.can_start() && s.setup.is_none() && !s.merge() && (s.compress() || s.settings.on(Flag::Panel));
+        let ready = s.can_start() && s.setup.is_none() && !s.merge() && (s.compress() || s.large || s.settings.on(Flag::Panel));
         // After a conversion the real size is known.
         if !ready || s.last.is_some() {
             s.expected = Expected::Unknown;
@@ -1033,6 +1034,9 @@ impl Ui {
             s.full = [None, None];
             s.need_full = false;
             self.full_request = usize::MAX;
+        } else if !self.state.settings.on(Flag::Panel) {
+            // Without the details, nobody asked for the size so far.
+            self.guess_soon();
         }
         self.redraw();
     }
@@ -1218,8 +1222,8 @@ impl Ui {
             let above = top.y - h - gap;
             let y = if below + h <= area.bottom || above < area.top { below.min(area.bottom - h) } else { above };
             let mut x = top.x;
-            if kind == MenuKind::Preset {
-                // It is wider than its button, so it ends where the details end.
+            if matches!(kind, MenuKind::Preset | MenuKind::Target) {
+                // It can be wider than the room next to its button, so it stays inside the window.
                 let mut window = RECT::default();
                 let _ = GetWindowRect(self.main, &mut window);
                 x = x.min(window.right - w - (16.0 * k) as i32);
@@ -2245,6 +2249,10 @@ impl Ui {
             Hit::Found(i) => self.open_found(i),
             Hit::New => self.new_conversion(),
             Hit::Large(on) => self.show_large(on),
+            Hit::Options => {
+                self.state.settings.set_flag(Flag::EditorOptions, true);
+                self.show_large(true);
+            }
             Hit::Play if self.player.is_some() => {
                 self.stop_player();
             }
@@ -2513,6 +2521,7 @@ impl Ui {
 
     fn new_conversion(&mut self) {
         if self.state.running.is_none() {
+            self.show_large(false);
             self.state.set_files(vec![]);
             self.state.target = None;
             self.state.options = Options::default();

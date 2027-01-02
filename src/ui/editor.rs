@@ -1817,10 +1817,7 @@ pub fn editor(c: &mut Canvas, s: &mut State, hits: &mut Hits) {
         edge(c, s, hits, left, Knob::Pages);
     }
     if options {
-        let area = rect(c.w - right, 0.0, right, c.h);
-        side_plate(c, hits, area);
-        options_panel(c, s, hits, area);
-        edge(c, s, hits, area.x, Knob::Options);
+        side_panel(c, s, hits, right);
     }
     if film {
         super::film::dragged_card(c, s);
@@ -1840,9 +1837,17 @@ pub fn editor(c: &mut Canvas, s: &mut State, hits: &mut Hits) {
     tool_row(c, s, hits, &parts, r.x + 5.0, r.y + 5.0);
 }
 
+/// The options at the right side of the large preview. The mouse drags their edge.
+pub fn side_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, w: f32) {
+    let area = rect(c.w - w, 0.0, w, c.h);
+    side_plate(c, hits, area);
+    if s.merge() { options_panel(c, s, hits, area) } else { super::side::options(c, s, hits, area) }
+    edge(c, s, hits, area.x, Knob::Options);
+}
+
 /// Where the name of the file starts: after the button that goes back, the one that shows the small pages, and the sign.
 pub fn title_at(pages: f32, button: bool) -> f32 {
-    let from = if button { 134.0 } else { 94.0 };
+    let from = if button { 162.0 } else { 122.0 };
     if pages > 0.0 { (pages + 12.0).max(from) } else { from }
 }
 
@@ -1854,16 +1859,17 @@ pub fn title_end(c: &Canvas, options: f32) -> f32 {
 /// The width of that button.
 pub const EXPORT: f32 = 104.0;
 
-/// The button that goes back to the files.
-pub fn back(c: &mut Canvas, hits: &mut Hits) {
-    let r = rect(8.0, 8.0, 76.0, 28.0);
+/// The button that goes back to the files, with the sign of the open tool.
+pub fn back(c: &mut Canvas, s: &State, hits: &mut Hits) {
+    let r = rect(8.0, 8.0, 104.0, 28.0);
     let hover = hits.add(r, Hit::Large(false));
     let warm = c.ease_on("back", hover);
     c.fill(r, small_radius(c), c.t.ink(0.07 + 0.08 * warm));
     let ink = c.t.ink(DIM + (TEXT - DIM) * warm);
     let x = r.x + 15.0 - 2.0 * warm;
     c.lines(&[(x + 5.0, 17.0), (x, 22.0), (x + 5.0, 27.0)], 1.6, ink);
-    c.text("Files", rect(r.x + 28.0, r.y, 44.0, r.h), Medium, 13.0, Left, ink);
+    art::badge(c, rect(r.x + 28.0, r.y + 4.0, 20.0, 20.0), s.tool, c.t.accent, 0.0);
+    c.text("Files", rect(r.x + 56.0, r.y, 44.0, r.h), Medium, 13.0, Left, ink);
 }
 
 fn plate(c: &Canvas, hits: &mut Hits, r: Rect) {
@@ -1933,12 +1939,12 @@ pub fn zoom(c: &mut Canvas, s: &State, hits: &mut Hits, right: f32, y: f32) {
 }
 
 /// The bar for one picture or a video: the place, if there is more than one, and the zoom.
-pub fn short_bar(c: &mut Canvas, s: &State, hits: &mut Hits, moves: bool) {
+pub fn short_bar(c: &mut Canvas, s: &State, hits: &mut Hits, room: f32, moves: bool) {
     // A sound has nothing to enlarge.
     let plays = moves && s.play_length() > 0.0;
     let zooms = if plays && s.sounds() { -20.0 } else { ZOOM + 46.0 };
-    let w = if moves { (c.w - 24.0).min(if plays { 780.0 } else { 620.0 }) } else { zooms + 16.0 };
-    let r = rect(((c.w - w) / 2.0).round(), c.h - HIGH - 10.0, w, HIGH);
+    let w = if moves { (room - 24.0).min(if plays { 780.0 } else { 620.0 }) } else { zooms + 16.0 };
+    let r = rect(((room - w) / 2.0).round(), c.h - HIGH - 10.0, w, HIGH);
     plate(c, hits, r);
     let y = r.y + 5.0;
     if moves {
@@ -2185,7 +2191,7 @@ pub enum Row {
     Font,
     /// The length, the start and the end of a clip.
     Ends,
-    /// An option that is in the details too.
+    /// An option of the whole merge.
     Merge(super::merge::Row),
     /// The pages of the file on screen, with its name.
     Part(String),
@@ -2288,6 +2294,26 @@ pub fn dial_text(s: &State, dial: Dial) -> String {
 }
 
 /// The options of the chosen drawing or of the tool: what is always there, and the sections.
+/// The color behind the large preview, and how much of the window shows through it.
+fn backdrop(s: &State) -> Section {
+    let mut rows = vec![Row::Backdrop(PREVIEWS.len() + s.settings.backdrops.len() + 1), Row::Number("Opacity", Num::PreviewOpacity)];
+    // Behind a solid color there is nothing to blur.
+    if s.settings.num(Num::PreviewOpacity) < 100 {
+        rows.push(Row::Number("Blur", Num::PreviewBlur));
+    }
+    let inside = format!("{}, {}%", color_name(s.settings.paint(Paint::Preview)), s.settings.num(Num::PreviewOpacity));
+    Section { group: Group::Backdrop, title: "Background", inside, rows }
+}
+
+/// The same section for the options of Convert and Compress. Returns the end.
+pub fn background(c: &mut Canvas, s: &mut State, hits: &mut Hits, x: f32, mut y: f32, w: f32) -> f32 {
+    let part = backdrop(s);
+    if panel::head(c, s, hits, x, &mut y, w, part.group, part.title, &part.inside) {
+        y = draw_rows(c, s, hits, &part.rows, x, y, w) + 4.0;
+    }
+    y
+}
+
 fn option_rows(s: &State) -> (Vec<Row>, Vec<Section>) {
     let e = &s.editor;
     let Some(kind) = e.kind() else {
@@ -2303,13 +2329,7 @@ fn option_rows(s: &State) -> (Vec<Row>, Vec<Section>) {
                 return (super::film::whole_tab(s), vec![]);
             }
             let first = if s.timed() { super::film::facts(s) } else { vec![Row::Note("Click a drawing or a text to change it. Drag it to another place, or pull its corners. The Delete key removes it.")] };
-            let mut rows = vec![Row::Backdrop(PREVIEWS.len() + s.settings.backdrops.len() + 1), Row::Number("Opacity", Num::PreviewOpacity)];
-            // Behind a solid color there is nothing to blur.
-            if s.settings.num(Num::PreviewOpacity) < 100 {
-                rows.push(Row::Number("Blur", Num::PreviewBlur));
-            }
-            let inside = format!("{}, {}%", color_name(s.settings.paint(Paint::Preview)), s.settings.num(Num::PreviewOpacity));
-            let back = Section { group: Group::Backdrop, title: "Background", inside, rows };
+            let back = backdrop(s);
             if s.timed() {
                 let kind = if s.tape() { crate::engine::merge::Kind::Audio } else { crate::engine::merge::Kind::Video };
                 let mut sections = detail_sections(s, kind, &[Group::File]);
@@ -2635,6 +2655,15 @@ fn one_name(e: &Editor) -> &'static str {
     e.kind().map_or("", kind_name)
 }
 
+/// The title of the options, next to the buttons of the window.
+pub fn panel_title(c: &mut Canvas, all: Rect, title: &str) {
+    // A narrow panel has room for one word. A long one gets smaller before it reaches the buttons.
+    let room = all.w - 190.0;
+    let title = if c.measure(title, Medium, 14.0) > room { title.trim_end_matches(" editor") } else { title };
+    let size = 14.0 * (room / c.measure(title, Medium, 14.0)).min(1.0);
+    c.text(title, rect(all.x + 16.0, 8.0, 130.0, 28.0), Medium, size, Left, c.t.ink(TEXT));
+}
+
 /// The options at the right side of the document, over the whole height of the window like the details.
 fn options_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect) {
     let e = &s.editor;
@@ -2656,18 +2685,7 @@ fn options_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect) {
         _ if e.target().is_some() => one_name(e),
         _ => name,
     };
-    // A narrow panel has room for one word. A long one gets smaller before it reaches the buttons.
-    let room = all.w - 218.0;
-    let title = if c.measure(title, Medium, 14.0) > room { title.trim_end_matches(" editor") } else { title };
-    let wide = c.measure(title, Medium, 14.0);
-    let mut left = all.x + 16.0;
-    // A long name takes the place of the sign.
-    if wide * 0.88 <= room {
-        art::badge(c, rect(all.x + 14.0, 11.0, 22.0, 22.0), s.tool, c.t.accent, 0.0);
-        left += 28.0;
-    }
-    let size = 14.0 * ((all.x + 44.0 + room - left) / wide).min(1.0);
-    c.text(title, rect(left, 8.0, 130.0, 28.0), Medium, size, Left, c.t.ink(TEXT));
+    panel_title(c, all, title);
     let mut area = rect(all.x, TITLE_HEIGHT, all.w, all.h - TITLE_HEIGHT);
     // The button that makes the file has its own place below everything that scrolls.
     let foot = super::home::export_height(s);
