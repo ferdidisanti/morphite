@@ -380,11 +380,14 @@ pub fn shot(c: &mut Canvas, s: &mut State, hits: &mut Hits, view: Rect, large: b
 
     let size = if large { 12.0 } else { 10.5 };
     // It shows the longest text that has room.
-    let pill = |c: &mut Canvas, texts: &[String], right: bool, room: f32| {
+    let pill = |c: &mut Canvas, on: Rect, texts: &[String], right: bool, room: f32| {
+        if on.h < size + 16.0 {
+            return;
+        }
         let fit = texts.iter().map(|t| (t, c.measure(t, Medium, size) + 14.0)).find(|t| room > t.1 + 12.0);
         if let Some((text, w)) = fit {
-            let x = if right { shown.x + shown.w - w - 6.0 } else { shown.x + 6.0 };
-            let r = rect(x, shown.y + shown.h - size - 16.0, w, size + 10.0);
+            let x = if right { on.x + on.w - w - 6.0 } else { on.x + 6.0 };
+            let r = rect(x, on.y + on.h - size - 16.0, w, size + 10.0);
             c.fill(r, 5.0, BLACK.alpha(0.62));
             c.text(text, r, Medium, size, Center, WHITE.alpha(0.94));
         }
@@ -397,19 +400,25 @@ pub fn shot(c: &mut Canvas, s: &mut State, hits: &mut Hits, view: Rect, large: b
             true => "No preview of the result".into(),
             false => "Making the result...".into(),
         };
-        pill(c, &[text], true, shown.w);
+        pill(c, shown, &[text], true, shown.w);
     }
     if pair && pictures[0].is_none() {
         let text = if s.before.is_some() { compare::missing(s, 0) } else { "Loading...".into() };
-        pill(c, &[text], false, shown.w);
+        pill(c, shown, &[text], false, shown.w);
     }
     if both {
         if playing.is_some_and(|p| p.waits) {
-            pill(c, &["Making the result...".into()], true, shown.w);
+            pill(c, shown, &["Making the result...".into()], true, shown.w);
         }
-        pill(c, &names[0], false, line - shown.x);
+        // Two pictures can have different shapes. Each name stays on its own picture.
+        let [left, right] = [place, second].map(|p| {
+            let (x, y) = (p.x.max(shown.x), p.y.max(shown.y));
+            let (w, h) = ((p.x + p.w).min(shown.x + shown.w) - x, (p.y + p.h).min(shown.y + shown.h) - y);
+            if pair { rect(x, y, w, h) } else { shown }
+        });
+        pill(c, left, &names[0], false, line.min(left.x + left.w) - left.x);
         if !playing.is_some_and(|p| p.waits) {
-            pill(c, &names[1], true, shown.x + shown.w - line);
+            pill(c, right, &names[1], true, right.x + right.w - line.max(right.x));
         }
         let grip = if large { 15.0 } else { 11.0 };
         let hover = hits.add(rect(line - grip, shown.y, grip * 2.0, shown.h), Hit::Slide(Knob::Split));

@@ -878,17 +878,28 @@ pub fn two_way(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, w: f3
         Num::PhotoWarmth => {
             let n = (w / 4.0) as usize;
             c.fill(r, radius, c.t.base.mix(c.t.ink, 0.06).alpha(1.0));
-            c.clip(r);
-            for i in 0..n {
-                let t = (i as f32 + 0.5) / n as f32;
+            // In the round corners each column is one screen pixel wide and ends where the corner does.
+            let round = radius.clamp(0.0, HIGH / 2.0);
+            let thin = (round * c.scale()).ceil() as usize;
+            let mut columns = Vec::with_capacity(n + thin * 2);
+            columns.extend((0..thin).map(|i| (round * i as f32 / thin as f32, round / thin as f32)));
+            columns.extend((0..n).map(|i| (round + (w - round * 2.0) * i as f32 / n as f32, (w - round * 2.0) / n as f32)));
+            columns.extend((0..thin).map(|i| (w - round + round * i as f32 / thin as f32, round / thin as f32)));
+            for (from, wide) in columns {
+                let middle = from + wide / 2.0;
+                let t = middle / w;
+                let far = (round - middle.min(w - middle)).max(0.0);
+                let cut = round - (round * round - far * far).max(0.0).sqrt();
                 let side = if t < 0.5 { Color::rgb(0x3B82F6) } else { Color::rgb(0xF59E0B) };
-                let part = rect(x + w * i as f32 / n as f32, y, w / n as f32 + 0.5, HIGH);
+                // The columns overlap a little toward the shorter one.
+                let back = if from >= w - round { 0.5 } else { 0.0 };
+                let on = if back > 0.0 || from + wide > w - 0.5 { 0.0 } else { 0.5 };
+                let part = rect(x + from - back, y + cut, wide + back + on, HIGH - cut * 2.0);
                 let k = (t - 0.5).abs() * 0.75;
-                // The columns overlap a little, so their colors are solid.
+                // Columns that overlap need solid colors.
                 let ground = c.t.base.mix(c.t.ink, 0.06);
                 c.shade(part, 0.0, ground.mix(side.mix(Color::rgb(0xD946EF), 0.45), k + 0.10).alpha(1.0), ground.mix(side.mix(Color::rgb(0x22C55E), 0.45), k + 0.10).alpha(1.0));
             }
-            c.unclip();
         }
         _ => {
             c.fill(r, radius, c.t.ink(0.05));
