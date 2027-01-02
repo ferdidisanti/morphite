@@ -1770,7 +1770,9 @@ pub const ZOOM: f32 = 104.0;
 /// The same with the button that shows the whole picture.
 pub const ZOOM_FIT: f32 = ZOOM + 46.0;
 /// The height of the bar below a large preview.
-pub const LOW: f32 = 36.0;
+pub const LOW: f32 = 30.0;
+/// The height of the buttons in it.
+pub const LOW_BUTTON: f32 = 24.0;
 
 /// The document with everything around it.
 pub fn editor(c: &mut Canvas, s: &mut State, hits: &mut Hits) {
@@ -1955,7 +1957,7 @@ pub fn zoom(c: &mut Canvas, s: &State, hits: &mut Hits, right: f32, y: f32) {
 
 /// The zoom with the button that shows the whole picture.
 pub fn zoom_fit(c: &mut Canvas, s: &State, hits: &mut Hits, right: f32, y: f32) {
-    let fit = rect(right - 42.0, y + 3.0, 42.0, 28.0);
+    let fit = rect(right - 42.0, y + 5.0, 42.0, LOW_BUTTON);
     let hover = hits.add(fit, Hit::LookZoom(0));
     if hover {
         c.fill(fit, small_radius(c), c.t.ink(0.10));
@@ -1968,9 +1970,9 @@ pub fn zoom_fit(c: &mut Canvas, s: &State, hits: &mut Hits, right: f32, y: f32) 
 pub fn steps(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32) -> f32 {
     let text = format!("{} of {}", s.selected + 1, s.files.len());
     let w = c.measure(&text, Regular, 12.5) + 8.0;
-    icon_button(c, hits, rect(x, y + 3.0, 26.0, 28.0), glyph::LEFT, 11.0, Hit::Step(-1));
+    icon_button(c, hits, rect(x, y + 5.0, 26.0, LOW_BUTTON), glyph::LEFT, 11.0, Hit::Step(-1));
     c.text(&text, rect(x + 26.0, y, w, 34.0), Regular, 12.5, Center, c.t.ink(DIM));
-    icon_button(c, hits, rect(x + 26.0 + w, y + 3.0, 26.0, 28.0), glyph::RIGHT, 11.0, Hit::Step(1));
+    icon_button(c, hits, rect(x + 26.0 + w, y + 5.0, 26.0, LOW_BUTTON), glyph::RIGHT, 11.0, Hit::Step(1));
     w + 52.0
 }
 
@@ -1985,7 +1987,8 @@ pub fn low_bar(c: &Canvas, hits: &mut Hits, r: Rect) {
 /// The bar for the preview of Convert, Compress and Compare: the other files, the place in a video or a document, and the zoom.
 pub fn short_bar(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect, moves: bool) {
     low_bar(c, hits, r);
-    let y = r.y + 1.0;
+    // The row is 34 high around the middle of the bar.
+    let y = r.y + (r.h - 34.0) / 2.0;
     let (mut x, mut end) = (r.x + 10.0, r.x + r.w - 10.0);
     // Compare has both files on screen.
     if s.files.len() > 1 && !s.compare() && end - x > 240.0 {
@@ -2001,7 +2004,7 @@ pub fn short_bar(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect, moves: boo
         return;
     }
     if plays {
-        panel::play_button(c, s, hits, rect(x, y + 3.0, 36.0, 28.0));
+        panel::play_button(c, s, hits, rect(x, y + 5.0, 36.0, LOW_BUTTON));
         x += 44.0;
         if end - x > panel::VOLUME + 180.0 {
             panel::volume(c, s, hits, end, y + 3.0);
@@ -2010,7 +2013,7 @@ pub fn short_bar(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect, moves: boo
         if s.compares_sound() && !s.same_sound && end - x > 320.0 {
             let items = panel::hear(s);
             end -= segments_width(c, &items);
-            segmented(c, hits, end, y + 2.0, &items);
+            segments(c, hits, end, y + 5.0, LOW_BUTTON, &items);
             end -= 12.0;
         }
     }

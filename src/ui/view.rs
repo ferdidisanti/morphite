@@ -71,7 +71,7 @@ pub const GREEN: Color = Color(0.45, 0.83, 0.62, 1.0);
 pub const BLACK: Color = Color(0.0, 0.0, 0.0, 1.0);
 pub const WHITE: Color = Color(1.0, 1.0, 1.0, 1.0);
 
-pub const TITLE_HEIGHT: f32 = 36.0;
+pub const TITLE_HEIGHT: f32 = 44.0;
 /// The top of the buttons and the words in the title bar, which are 28 high.
 pub const TITLE_TOP: f32 = (TITLE_HEIGHT - 28.0) / 2.0;
 pub const MENU_SIZE: (f32, f32) = (600.0, 424.0);
@@ -1108,13 +1108,18 @@ pub fn segments_width(c: &mut Canvas, items: &[(&str, bool, Hit)]) -> f32 {
 
 /// A row of choices where one is active.
 pub fn segmented(c: &mut Canvas, hits: &mut Hits, x: f32, y: f32, items: &[(&str, bool, Hit)]) {
+    segments(c, hits, x, y, 30.0, items);
+}
+
+/// The same with another height.
+pub fn segments(c: &mut Canvas, hits: &mut Hits, x: f32, y: f32, h: f32, items: &[(&str, bool, Hit)]) {
     let total = segments_width(c, items);
     let radius = small_radius(c);
-    c.fill(rect(x, y, total, 30.0), radius, c.t.ink(0.06));
+    c.fill(rect(x, y, total, h), radius, c.t.ink(0.06));
     let mut at = x;
     for (text, active, hit) in items {
         let w = c.measure(text, Regular, 12.5) + 24.0;
-        let r = rect(at, y, w, 30.0);
+        let r = rect(at, y, w, h);
         let hover = hits.add(r, *hit);
         let on = c.ease_on(("choice", hit), *active);
         c.fill(r, radius, c.t.accent.alpha(0.42 * on));

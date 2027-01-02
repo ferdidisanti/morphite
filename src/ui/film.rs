@@ -1839,12 +1839,12 @@ fn stills(seconds: f64) -> u32 {
 pub const STILL: u32 = 96;
 
 /// The height of the bar below the picture.
-pub const PLAYER: f32 = 36.0;
+pub const PLAYER: f32 = editor::LOW;
 
 /// The bar below the picture: the time, the button that plays, the sound and the zoom of the picture.
 pub fn player(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect) {
     let tape = s.tape();
-    let y = r.y + 3.0;
+    let y = r.y + (r.h - 30.0) / 2.0;
     // A click next to a button must not close the preview.
     hits.add(r, Hit::Modal);
     let end = s.tracks().map_or(0.0, |t| t.1);
@@ -1856,7 +1856,7 @@ pub fn player(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect) {
     if middle - 26.0 - left > 60.0 {
         c.text(&format!("/  {}", panel::precise(end)), rect(left, y, 80.0, 30.0), Regular, 12.5, Left, c.t.ink(DIM));
     }
-    let b = rect(middle - 20.0, y, 40.0, 30.0);
+    let b = rect(middle - 20.0, y + 3.0, 40.0, editor::LOW_BUTTON);
     let hover = hits.add(b, Hit::Play);
     if hover {
         c.fill(b, small_radius(c), c.t.ink(0.10));
