@@ -50,6 +50,8 @@ pub struct Facts {
     /// The number of pages of a PDF.
     pub pages: u32,
     pub rows: Vec<(&'static str, String)>,
+    /// How much of the original the file keeps, such as "Lossy (85)". Nothing for documents.
+    pub quality: Option<String>,
     /// Personal details such as the location, or nothing if Morphite cannot read them in this format.
     pub meta: Option<Vec<String>>,
     pub text: Option<String>,
@@ -105,7 +107,28 @@ pub fn facts(path: &Path) -> Facts {
     if !matches!(format.cat, Cat::Video | Cat::Audio) {
         f.meta = meta::read(path, format, block);
     }
+    f.quality = source_quality(path, format, &f.rows);
     f
+}
+
+fn source_quality(path: &Path, format: Fmt, rows: &[(&str, String)]) -> Option<String> {
+    let kept = |all: bool| Some(if all { "Lossless (100)" } else { "Lossy" }.to_string());
+    match format.cat {
+        Cat::Image => match format.id {
+            "jpg" => Some(image::jpeg_quality(path).map_or("Lossy".into(), |q| format!("Lossy ({q})"))),
+            "webp" => kept(image::webp_lossless(path)),
+            "avif" | "heic" => kept(false),
+            "svg" => None,
+            _ => kept(true),
+        },
+        Cat::Video | Cat::Audio => {
+            let codec = |label| rows.iter().find(|r| r.0 == label).map(|r| r.1.to_lowercase());
+            let main = codec("Video").or_else(|| codec("Audio"))?;
+            let pure = ["ffv1", "huffyuv", "ffvhuff", "utvideo", "rawvideo", "png", "qtrle", "pcm_", "flac", "alac", "wavpack", "ape", "tta", "truehd", "wmalossless"];
+            kept(pure.iter().any(|p| main.starts_with(p)))
+        }
+        _ => None,
+    }
 }
 
 /// The expected result of a conversion.
@@ -115,6 +138,8 @@ pub struct Guess {
     pub after: Option<Pixels>,
     /// What happens to the first video or sound file: "Copied" or "Encoded again".
     pub how: Option<String>,
+    /// The expected size of the first file alone.
+    pub first: u64,
 }
 
 /// Converts a few samples in the temporary folder and computes the size of the whole result from them.
@@ -124,11 +149,14 @@ pub fn guess(files: &[PathBuf], plan: &Plan, look: u32, cancel: &AtomicBool) -> 
     let all: u64 = sizes.iter().sum();
     // Large batches are estimated from three files.
     let step = files.len().div_ceil(3).max(1);
-    let (mut seen, mut made, mut after, mut how) = (0u64, 0f64, None, None);
+    let (mut seen, mut made, mut after, mut how, mut first) = (0u64, 0f64, None, None, 0u64);
     for (i, file) in files.iter().enumerate().step_by(step) {
         let (bytes, picture) = sample(file, plan, if i == 0 { look } else { 0 }, cancel, &mut how)?;
         seen += sizes[i];
         made += bytes;
+        if i == 0 {
+            first = bytes as u64;
+        }
         after = after.or(picture);
     }
     let mut bytes = made * all as f64 / seen.max(1) as f64;
@@ -137,7 +165,7 @@ pub fn guess(files: &[PathBuf], plan: &Plan, look: u32, cancel: &AtomicBool) -> 
     if limit > 0.0 && detect(&files[0]).is_some_and(|f| f.family != Family::Pdf) {
         bytes = bytes.min(limit * files.len() as f64);
     }
-    Some(Guess { bytes: bytes as u64, after, how })
+    Some(Guess { bytes: bytes as u64, after, how, first })
 }
 
 fn media_or_pages(file: &Path, from: Fmt) -> Option<f64> {

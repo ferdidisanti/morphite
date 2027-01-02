@@ -580,7 +580,7 @@ fn sidebar(c: &mut Canvas, s: &mut State, hits: &mut Hits, width: f32) {
         c.text("Morphite", rect(48.0, 8.0, width - 56.0, 28.0), Medium, 14.0, Left, c.t.ink(TEXT));
 
         let mut y = 54.0;
-        side_row(c, hits, &mut y, 8.0, width, glyph::ADD, if s.compress() { "New files" } else { "New conversion" }, "", TEXT, Hit::New);
+        side_row(c, hits, &mut y, 8.0, width, glyph::ADD, if s.compress() { "New compression" } else { "New conversion" }, "", TEXT, Hit::New);
         y += 10.0;
         tool_lists(c, s, hits, y, width);
     }
@@ -599,9 +599,10 @@ fn tool_lists(c: &mut Canvas, s: &mut State, hits: &mut Hits, top: f32, width: f
     } else {
         &[(Tool::Convert, glyph::CONVERT, "Convert", Flag::FoldConvert)]
     };
-    let open = |s: &State, flag: Flag| !s.settings.on(flag);
     let count = |s: &State, tool: Tool| s.recent.iter().filter(|r| r.tool == tool).count();
-    let content: f32 = tools.iter().map(|t| 32.0 + if open(s, t.3) { count(s, t.0).max(1) as f32 * 30.0 + 8.0 } else { 0.0 }).sum();
+    // A list stays folded until it has a file.
+    let open = |s: &State, tool: Tool, flag: Flag| !s.settings.on(flag) && count(s, tool) > 0;
+    let content: f32 = tools.iter().map(|t| 32.0 + if open(s, t.0, t.3) { count(s, t.0) as f32 * 30.0 + 8.0 } else { 0.0 }).sum();
     let list = rect(0.0, top, width, (c.h - 52.0 - top).max(0.0));
     s.side_room = (content - list.h).max(0.0);
     s.side_scroll = s.side_scroll.clamp(0.0, s.side_room);
@@ -619,13 +620,15 @@ fn tool_lists(c: &mut Canvas, s: &mut State, hits: &mut Hits, top: f32, width: f
         let has = count(s, tool) > 0;
         let room = if over && has { clear.x + 4.0 } else { fold.x + 4.0 };
         let strength = if chosen { TEXT } else if s.running.is_some() { FAINT } else { DIM + 0.1 };
-        side_row(c, hits, &mut y, 8.0, room, icon, name, "", strength, Hit::Tool(tool));
-        let hover = hits.add(fold, Hit::Fold(tool));
-        if hover {
-            c.fill(fold, 5.0, c.t.ink(0.12));
+        side_row(c, hits, &mut y, 8.0, if has { room } else { width }, icon, name, "", strength, Hit::Tool(tool));
+        if has {
+            let hover = hits.add(fold, Hit::Fold(tool));
+            if hover {
+                c.fill(fold, 5.0, c.t.ink(0.12));
+            }
+            let arrow = if open(s, tool, flag) { glyph::CHEVRON } else { glyph::RIGHT };
+            c.icon(arrow, fold, 9.0, c.t.ink(if hover { TEXT } else if over { DIM } else { FAINT }));
         }
-        let arrow = if open(s, flag) { glyph::CHEVRON } else { glyph::RIGHT };
-        c.icon(arrow, fold, 9.0, c.t.ink(if hover { TEXT } else if over { DIM } else { FAINT }));
         if has && over {
             let hover = hits.add(clear, Hit::ClearTool(tool));
             if hover {
@@ -634,13 +637,7 @@ fn tool_lists(c: &mut Canvas, s: &mut State, hits: &mut Hits, top: f32, width: f
             c.icon(glyph::REMOVE, clear, 9.0, c.t.ink(if hover { TEXT } else { DIM }));
         }
         y += 2.0;
-        if !open(s, flag) {
-            continue;
-        }
-        if !has {
-            let hint = if tool == Tool::Compress { "Compressed files appear here" } else { "Converted files appear here" };
-            c.text(hint, rect(44.0, y, width - 56.0, 30.0), Regular, 12.0, Left, c.t.ink(FAINT));
-            y += 38.0;
+        if !open(s, tool, flag) {
             continue;
         }
         for (i, r) in s.recent.iter().enumerate().filter(|r| r.1.tool == tool) {
