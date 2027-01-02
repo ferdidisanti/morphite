@@ -2,7 +2,7 @@
 
 <h1 align="center">Morphite</h1>
 
-<p align="center"><b>Offline file converter and compressor for Windows, with an image editor, a GIF maker, an ASCII art maker and a PDF editor</b></p>
+<p align="center"><b>Offline file converter and compressor for Windows, with editors for PDFs, images, videos and sounds, a GIF maker and an ASCII art maker</b></p>
 
 <p align="center">
 <a href="https://github.com/ferdidisanti/morphite/releases/latest"><img src="https://img.shields.io/github/v/release/ferdidisanti/morphite?label=download&color=7c5cff" alt="Download the latest release"></a>
@@ -11,9 +11,9 @@
 <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-14b8a6" alt="MIT license"></a>
 </p>
 
-Your files, your PC, nobody else's server. Morphite converts, compresses and compares images, videos, audio, PDFs and documents on Windows 11. It also makes PDFs, GIFs and ASCII art, and edits pictures. It works without internet and uploads nothing.
+Your files, your PC, nobody else's server. Morphite converts, compresses and compares images, videos, audio, PDFs and documents on Windows 11. It also makes PDFs, GIFs and ASCII art, and edits pictures, videos and sounds. It works without internet and uploads nothing.
 
-It is one 10 MB program, free and open source, with no account, no ads and no watermark.
+It is one 11 MB program, free and open source, with no account, no ads and no watermark.
 
 ![Morphite converts eight JPG pictures to WebP and shows the new size before it starts](assets/convert.png)
 
@@ -72,7 +72,19 @@ Pictures and videos drawn with letters, dots, tiles or particles. It has 14 styl
 
 Crop, turn and straighten a picture, and change its light, colors and detail. The row below the preview shows 16 filters on your own picture. Each file has its own changes with undo and redo, and one click gives the light and colors to all files. A picture that you only crop or turn keeps its exact pixels in a PNG. The original always stays as it is.
 
-![Image Editor with a frame on a landscape, the Golden filter and the sliders for light](assets/image-editor.png)
+![Image Editor with a landscape in the Golden filter and the line with five handles for the light](assets/image-editor.png)
+
+### Video Editor
+
+A timeline where you split, trim, mirror and speed up clips, or play them backwards. Change their colors, add one of eight effects such as VHS and glow, and edit their sound with the same tools as in Audio Editor. Drag one of 15 transitions between two clips, and put text and drawings on top.
+
+![Video Editor with three clips, two transitions and the VHS effect on one of them](assets/video-editor.png)
+
+### Audio Editor
+
+The same timeline for sounds. Split, trim, fade and reverse them, take out the pauses with one click, and change volume, tone, pitch and speed. It has six transitions, seven effects such as echo and phone that you adjust by dragging, and a live view of the frequencies.
+
+![Audio Editor with a tune that fades into an interview, and the controls of the echo](assets/audio-editor.png)
 
 If a file can stay lossless, it does. If it cannot, Morphite tells you before you start.
 
@@ -130,10 +142,10 @@ The installer is the same file as the program. It installs when its name contain
 ## Code
 
 - `src/formats.rs`: the format list and the rules for what converts to what
-- `src/engine/`: one file per group of formats, `studio.rs` for GIF Maker and ASCII Maker, `photo.rs` for Image Editor, `letters.rs` for their letters and captions, `merge.rs` for PDF Maker, `pages.rs` for its pages, `ink.rs` for the drawings on them, `draft.rs` for the preview of the new PDF, `options.rs` for the options, `preview.rs` for thumbnails, file details and the expected size, `parts.rs` for downloads and `setup.rs` for the installer
+- `src/engine/`: one file per group of formats, `studio.rs` for GIF Maker and ASCII Maker, `photo.rs` for Image Editor, `letters.rs` for their letters and captions, `merge.rs` for PDF Maker, Video Editor and Audio Editor, `effects.rs` for the effects of clips, `pages.rs` for its pages, `ink.rs` for the drawings on them, `draft.rs` for the preview of the new PDF, `options.rs` for the options, `preview.rs` for thumbnails, file details and the expected size, `parts.rs` for downloads and `setup.rs` for the installer
 - `pixels/`: a package with the parts that read, change and write pixels (JPG, WebP, PNG, GIF, the effects, the ASCII styles and the changes of Image Editor), built for speed
 - `app/`: the package file of the code in `src/`, built for size
-- `src/ui/`: the window, drawn with Direct2D on the CPU. `home.rs` is the middle of the window, `art.rs` has the drawings and the sliders, `gallery.rs` is the file view, `panel.rs` is the details sidebar and the large preview, `side.rs` has the options of Convert and Compress, `studio.rs` is the screen of GIF Maker, ASCII Maker and Image Editor, `photo.rs` has the frame, the history and the options of Image Editor, `editor.rs` is the PDF editor and `compare.rs` is Compare
+- `src/ui/`: the window, drawn with Direct2D on the CPU. `home.rs` is the middle of the window, `art.rs` has the drawings and the sliders, `gallery.rs` is the file view, `panel.rs` is the details sidebar and the large preview, `side.rs` has the options of Convert and Compress, `studio.rs` is the editor of GIF Maker, ASCII Maker and Image Editor, `photo.rs` has the frame, the history and the options of Image Editor, `editor.rs` is the PDF editor, `film.rs` and `tape.rs` are Video Editor and Audio Editor, and `compare.rs` is Compare
 - `src/keys.rs`: the shortcuts
 
 ## Credits
@@ -141,6 +153,7 @@ The installer is the same file as the program. It installs when its name contain
 Morphite learned from apps that do one thing very well:
 
 - [ASCII Art Generator](https://devault.design/ascii-art-generator/) inspired ASCII Maker, and the GIF Studio plugin of Eagle inspired GIF Maker.
+- [CapCut](https://www.capcut.com) inspired the timeline of Video Editor.
 - [T3 Code](https://github.com/pingdotgg/t3code) by Ping inspired the format menus.
 - [Eagle](https://eagle.cool) inspired the file view.
 

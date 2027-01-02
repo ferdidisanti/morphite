@@ -1,4 +1,4 @@
-//! The expected size of a new video or sound.
+//! The expected size of a new video, sound or merge.
 //! Work that ends soon is done to its end, so its size is exact. From a longer video, short pieces are encoded. The
 //! packets of the original tell how much happens at each place. How much larger or smaller the new video is changes
 //! from scene to scene, so every other place takes that from the pieces that are near in time and have a similar size.
@@ -261,6 +261,8 @@ fn steady(track: &Track, seconds: f64) -> f64 {
 
 /// A place in the video where a piece can start.
 struct Place {
+    /// The file of a merge.
+    item: usize,
     at: f64,
     /// The seconds that this place stands for.
     long: f64,
@@ -464,7 +466,7 @@ fn places(job: &Job, p: &Probe, track: &Track) -> Places {
     let weights = weights(track, start, PIECE, count);
     let long = seconds / count as f64;
     let early = start + (PIECE - piece_length(job)) / 2.0;
-    let place = |i: usize| Place { at: early + i as f64 * PIECE, long, weight: weights[i] };
+    let place = |i: usize| Place { item: 0, at: early + i as f64 * PIECE, long, weight: weights[i] };
     Places::new((0..count).map(place).collect())
 }
 
@@ -666,13 +668,76 @@ pub fn of(job: &Job) -> Res<Found> {
     }
 }
 
+/// The same for a video that Merge makes.
+pub fn of_merge(job: &Job, items: &[Item]) -> Res<Found> {
+    let start = Instant::now();
+    let all = |most| whole(job, most, &|one| merge_video(one, items, None));
+    let probes = probe_all(items)?;
+    let mut clips = clips(items, &probes)?;
+    let seconds: f64 = clips.iter().map(|c| c.len).sum();
+    let bytes: u64 = items.iter().filter_map(|i| i.path.metadata().ok()).map(|m| m.len()).sum();
+    if joins(job, items, &probes, &clips).copies {
+        let all = if bytes < 2 << 30 { all(QUICK) } else { Err(String::new()) };
+        return all.or_else(|e| job.check().map(|_| Found { bytes: bytes as f64, exact: false, note: None }).map_err(|_| e));
+    }
+    if seconds <= 4.0 * PIECE {
+        return all(LONGEST);
+    }
+    let mut list = vec![];
+    // Many items can be parts of the same file.
+    let mut tracks: HashMap<&Path, Arc<Track>> = HashMap::new();
+    for (i, clip) in clips.iter().enumerate() {
+        let (path, count) = (items[i].path.as_path(), ((clip.len / PIECE) as usize).max(1));
+        if !tracks.contains_key(path) {
+            tracks.insert(path, known(job, path, &|_| true)?.1);
+        }
+        for k in 0..count {
+            let at = k as f64 * PIECE;
+            let (from, to) = (clip.start + at * clip.speed, clip.start + (at + PIECE) * clip.speed);
+            let (from, to) = if items[i].touch.back { (probes[i].seconds - to, probes[i].seconds - from) } else { (from, to) };
+            let weight = tracks[path].packets.iter().filter(|p| p.time >= from && p.time < to).map(|p| p.size).sum::<f64>() / clip.speed;
+            list.push(Place { item: i, at, long: clip.len / count as f64, weight });
+        }
+    }
+    let places = Places::new(list);
+    let sizes: Vec<_> = items.iter().zip(&probes).map(|(i, p)| upright(i, p)).collect();
+    let size = frame_size(&sizes, job.settings.num(Num::MergeFrame), job.settings.num(Num::MergeShape));
+    let rate = |place: &Place, _: bool| {
+        let stem = format!("piece{}-{:.0}", place.item, place.at * 1000.0);
+        // Pieces run side by side, and each has some files of its own.
+        let one = Job { work: job.work.join(&stem), stem, progress: &|_| {}, ..*job };
+        std::fs::create_dir_all(one.work.join("out")).map_err(crate::engine::err("Cannot write to the temporary folder"))?;
+        merge_video(&one, items, Some((place.item, place.at)))?;
+        rate_of(job, &one.out(), None, PIECE.min(clips_len(items, &probes, place.item)?)).map(|r| (r, None))
+    };
+    // Transitions make the video shorter than its parts.
+    let over = widen(&mut clips, items);
+    let share = timeline(&clips, &over).1 / seconds.max(0.1);
+    // Each piece reads its own files and mixes their sound, so few run side by side.
+    match sampled(job, &places, (workers(job, size, 30.0).0.min(4), FEW), start, &rate)? {
+        Some(bytes) => Ok(Found { bytes: bytes * share, exact: false, note: None }),
+        None => all(QUICK),
+    }
+}
+
+/// The length of one item in the new video.
+fn clips_len(items: &[Item], probes: &[Probe], i: usize) -> Res<f64> {
+    Ok(clips(&items[i..=i], &probes[i..=i])?[0].len)
+}
+
+/// The clip that stands for a piece of the item, from the second `at` on.
+pub(super) fn part_of(clip: &Clip, at: f64) -> Clip {
+    let len = PIECE.min(clip.len - at).max(0.1);
+    Clip { start: clip.start + at * clip.speed, cut: true, len, rise: 0.0, fall: 0.0, wait: 0.0, rest: 0.0, gain: 0.0, ..clip.clone() }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn places_take_their_size_from_similar_ones() {
-        let places = |weights: &[f64]| Places::new(weights.iter().map(|w| Place { at: 0.0, long: 2.0, weight: *w }).collect());
+        let places = |weights: &[f64]| Places::new(weights.iter().map(|w| Place { item: 0, at: 0.0, long: 2.0, weight: *w }).collect());
         // The new video always has half the size.
         let same = places(&[1000.0; 10]);
         assert_eq!(same.total(&BTreeMap::from([(2, 500.0), (7, 500.0)])).round(), 10_000.0);

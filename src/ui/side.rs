@@ -262,7 +262,7 @@ fn option(c: &mut Canvas, s: &State, hits: &mut Hits, control: Control, x: f32, 
         0 => (quality_place(if now > 0 { now } else { 100 }), 0),
         n => (place_of(&stops, now), n as i32 - 1),
     };
-    let high = art::tall(knob, art::DRAWN);
-    art::drawn(c, hits, s, rect(x, y + 31.0, w, high), art::look_of(knob), part, steps, knob);
+    let high = art::tall(s, knob, art::DRAWN);
+    art::drawn(c, hits, s, rect(x, y + 31.0, w, high), art::look_of(s, knob), part, steps, knob);
     31.0 + high + 14.0
 }

@@ -6,11 +6,12 @@ use super::photo::PHOTO_NUMS;
 use super::state::{Hit, Knob, Menu, State};
 use super::studio::{ASCII_FLAGS, ASCII_NUMS, ASCII_PAINTS, GIF_FLAGS, GIF_NUMS, GIF_PAINTS};
 use super::view::*;
+use crate::engine::media::{FRAMES, RATES, SHAPES};
 use crate::engine::options::{Control, Options, goal_text};
 use crate::formats::by_name;
 use morphite_pixels::ascii::{PALETTES, Style};
 use morphite_pixels::effects::{EFFECTS, FILTERS};
-use crate::settings::{Flag, Num, Paint, Preset, Settings, Tool};
+use crate::settings::{Flag, Num, Paint, Preset, SECONDS, Settings, Tool};
 
 /// What a button of the menu does. The number is the place in `Settings::presets`.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -71,6 +72,20 @@ fn parts(scope: &str) -> Parts {
         "gif" => Parts { controls: &[], nums: &[], flags: GIF_FLAGS, paints: GIF_PAINTS, span: Some(GIF_NUMS) },
         "ascii" => Parts { controls: &[], nums: &[], flags: ASCII_FLAGS, paints: ASCII_PAINTS, span: Some(ASCII_NUMS) },
         "photo" => Parts { controls: &[], nums: &[], flags: &[], paints: &[], span: Some(PHOTO_NUMS) },
+        "merge_video" => Parts {
+            controls: &[],
+            nums: &[Num::MergeFrame, Num::MergeShape, Num::MergeFps, Num::MergeFill, Num::MergeQuality, Num::MergeFade],
+            flags: &[Flag::MergeLevel, Flag::MergeMute, Flag::MergeChapters, Flag::Strip],
+            paints: &[Paint::Bars],
+            span: None,
+        },
+        "merge_audio" => Parts {
+            controls: &[],
+            nums: &[Num::MergeSound, Num::MergeSoundJoin, Num::MergeSoundCross, Num::MergeFade],
+            flags: &[Flag::MergeLevel, Flag::MergeTrim, Flag::SoundChapters, Flag::Strip],
+            paints: &[],
+            span: None,
+        },
         _ => Parts {
             controls: &[],
             nums: &[Num::PdfPaper, Num::PdfTurn, Num::PdfMargin, Num::PdfSheet, Num::PdfNumbers],
@@ -111,6 +126,8 @@ impl State {
             Tool::Ascii => "ascii",
             Tool::Photo => "photo",
             Tool::Pdf => "merge_pages",
+            Tool::Video => "merge_video",
+            Tool::Audio => "merge_audio",
             Tool::Compare => return None,
         })
     }
@@ -125,7 +142,7 @@ impl State {
     fn preset_now(&self) -> Option<Preset> {
         let scope = self.preset_scope()?;
         let to = match self.tool {
-            Tool::Convert | Tool::Pdf => Some(self.target?.id),
+            Tool::Convert | Tool::Pdf | Tool::Video | Tool::Audio => Some(self.target?.id),
             _ => None,
         };
         let mut options = self.options;
@@ -216,7 +233,9 @@ fn words(p: &Preset) -> Vec<String> {
     let first = values(&p.scope, None, &Options::default(), &Settings::default());
     let get = |key: &str| find(&p.values, key).or(find(&first, key)).unwrap_or("");
     let num = |key: &str| get(key).parse::<i32>().unwrap_or(0);
+    let named = |list: Vec<(i32, &str)>, key: &str| list.into_iter().find(|n| n.0 == num(key)).map_or("", |n| n.1).to_string();
     let by_size = num("convert_by") + num("compress_by") > 0;
+    let seconds = |key: &str| format!("{}{SECONDS}", num(key) as f32 / 10.0);
     let mut all = vec![];
     for (key, value) in &p.values {
         let same = find(&first, key) == Some(value);
@@ -259,6 +278,20 @@ fn words(p: &Preset) -> Vec<String> {
             "ascii_keep" => "on the picture".into(),
             "ascii_animate" => "animated".into(),
             "merge_page_color" => format!("paper #{value}"),
+            "merge_frame" => named(FRAMES.iter().map(|f| (f.0, f.1)).collect(), key),
+            "merge_shape" => named(SHAPES.iter().map(|f| (f.0, f.1)).collect(), key),
+            "merge_fps" => named(RATES.iter().map(|f| (f.0, f.1)).collect(), key) + " fps",
+            "merge_fill" => ["", "blurred sides", "cropped"][num(key).clamp(0, 2) as usize].into(),
+            "merge_bar_color" if num("merge_fill") == 0 => format!("bars #{value}"),
+            "merge_video_quality" => format!("quality {value}"),
+            "merge_sound" => format!("{} kbps", ["", "256", "192", "128", "96"][num(key).clamp(0, 4) as usize]),
+            "merge_sound_join" => format!("{} {}", seconds("merge_sound_cross"), if num(key) == 1 { "crossfade" } else { "silence" }),
+            "merge_fade" => format!("{} fade", seconds(key)),
+            "merge_level" => "same loudness".into(),
+            "merge_mute" => "no sound".into(),
+            "merge_trim" => "silence cut".into(),
+            "merge_chapters" => "chapters".into(),
+            "merge_sound_chapters" => "no chapters".into(),
             _ => continue,
         };
         all.push(word);
@@ -478,7 +511,7 @@ mod tests {
 
     #[test]
     fn every_scope_reads_what_it_writes() {
-        for scope in ["convert", "compress", "merge_pages", "gif", "ascii"] {
+        for scope in ["convert", "compress", "merge_pages", "merge_video", "merge_audio", "gif", "ascii"] {
             let own = parts(scope);
             for (key, value) in values(scope, None, &Options::default(), &Settings::default()) {
                 let control = own.controls.iter().any(|c| c.0 == key);

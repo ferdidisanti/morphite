@@ -1,11 +1,11 @@
 //! Image Editor: the changes of each file with their history, the frame that chooses a part of the picture, and the options.
 
 use super::gfx::{Canvas, Rect, rect};
-use super::state::{Group, Hit, Knob, State};
-use super::studio::{Row, Section};
+use super::state::{Hit, Knob, State};
+use super::studio::Row;
 use super::view::*;
 use crate::engine::engines;
-use crate::engine::photo::{Edit, FILTERS, WHOLE};
+use crate::engine::photo::{Edit, WHOLE};
 use crate::settings::{Num, Settings, Tool};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -16,8 +16,6 @@ pub const PHOTO_NUMS: (Num, Num) = (Num::PhotoExposure, Num::PhotoFade);
 /// What a button of the tool does.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum PhotoDo {
-    /// Shows or hides the frame.
-    Crop(bool),
     /// A quarter turn, to the right if true.
     Turn(bool),
     /// Swaps left and right, or top and bottom if true.
@@ -74,8 +72,6 @@ pub struct Photos {
     path: Option<PathBuf>,
     files: HashMap<PathBuf, History>,
     pub crop: Crop,
-    /// The frame is on screen.
-    pub cropping: bool,
     grip: Option<Grip>,
 }
 
@@ -159,7 +155,7 @@ impl State {
         }
         self.note_photo();
         let edit = path.as_ref().and_then(|p| self.photos.files.get(p)).map(|h| h.now().clone()).unwrap_or_default();
-        (self.photos.path, self.photos.cropping, self.photos.grip) = (path, false, None);
+        (self.photos.path, self.photos.grip) = (path, None);
         self.put_photo(&edit);
     }
 
@@ -175,7 +171,6 @@ impl State {
     }
 
     pub fn reset_photo(&mut self) {
-        self.photos.cropping = false;
         self.put_photo(&Edit::default());
     }
 
@@ -193,22 +188,17 @@ impl State {
 
     /// The width that the frame has for a height of 1, both as parts of the picture. `None` leaves the shape free.
     fn photo_shape(&self) -> Option<f32> {
-        let shape = match self.settings.num(Num::PhotoShape) {
-            1 => return Some(1.0),
-            2 => 1.0,
-            3 => 4.0 / 5.0,
-            4 => 3.0 / 2.0,
-            5 => 16.0 / 9.0,
-            6 => 9.0 / 16.0,
-            _ => return None,
-        };
+        let i = self.settings.num(Num::PhotoShape);
+        if i == 1 {
+            return Some(1.0);
+        }
+        let shape = SHAPES.get(i as usize)?.1?;
         let (w, h) = self.photo_size()?;
         Some(shape * h / w.max(1.0))
     }
 
     /// The user chose another shape.
     pub fn shape_photo(&mut self) {
-        self.photos.cropping = true;
         if let Some(shape) = self.photo_shape() {
             self.photos.crop = Crop(shaped(self.photos.crop.0, shape));
         }
@@ -219,12 +209,6 @@ impl State {
         let [x, y, w, h] = self.photos.crop.0;
         let num = |s: &State, n: Num| s.settings.num(n);
         match what {
-            PhotoDo::Crop(on) => {
-                self.photos.cropping = on;
-                self.studio.original = false;
-                self.lens.zoom = 1.0;
-                return false;
-            }
             PhotoDo::Turn(right) => {
                 // A mirrored picture turns the other way below its mirror.
                 let step = if right == (num(self, Num::PhotoMirror) == 0) { 1 } else { 3 };
@@ -328,6 +312,8 @@ impl State {
 /// The frame with its handles. The parts outside of it are dark.
 pub fn frame(c: &mut Canvas, s: &State, hits: &mut Hits) {
     let (p, r) = (s.lens.place, s.frame());
+    // A click that just misses a handle must not close the editor.
+    hits.add(p.inset(-44.0, -44.0), Hit::Modal);
     hits.add(p.inset(-14.0, -14.0), Hit::Slide(Knob::Crop));
     let shade = BLACK.alpha(0.58);
     for part in [
@@ -360,58 +346,64 @@ pub fn frame(c: &mut Canvas, s: &State, hits: &mut Hits) {
     }
 }
 
-/// The options of the tool. A closed section names what it changes.
-pub fn sections(s: &State) -> Vec<Section> {
-    use Row::*;
-    let num = |n: Num| s.settings.num(n);
-    let count = |all: &[Num]| match all.iter().filter(|n| num(**n) != 0).count() {
-        0 => String::new(),
-        1 => "1 change".into(),
-        n => format!("{n} changes"),
-    };
-    let slides = |all: &[(&'static str, Num)]| all.iter().map(|(name, n)| Slide(name, *n)).collect::<Vec<_>>();
-    const SHAPES: &[&str] = &["Free", "Original", "1:1", "4:5", "3:2", "16:9", "9:16"];
-    let on = s.photos.cropping;
-    let crop = vec![
-        Acts("", vec![(if on { "Done" } else { "Choose the part" }, on, Hit::Photo(PhotoDo::Crop(!on)))]),
-        Pick("Shape", Num::PhotoShape, SHAPES),
-        Slide("Straighten", Num::PhotoLevel),
-        Acts("Turn and mirror", vec![
-            ("Left", false, Hit::Photo(PhotoDo::Turn(false))),
-            ("Right", false, Hit::Photo(PhotoDo::Turn(true))),
-            ("Mirror", false, Hit::Photo(PhotoDo::Mirror(false))),
-            ("Flip", false, Hit::Photo(PhotoDo::Mirror(true))),
-        ]),
-    ];
-    let light = [("Exposure", Num::PhotoExposure), ("Contrast", Num::PhotoContrast), ("Highlights", Num::PhotoHighlights), ("Shadows", Num::PhotoShadows), ("Whites", Num::PhotoWhites), ("Blacks", Num::PhotoBlacks)];
-    let color = [("Warmth", Num::PhotoWarmth), ("Tint", Num::PhotoTint), ("Vibrance", Num::PhotoVibrance), ("Saturation", Num::PhotoSaturation), ("Hue", Num::PhotoHue)];
-    let detail = [("Clarity", Num::PhotoClarity), ("Sharpen", Num::PhotoSharpen), ("Remove noise", Num::PhotoSmooth), ("Blur", Num::PhotoBlur)];
-    let finish = [("Dark corners", Num::PhotoVignette), ("Grain", Num::PhotoGrain), ("Fade", Num::PhotoFade)];
-    let nums = |all: &[(&'static str, Num)]| count(&all.iter().map(|a| a.1).collect::<Vec<_>>());
-    let mut rows = vec![(Group::Crop, "Crop and turn", if s.photos.crop.0 == WHOLE { String::new() } else { "Cropped".into() }, crop)];
-    if num(Num::PhotoFilter) > 0 {
-        rows.push((Group::Filter, "Filter", FILTERS[num(Num::PhotoFilter) as usize].name.into(), vec![Slide("Strength", Num::PhotoFilterPart)]));
-    }
-    rows.extend([
-        (Group::Light, "Light", nums(&light), slides(&light)),
-        (Group::Shades, "Color", nums(&color), slides(&color)),
-        (Group::Detail, "Detail", nums(&detail), slides(&detail)),
-        (Group::Finish, "Effects", nums(&finish), slides(&finish)),
-    ]);
+/// The parts of the light from dark to bright, in the order of the handles.
+pub const CURVE: [(&str, Num); 5] = [("Blacks", Num::PhotoBlacks), ("Shadows", Num::PhotoShadows), ("Exposure", Num::PhotoExposure), ("Highlights", Num::PhotoHighlights), ("Whites", Num::PhotoWhites)];
+
+/// The shapes of the frame, each with its width for a height of 1. The first is free, and the second is the one of the file.
+pub const SHAPES: [(&str, Option<f32>); 7] = [("Free", None), ("Original", None), ("1:1", Some(1.0)), ("4:5", Some(0.8)), ("3:2", Some(1.5)), ("16:9", Some(16.0 / 9.0)), ("9:16", Some(9.0 / 16.0))];
+
+/// The formats of the new file. AVIF needs FFmpeg.
+pub fn formats() -> &'static [&'static str] {
     const FORMATS: &[&str] = &["As the file", "PNG", "JPG", "WebP", "AVIF"];
-    let to = s.studio_to();
-    let mut file = vec![Pick("Format", Num::PhotoFormat, if engines().ffmpeg { FORMATS } else { &FORMATS[..4] })];
-    if to.is_some_and(|t| matches!(t.id, "jpg" | "webp" | "avif")) {
-        file.push(Slide("Quality", Num::PhotoQuality));
+    if engines().ffmpeg { FORMATS } else { &FORMATS[..4] }
+}
+
+/// The options of a tab.
+pub fn rows(s: &State, tab: usize) -> Vec<Row> {
+    use Row::*;
+    match tab {
+        0 => vec![Curve, Slide("Contrast", Num::PhotoContrast)],
+        1 => vec![
+            Pad([("Warmth", Num::PhotoWarmth), ("Tint", Num::PhotoTint)]),
+            Slide("Vibrance", Num::PhotoVibrance),
+            Slide("Saturation", Num::PhotoSaturation),
+            Slide("Hue", Num::PhotoHue),
+        ],
+        2 => {
+            let mut rows = vec![Extras(vec![
+                ("Clarity", Num::PhotoClarity, 35),
+                ("Sharpen", Num::PhotoSharpen, 40),
+                ("Less noise", Num::PhotoSmooth, 40),
+                ("Blur", Num::PhotoBlur, 20),
+                ("Dark edges", Num::PhotoVignette, 40),
+                ("Grain", Num::PhotoGrain, 30),
+                ("Fade", Num::PhotoFade, 30),
+            ])];
+            if s.settings.num(Num::PhotoFilter) > 0 {
+                rows.push(Slide("Strength of the filter", Num::PhotoFilterPart));
+            } else {
+                rows.push(Note("The filters are below the preview. They work together with all sliders."));
+            }
+            rows
+        }
+        3 => vec![Shapes, Slide("Straighten", Num::PhotoLevel), Turns],
+        _ => {
+            let mut rows = vec![Pick("Format", Num::PhotoFormat, formats())];
+            if s.studio_to().is_some_and(|t| matches!(t.id, "jpg" | "webp" | "avif")) {
+                rows.push(Slide("Quality", Num::PhotoQuality));
+            }
+            rows.push(Slide("Longest side", Num::PhotoSide));
+            if s.files.len() > 1 {
+                rows.push(Act(format!("Use this light and color on all {} files", s.files.len()), Hit::Photo(PhotoDo::All)));
+            }
+            rows
+        }
     }
-    file.push(Slide("Longest side", Num::PhotoSide));
-    rows.push((Group::Output, "New file", to.map_or(String::new(), |t| t.name.into()), file));
-    rows
 }
 
 /// True if the preview of a file can be enlarged now.
 pub fn zooms(s: &State) -> bool {
-    s.photo() && !s.photos.cropping && !s.files.is_empty()
+    s.photo() && s.large && !s.crops() && !s.files.is_empty()
 }
 
 #[cfg(test)]
@@ -507,7 +499,7 @@ mod tests {
         set.set_num(Num::PhotoQuality, 80);
         let s = State::new(set);
         assert_eq!((s.settings.num(Num::PhotoExposure), s.settings.num(Num::PhotoQuality)), (0, 80));
-        assert_eq!(FILTERS.len() as i32 - 1, Num::PhotoFilter.range().max);
+        assert_eq!(photo::FILTERS.len() as i32 - 1, Num::PhotoFilter.range().max);
         assert_eq!(photo::EACH.1, PHOTO_NUMS.1);
     }
 }

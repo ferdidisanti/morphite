@@ -11,14 +11,14 @@ use crate::engine::options::Control;
 use crate::settings::{Num, Paint, Tool};
 use std::f32::consts::{PI, TAU};
 
-pub const TOOLS: [Tool; 7] = [Tool::Convert, Tool::Compress, Tool::Compare, Tool::Pdf, Tool::Gif, Tool::Ascii, Tool::Photo];
+pub const TOOLS: [Tool; 9] = [Tool::Convert, Tool::Compress, Tool::Compare, Tool::Pdf, Tool::Gif, Tool::Ascii, Tool::Photo, Tool::Video, Tool::Audio];
 
 /// The group of a tool in the sidebar: the ones that take files as they are, the makers, and the editors.
 pub fn tool_group(tool: Tool) -> usize {
     match tool {
         Tool::Convert | Tool::Compress | Tool::Compare => 0,
         Tool::Pdf | Tool::Gif | Tool::Ascii => 1,
-        Tool::Photo => 2,
+        Tool::Photo | Tool::Video | Tool::Audio => 2,
     }
 }
 
@@ -30,6 +30,8 @@ pub fn tool_name(tool: Tool) -> &'static str {
         Tool::Gif => "GIF Maker",
         Tool::Ascii => "ASCII Maker",
         Tool::Photo => "Image Editor",
+        Tool::Video => "Video Editor",
+        Tool::Audio => "Audio Editor",
         Tool::Pdf => "PDF Maker",
     }
 }
@@ -43,6 +45,8 @@ pub fn tool_about(tool: Tool) -> &'static str {
         Tool::Gif => "Films and pictures in motion",
         Tool::Ascii => "Pictures made of letters",
         Tool::Photo => "Crop, light and colors",
+        Tool::Video => "Cut, join and effects",
+        Tool::Audio => "Cut, mix and effects",
         Tool::Pdf => "Join and draw on pages",
     }
 }
@@ -55,6 +59,8 @@ pub fn tool_color(s: &State, tool: Tool) -> Color {
         Tool::Gif => Paint::Gif,
         Tool::Ascii => Paint::Ascii,
         Tool::Photo => Paint::Photo,
+        Tool::Video => Paint::Video,
+        Tool::Audio => Paint::Audio,
         Tool::Pdf => Paint::Pdf,
     }))
 }
@@ -120,6 +126,23 @@ fn sign(c: &Canvas, r: Rect, tool: Tool, ink: Color, tile: Color, u: f32, open: 
                 c.fill(at(4.4, y - 0.95, 15.2, 1.9), 0.95 * u, half);
                 c.circle(r.x + x * u, r.y + y * u, 3.7 * u, tile);
                 c.circle(r.x + x * u, r.y + y * u, 2.8 * u, full);
+            }
+        }
+        // A strip of film above another one, with the line that shows the place.
+        Tool::Video => {
+            let d = open * 1.6;
+            c.fill(at(3.8 - d * 0.5, 6.4, 9.6, 5.0), 1.5 * u, full);
+            c.fill(at(14.6 - d * 0.5, 6.4, 5.6 + d * 0.5, 5.0), 1.5 * u, half);
+            c.fill(at(3.8, 12.8, 5.6 + d, 5.0), 1.5 * u, half);
+            c.fill(at(10.6 + d, 12.8, 9.6 - d, 5.0), 1.5 * u, full);
+            c.fill(at(11.0 + d - 1.9, 3.4, 3.8, 17.2), 1.9 * u, tile);
+            c.fill(at(11.0 + d - 0.95, 4.0, 1.9, 16.0), 0.95 * u, full);
+        }
+        // The bars of a sound.
+        Tool::Audio => {
+            for (i, (h, up)) in [(4.6, 9.0), (10.4, 6.0), (15.0, 9.4), (8.2, 13.6), (4.0, 7.6)].into_iter().enumerate() {
+                let h: f32 = h + (up - h) * open;
+                c.fill(at(4.2 + i as f32 * 3.4, 12.0 - h / 2.0, 2.0, h), 1.0 * u, if i % 2 == 1 { half } else { full });
             }
         }
         // A grid of dots that grow towards one corner.
@@ -334,6 +357,45 @@ pub fn hero(c: &mut Canvas, s: &State, x: f32, y: f32, open: f32) {
             c.unclip();
             c.fill(rect(at - 1.0, r.y - 4.0, 2.0, r.h + 8.0), 1.0, WHITE.alpha(0.9));
         }
+        Tool::Video => {
+            // A film above its timeline. The line that shows the place moves along the clips.
+            let r = rect(x - 74.0, y - 66.0, 148.0, 84.0);
+            c.fill(rect(r.x + 2.0, r.y + 5.0, r.w, r.h), 11.0, BLACK.alpha(0.16));
+            scene(c, r, 11.0, top, low);
+            let (px, py) = (x, r.y + r.h / 2.0);
+            c.circle(px, py, 15.0 + open * 2.0, WHITE.alpha(0.95));
+            c.solid(px + 1.5, py, &[(-4.5, -6.5), (6.5, 0.0), (-4.5, 6.5)], accent.mix(BLACK, 0.3));
+            let gap = 3.0 + open * 5.0;
+            let mut left = x - 116.0;
+            for (i, wide) in [70.0, 96.0, 60.0].into_iter().enumerate() {
+                let clip = rect(left, y + 32.0, wide - gap, 32.0);
+                c.fill(clip, 7.0, accent.mix(BLACK, 0.12 + 0.12 * i as f32));
+                c.clip(clip.inset(3.0, 3.0));
+                for k in 0..3 {
+                    let small = rect(clip.x + 3.0 + k as f32 * 38.0, clip.y + 3.0, 36.0, 26.0);
+                    scene(c, small, 4.0, (top.0.mix(BLACK, 0.12 * i as f32), top.1), low);
+                }
+                c.unclip();
+                left += wide + 3.0;
+            }
+            let at = x - 30.0 + open * 70.0;
+            c.fill(rect(at - 1.25, y + 25.0, 2.5, 46.0), 1.25, WHITE);
+            c.circle(at, y + 26.0, 5.0, WHITE);
+        }
+        Tool::Audio => {
+            // The bars of a sound. The part before the line has the color of the tool.
+            let count = 44;
+            let at = 0.42 + open * 0.24;
+            for i in 0..count {
+                let t = i as f32 / (count - 1) as f32;
+                let loud = (t * PI).sin().powf(0.6) * (0.30 + 0.70 * ((t * 23.0).sin() * (t * 9.0 + 1.0).cos()).abs());
+                let h = 8.0 + loud * (88.0 + open * 12.0);
+                c.fill(rect(x - 132.0 + t * 260.0, y - h / 2.0, 3.6, h), 1.8, if t < at { accent } else { c.t.ink(0.22) });
+            }
+            let line = x - 132.0 + at * 260.0;
+            c.fill(rect(line - 1.25, y - 58.0, 2.5, 116.0), 1.25, WHITE);
+            c.circle(line, y - 58.0, 5.0, WHITE);
+        }
         Tool::Photo => {
             // A picture in a frame. Outside of the frame it has no colors.
             let r = rect(x - 104.0, y - 60.0, 208.0, 120.0);
@@ -395,22 +457,37 @@ pub enum Look {
     Sound,
     /// A hill made of large or small pixels.
     Pixels,
+    /// A sound that gets louder at its start and quieter at its end.
+    Fade,
+    /// The same for only the start or only the end. The handle of the end comes from the right.
+    FadeIn,
+    FadeOut,
+    /// Two pieces with more or less of something between them.
+    Gap,
+    /// Two pieces that share more or less of their ends.
+    Cross,
     /// A line that gets thicker.
     Wedge,
     /// From clear to solid.
     Clear,
     /// From sharp to soft.
     Blur,
+    /// Bars that grow from the middle to both sides, for a number below and above zero.
+    Both,
     /// From dark to light, from flat to hard, and from grey to colorful.
     Light,
     Contrast,
     Vivid,
+    /// Noise that goes away.
+    Noise,
+    /// Loud and quiet parts that become equal.
+    Even,
     /// A piece of time.
     Block,
 }
 
 /// The drawing for a slider.
-pub fn look_of(knob: Knob) -> Look {
+pub fn look_of(s: &State, knob: Knob) -> Look {
     match knob {
         Knob::Option(control) => match control {
             Control::Side | Control::Fps => Look::Soft,
@@ -419,24 +496,33 @@ pub fn look_of(knob: Knob) -> Look {
             _ => Look::Rise,
         },
         Knob::Num(num) => match num {
-            Num::PdfMargin | Num::PdfSheet | Num::Radius => Look::Soft,
+            Num::MergeFrame | Num::MergeQuality | Num::MergeFps | Num::PdfMargin | Num::PdfSheet | Num::Radius => Look::Soft,
+            Num::MergeFade => Look::Fade,
+            Num::MergeSoundCross if s.settings.num(Num::MergeSoundJoin) == 1 => Look::Cross,
+            Num::MergeSoundCross => Look::Gap,
             Num::PreviewOpacity | Num::Tint | Num::ImageDim | Num::PanelOpacity | Num::PatternStrength => Look::Clear,
             Num::PreviewBlur => Look::Blur,
             Num::Zoom => Look::Wedge,
-            Num::GifWidth | Num::GifFps | Num::GifStrength => Look::Rise,
-            Num::AsciiColumns => Look::Pixels,
-            Num::GifEach | Num::StillLength => Look::Block,
-            Num::AsciiBright | Num::PhotoExposure => Look::Light,
-            Num::AsciiContrast | Num::PhotoContrast => Look::Contrast,
-            Num::AsciiBoost | Num::PhotoSaturation => Look::Vivid,
             // The tools with many options have plain lines.
             _ if num as usize >= Num::GifShape as usize => Look::Soft,
             _ => Look::Rise,
         },
         Knob::Dial(dial) => match dial {
             Dial::Size => Look::Wedge,
-            Dial::Round => Look::Soft,
+            Dial::Round | Dial::Speed | Dial::Zoom | Dial::Tune(_) | Dial::Look(_) => Look::Soft,
             Dial::Alpha => Look::Clear,
+            Dial::Light => Look::Light,
+            Dial::Contrast => Look::Contrast,
+            Dial::Vivid => Look::Vivid,
+            Dial::X | Dial::Y | Dial::Side | Dial::Pitch | Dial::Bass | Dial::Middle | Dial::Treble => Look::Both,
+            Dial::Rise => Look::FadeIn,
+            Dial::Fall => Look::FadeOut,
+            Dial::Fade => Look::Fade,
+            Dial::Clean => Look::Noise,
+            Dial::Even => Look::Even,
+            Dial::Cross => Look::Cross,
+            Dial::Long | Dial::Span | Dial::From | Dial::To => Look::Block,
+            Dial::Loud => Look::Rise,
         },
         _ => Look::Rise,
     }
@@ -454,8 +540,8 @@ pub fn end(look: Look) -> f32 {
 }
 
 /// The height of the slider for a number: `high` for a drawing, and less for a plain line.
-pub fn tall(knob: Knob, high: f32) -> f32 {
-    if look_of(knob) == Look::Soft { SOFT } else { high }
+pub fn tall(s: &State, knob: Knob, high: f32) -> f32 {
+    if look_of(s, knob) == Look::Soft { SOFT } else { high }
 }
 
 /// The name of an option, its number and its drawing. Returns the height with the space below.
@@ -463,8 +549,8 @@ pub fn tall(knob: Knob, high: f32) -> f32 {
 pub fn named(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, w: f32, name: &str, text: &str, part: f32, steps: i32, high: f32, knob: Knob) -> f32 {
     let used = panel::number(c, hits, s, x + w, y, text, knob, false);
     c.text(name, rect(x, y, w - used - 6.0, 24.0), Regular, 12.5, Left, c.t.ink(DIM + 0.15));
-    let high = tall(knob, high);
-    drawn(c, hits, s, rect(x, y + 29.0, w, high), look_of(knob), part, steps, knob);
+    let high = tall(s, knob, high);
+    drawn(c, hits, s, rect(x, y + 29.0, w, high), look_of(s, knob), part, steps, knob);
     29.0 + high + 13.0
 }
 
@@ -493,7 +579,7 @@ pub fn drawn(c: &Canvas, hits: &mut Hits, s: &State, r: Rect, look: Look, part: 
         return soft(c, r, track.x + track.w * part, zero.map(|z| track.x + track.w * -z.min as f32 / (z.max - z.min) as f32), warm);
     }
     c.fill(r, small_radius(c), c.t.ink(0.045 + 0.025 * warm));
-    let at = track.x + track.w * part;
+    let at = track.x + track.w * if look == Look::FadeOut { 1.0 - part } else { part };
     let accent = c.t.accent.alpha(1.0);
     let rest = c.t.ink(0.15 + 0.05 * warm);
     let ink = |x: f32| if x <= at + 0.5 { accent.alpha(0.55 + 0.45 * ((x - r.x) / (at - r.x).max(1.0)).clamp(0.0, 1.0)) } else { rest };
@@ -511,6 +597,7 @@ pub fn drawn(c: &Canvas, hits: &mut Hits, s: &State, r: Rect, look: Look, part: 
             c.fill(rect(x - wide / 2.0, if base { low - h } else { mid - h / 2.0 }, wide, h), wide / 2.0, color);
         }
     };
+    let wave = |t: f32| ((t * 31.0).sin() * 0.3).abs() + 0.62;
     match look {
         Look::Soft => {}
         Look::Rise => bars(7.0, 4.0, true, &|t, x| (0.16 + 0.84 * (0.12 * t + 0.88 * t * t), ink(x))),
@@ -532,6 +619,31 @@ pub fn drawn(c: &Canvas, hits: &mut Hits, s: &State, r: Rect, look: Look, part: 
                     c.fill(rect(x, low - h, wide, h), 0.0, ink(x));
                 }
             }
+        }
+        Look::Fade => {
+            // The longest fade takes nearly half of the drawing at each end.
+            let k = |t: f32| if part > 0.0 { (t.min(1.0 - t) / (part * 0.45)).min(1.0) } else { 1.0 };
+            bars(5.0, 3.0, false, &|t, _| (wave(t) * k(t), if k(t) < 1.0 { accent.alpha(0.5 + 0.5 * k(t)) } else { c.t.ink(0.24 + 0.05 * warm) }));
+        }
+        Look::FadeIn | Look::FadeOut => {
+            let near = |t: f32| if look == Look::FadeOut { 1.0 - t } else { t };
+            let k = |t: f32| if part > 0.0 { (near(t) / part).min(1.0) } else { 1.0 };
+            bars(5.0, 3.0, false, &|t, _| (wave(t) * k(t), if k(t) < 1.0 { accent.alpha(0.5 + 0.5 * k(t)) } else { c.t.ink(0.24 + 0.05 * warm) }));
+        }
+        Look::Gap => {
+            let gap = 5.0 + (track.w * 0.6 - 5.0) * part;
+            let middle = track.x + track.w / 2.0;
+            for (x, w) in [(track.x, middle - gap / 2.0 - track.x), (middle + gap / 2.0, track.x + track.w - middle - gap / 2.0)] {
+                c.fill(rect(x, top + 3.0, w, high - 6.0), 5.0, c.t.ink(0.22 + 0.05 * warm));
+            }
+            c.fill(rect(middle - gap / 2.0 + 2.0, mid - 1.0, (gap - 4.0).max(1.0), 2.0), 1.0, accent);
+        }
+        Look::Cross => {
+            let half = (4.0 + (track.w * 0.72 - 4.0) * part) / 2.0;
+            let (a, b) = (track.x + track.w / 2.0 - half, track.x + track.w / 2.0 + half);
+            let (t, l) = (top + 2.0, low - 2.0);
+            c.solid(0.0, 0.0, &[(track.x, t), (a, t), (b, l), (track.x, l)], accent.alpha(0.55));
+            c.solid(0.0, 0.0, &[(track.x + track.w, t), (b, t), (a, l), (track.x + track.w, l)], c.t.ink(0.32 + 0.06 * warm));
         }
         Look::Wedge => {
             let line = |to: f32, color: Color| {
@@ -561,6 +673,14 @@ pub fn drawn(c: &Canvas, hits: &mut Hits, s: &State, r: Rect, look: Look, part: 
                 c.circle(x, mid, core, color.alpha(color.3 * (1.0 - soft)));
             }
         }
+        Look::Both => {
+            let zero = track.x + track.w / 2.0;
+            let (from, to) = (zero.min(at), zero.max(at));
+            bars(7.0, 4.0, false, &|t, x| {
+                let far = (t - 0.5).abs() * 2.0;
+                (0.14 + 0.86 * far, if x >= from - 0.5 && x <= to + 0.5 { accent.alpha(0.6 + 0.4 * far) } else { rest })
+            });
+        }
         Look::Light | Look::Contrast | Look::Vivid => {
             let n = (track.w / 7.0).floor() as usize;
             let step = track.w / n as f32;
@@ -584,6 +704,14 @@ pub fn drawn(c: &Canvas, hits: &mut Hits, s: &State, r: Rect, look: Look, part: 
             }
             c.fill(rect(at, r.y, r.x + r.w - at, r.h), 0.0, c.t.base.alpha(0.45));
         }
+        Look::Noise => bars(4.0, 2.0, false, &|t, x| {
+            let rough = ((x * 12.99).sin() * 437.58).fract().abs();
+            (0.12 + (1.0 - t) * rough * 0.85, ink(x))
+        }),
+        Look::Even => bars(6.0, 3.5, false, &|t, x| {
+            let own = 0.2 + 0.8 * (t * 17.0).sin().abs();
+            (own + (0.62 - own) * part, ink(x))
+        }),
         Look::Block => {
             for i in 0..=(track.w / 14.0) as usize {
                 let x = track.x + i as f32 * 14.0;
@@ -686,6 +814,38 @@ fn choice(c: &mut Canvas, num: Num, i: usize, r: Rect, ink: Color, accent: Color
                 }
             }
         }
+        // One effect, several after each other, or a file for each.
+        (Num::GifMany, 0) => page(x, y, 32.0, 20.0, accent),
+        (Num::GifMany, 1) => {
+            c.stroke(rect(x - 21.0, y - 11.0, 42.0, 22.0), 3.0, soft);
+            (0..3).for_each(|k| page(x - 13.0 + k as f32 * 13.0, y, 11.0, 16.0, accent.alpha(accent.3 * (0.4 + 0.3 * k as f32))));
+        }
+        (Num::GifMany, _) => (0..3).for_each(|k| page(x - 14.0 + k as f32 * 14.0, y - 5.0 + k as f32 * 5.0, 11.0, 13.0, accent)),
+        // The way that a caption moves.
+        (Num::GifTextMove, way) => {
+            let word = |c: &mut Canvas, dx: f32, dy: f32, k: f32| c.text("Abc", rect(x - 20.0 + dx, y - 10.0 + dy, 40.0, 20.0), Medium, 14.0, Center, accent.alpha(accent.3 * k));
+            match way {
+                0 => word(c, 0.0, 0.0, 1.0),
+                1 => {
+                    word(c, 6.0, 0.0, 1.0);
+                    (0..3).for_each(|k| c.fill(rect(x - 21.0, y - 5.0 + k as f32 * 5.0, 9.0 - (k % 2) as f32 * 3.0, 1.5), 0.7, soft));
+                }
+                2 => {
+                    word(c, -4.0, 0.0, 1.0);
+                    c.lines(&[(x + 17.0, y + 8.0), (x + 17.0, y - 7.0)], 1.8, soft);
+                    c.lines(&[(x + 13.0, y - 3.0), (x + 17.0, y - 7.0), (x + 21.0, y - 3.0)], 1.8, soft);
+                }
+                3 => {
+                    for (k, letter) in ["A", "b", "c"].into_iter().enumerate() {
+                        c.text(letter, rect(x - 21.0 + k as f32 * 9.5, y - 10.0, 20.0, 20.0), Medium, 14.0, Center, accent.alpha(accent.3 * [1.0, 0.55, 0.22][k]));
+                    }
+                }
+                _ => {
+                    word(c, 0.0, 0.0, 1.0);
+                    c.dashes(rect(x - 20.0, y - 11.0, 40.0, 22.0), 3.0, soft);
+                }
+            }
+        }
         // The orientation of the pages.
         (Num::PdfTurn, 1) => page(x, y, 21.0, 29.0, accent),
         (Num::PdfTurn, 2) => page(x, y, 29.0, 21.0, accent),
@@ -706,6 +866,41 @@ fn choice(c: &mut Canvas, num: Num, i: usize, r: Rect, ink: Color, accent: Color
         (Num::PdfPaper, _) => {
             c.stroke(rect(x - 10.5, y - 14.5, 21.0, 29.0), 2.0, ink);
             page(x, y, 13.0, 13.0, accent);
+        }
+        // Videos of another shape.
+        (Num::MergeFill, way) => {
+            let f = rect(x - 21.0, y - 12.0, 42.0, 24.0);
+            c.fill(f, 3.0, if way == 0 { BLACK.alpha(0.75) } else { accent.alpha(if way == 1 { 0.32 } else { 1.0 }) });
+            if way == 2 {
+                c.dashes(rect(f.x, y - 17.0, f.w, 34.0), 3.0, ink);
+            } else {
+                c.fill(rect(x - 7.0, f.y, 14.0, f.h), 1.0, accent);
+            }
+            c.stroke(f, 3.0, soft);
+        }
+        // What is between two sounds.
+        (Num::MergeSoundJoin, way) => {
+            let (top, low) = (y - 10.0, y + 10.0);
+            let half = [0.5, 9.0, -6.0][way.min(2)];
+            if way == 1 {
+                c.solid(0.0, 0.0, &[(x - 23.0, top), (x - half, top), (x + half, low), (x - 23.0, low)], accent.alpha(0.8));
+                c.solid(0.0, 0.0, &[(x + 23.0, top), (x + half, top), (x - half, low), (x + 23.0, low)], ink.alpha(ink.3 * 0.5));
+            } else {
+                let gap = if way == 0 { 1.0 } else { 9.0 };
+                c.fill(rect(x - 23.0, top, 23.0 - gap, 20.0), 3.0, accent.alpha(0.8));
+                c.fill(rect(x + gap, top, 23.0 - gap, 20.0), 3.0, soft);
+            }
+        }
+        // The bit rate of a sound: fewer steps for fewer bits.
+        (Num::MergeSound, i) => {
+            let n = [17, 12, 9, 6, 4][i.min(4)];
+            let wide = (r.w - 12.0).min(40.0);
+            for k in 0..n {
+                let t = (k as f32 + 0.5) / n as f32;
+                let h = 5.0 + 19.0 * (t * 7.0).sin().abs();
+                let step = wide / n as f32;
+                c.fill(rect(x - wide / 2.0 + k as f32 * step, y - h / 2.0, (step - 0.8).max(1.0), h), 0.8, accent);
+            }
         }
         // How a picture gets smaller: every pixel stays, or it has fewer colors.
         (Num::JpgMethod | Num::PngMethod | Num::WebpMethod, 1) => {
@@ -783,6 +978,88 @@ pub fn switch(c: &mut Canvas, hits: &mut Hits, x: f32, y: f32, w: f32, icon: cha
     high
 }
 
+/// The size of the drawing for the tones, without the numbers below it.
+const TONES: f32 = 112.0;
+
+/// The curve of the low, middle and high tones. The mouse pulls its three handles. Returns the height.
+pub fn tones(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, w: f32) -> f32 {
+    let r = rect(x, y, w, TONES);
+    let hover = hits.add(r, Hit::Slide(Knob::Tones));
+    let warm = c.ease_on("tones", hover);
+    c.fill(r, small_radius(c), c.t.ink(0.045 + 0.02 * warm));
+    let accent = c.t.accent.alpha(1.0);
+    let zero = y + TONES / 2.0;
+    let dials = [(Dial::Bass, "Bass"), (Dial::Middle, "Middle"), (Dial::Treble, "Treble")];
+    // While the mouse holds a handle, it is where the mouse is.
+    let held = s.held.is_some_and(|h| h.0 == Knob::Tones);
+    let parts = dials.map(|d| s.film_dial_part(d.0).unwrap_or(0.5));
+    let parts = [0, 1, 2].map(|i| if held { parts[i] } else { c.ease((dials[i].1, "tone"), parts[i]) });
+    let high = |t: f32| {
+        // Each handle lifts its own range, and the ranges flow into each other.
+        let bell = |i: usize| (-((t - tone_place(i)) * 4.6).powi(2)).exp();
+        let all: f32 = (0..3).map(|i| (parts[i] - 0.5) * bell(i)).sum();
+        zero - all.clamp(-0.5, 0.5) * (TONES - 22.0)
+    };
+    let n = (w / 5.0) as usize;
+    for i in 1..n {
+        let t = i as f32 / n as f32;
+        let own = high(t);
+        let (a, b) = (own.min(zero), own.max(zero));
+        c.fill(rect(x + w * t - 1.5, a, 3.0, (b - a).max(2.0)), 1.5, accent.alpha(0.42));
+    }
+    c.fill(rect(x + 8.0, zero - 0.5, w - 16.0, 1.0), 0.0, c.t.ink(0.2));
+    let line: Vec<_> = (0..=60).map(|i| i as f32 / 60.0).map(|t| (x + 6.0 + (w - 12.0) * t, high(t))).collect();
+    c.lines(&line, 2.0, accent);
+    for (i, (dial, name)) in dials.into_iter().enumerate() {
+        let t = tone_place(i);
+        c.circle(x + w * t, high(t), 6.5 + warm, c.t.ink.alpha(1.0));
+        c.circle(x + w * t, high(t), 3.0, accent);
+        let middle = x + w * t;
+        c.text(name, rect(middle - 40.0, y + TONES + 5.0, 80.0, 18.0), Regular, 12.0, Center, c.t.ink(DIM + 0.1));
+        let text = super::editor::dial_text(s, dial);
+        let wide = panel::number_width(c, s, &text, Knob::Dial(dial), false);
+        panel::number(c, hits, s, middle + wide / 2.0, y + TONES + 24.0, &text, Knob::Dial(dial), false);
+    }
+    TONES + 62.0
+}
+
+/// Where the handle of a tone is, from the left.
+pub fn tone_place(i: usize) -> f32 {
+    [0.18, 0.5, 0.82][i.min(2)]
+}
+
+/// The place of a picture in the frame. The mouse pulls it. Returns the height.
+pub fn spot(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, w: f32) -> f32 {
+    let shape = s.merged_frame().map_or(16.0 / 9.0, |((w, h), _)| w as f32 / h.max(1) as f32);
+    let high = 116.0;
+    let wide = (high * shape).min(w);
+    let r = rect(x + (w - wide) / 2.0, y, wide, (wide / shape).min(high));
+    c.fill(rect(x, y, w, high), small_radius(c), c.t.ink(0.03));
+    let r = rect(r.x, y + (high - r.h) / 2.0, r.w, r.h);
+    let hover = hits.add(r, Hit::Slide(Knob::Spot));
+    let warm = c.ease_on("spot", hover);
+    let accent = c.t.accent.alpha(1.0);
+    c.fill(r, 4.0, c.t.ink(0.07 + 0.03 * warm));
+    let part = |dial| s.film_dial_part(dial).unwrap_or(0.5);
+    let (mx, my) = (r.x + r.w * part(Dial::X), r.y + r.h * part(Dial::Y));
+    c.clip(r);
+    let own = rect(mx - r.w * 0.26, my - r.h * 0.26, r.w * 0.52, r.h * 0.52);
+    c.fill(own, 3.0, accent.alpha(0.35));
+    c.stroke(own, 3.0, accent);
+    c.unclip();
+    // The lines help to find the middle.
+    c.fill(rect(r.x + r.w / 2.0 - 0.5, r.y, 1.0, r.h), 0.0, c.t.ink(0.16));
+    c.fill(rect(r.x, r.y + r.h / 2.0 - 0.5, r.w, 1.0), 0.0, c.t.ink(0.16));
+    c.stroke(r, 4.0, c.t.ink(0.3));
+    c.circle(mx, my, 6.0 + warm, c.t.ink.alpha(1.0));
+    for (i, (name, dial)) in [("Left and right", Dial::X), ("Up and down", Dial::Y)].into_iter().enumerate() {
+        let y = y + high + 9.0 + i as f32 * 28.0;
+        c.text(name, rect(x, y, w, 24.0), Regular, 12.5, Left, c.t.ink(DIM + 0.15));
+        panel::number(c, hits, s, x + w, y, &super::editor::dial_text(s, dial), Knob::Dial(dial), false);
+    }
+    high + 76.0
+}
+
 /// Two bars: how large the file is and how large the new one is. `all` is for the whole list. Returns the height.
 pub fn sizes(c: &mut Canvas, x: f32, y: f32, w: f32, before: u64, after: Option<u64>, all: bool) -> f32 {
     let accent = c.t.accent.alpha(1.0);
@@ -799,4 +1076,259 @@ pub fn sizes(c: &mut Canvas, x: f32, y: f32, w: f32, before: u64, after: Option<
         c.text(&text, rect(x + w - 64.0, y, 64.0, 20.0), if i == 1 { Medium } else { Regular }, 12.0, Right, c.t.ink(if bytes.is_some() { TEXT } else { FAINT }));
     }
     54.0
+}
+
+/// The two numbers of a field: from left to right, and from the bottom to the top. The mouse pulls the handle.
+pub fn two_way(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, w: f32, nums: [(&str, Num); 2]) -> f32 {
+    const HIGH: f32 = 138.0;
+    let r = rect(x, y, w, HIGH);
+    let knob = Knob::Both(nums[0].1, nums[1].1);
+    let held = s.held.is_some_and(|h| h.0 == knob);
+    let hover = hits.add(r, Hit::Slide(knob));
+    let warm = c.ease_on((knob, "warm"), hover || held);
+    // The ground shows what each corner does.
+    let radius = small_radius(c);
+    match nums[0].1 {
+        Num::PhotoWarmth => {
+            let n = (w / 4.0) as usize;
+            c.fill(r, radius, c.t.base.mix(c.t.ink, 0.06).alpha(1.0));
+            c.clip(r);
+            for i in 0..n {
+                let t = (i as f32 + 0.5) / n as f32;
+                let side = if t < 0.5 { Color::rgb(0x3B82F6) } else { Color::rgb(0xF59E0B) };
+                let part = rect(x + w * i as f32 / n as f32, y, w / n as f32 + 0.5, HIGH);
+                let k = (t - 0.5).abs() * 0.75;
+                // The columns overlap a little, so their colors are solid.
+                let ground = c.t.base.mix(c.t.ink, 0.06);
+                c.shade(part, 0.0, ground.mix(side.mix(Color::rgb(0xD946EF), 0.45), k + 0.10).alpha(1.0), ground.mix(side.mix(Color::rgb(0x22C55E), 0.45), k + 0.10).alpha(1.0));
+            }
+            c.unclip();
+        }
+        _ => {
+            c.fill(r, radius, c.t.ink(0.05));
+            // Bars from dark to light. Above, the steps between them are hard, and below they are soft.
+            let n = 12;
+            for i in 0..n {
+                let t = i as f32 / (n - 1) as f32;
+                let step = rect(x + 8.0 + (w - 16.0) * i as f32 / n as f32, y + 8.0, (w - 16.0) / n as f32 - 2.0, HIGH - 16.0);
+                c.shade(step, 3.0, c.t.ink(if t < 0.5 { 0.02 } else { 0.30 }), c.t.ink(0.06 + 0.12 * t));
+            }
+        }
+    }
+    c.fill(rect(x + w / 2.0 - 0.5, y + 6.0, 1.0, HIGH - 12.0), 0.0, c.t.ink(0.22));
+    c.fill(rect(x + 6.0, y + HIGH / 2.0 - 0.5, w - 12.0, 1.0), 0.0, c.t.ink(0.22));
+    let part = |c: &mut Canvas, num: Num| {
+        let range = num.range();
+        let part = (s.settings.num(num) - range.min) as f32 / (range.max - range.min) as f32;
+        if held { part } else { c.ease((num, "way"), part) }
+    };
+    let (px, py) = (part(c, nums[0].1), part(c, nums[1].1));
+    let (mx, my) = (x + PAD_EDGE + (w - 2.0 * PAD_EDGE) * px, y + HIGH - PAD_EDGE - (HIGH - 2.0 * PAD_EDGE) * py);
+    c.circle(mx, my + 1.0, 10.0 + warm, BLACK.alpha(0.35));
+    c.circle(mx, my, 9.0 + warm, WHITE);
+    c.circle(mx, my, 5.0, c.t.accent.alpha(1.0));
+    for (i, (name, num)) in nums.into_iter().enumerate() {
+        let y = y + HIGH + 9.0 + i as f32 * 28.0;
+        c.text(name, rect(x, y, w, 24.0), Regular, 12.5, Left, c.t.ink(DIM + 0.15));
+        panel::number(c, hits, s, x + w, y, &super::studio::shown(num, s.settings.num(num)), Knob::Num(num), false);
+    }
+    HIGH + 68.0
+}
+
+/// The space between the edge of such a field and the ends of its numbers.
+pub const PAD_EDGE: f32 = 12.0;
+
+/// Five handles on one line, from the darkest parts of a picture to the brightest. The mouse pulls each of them up or down.
+pub fn light_curve(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, w: f32, nums: [(&str, Num); 5]) -> f32 {
+    const HIGH: f32 = 138.0;
+    let r = rect(x, y, w, HIGH);
+    c.fill(r, small_radius(c), c.t.ink(0.045));
+    let wide = w / 5.0;
+    // The ground goes from dark to bright, like the parts of the picture.
+    for i in 0..5 {
+        c.fill(rect(x + wide * i as f32 + 2.0, y + HIGH - 7.0, wide - 4.0, 4.0), 2.0, c.t.ink(0.06 + 0.17 * i as f32));
+    }
+    let zero = y + HIGH / 2.0;
+    let mut points = [(0.0f32, 0.0f32); 5];
+    let mut warms = [0.0f32; 5];
+    for (i, (_, num)) in nums.into_iter().enumerate() {
+        let column = rect(x + wide * i as f32, y, wide, HIGH);
+        let knob = Knob::Lift(num);
+        let held = s.held.is_some_and(|h| h.0 == knob);
+        let hover = hits.add(column, Hit::Slide(knob));
+        warms[i] = c.ease_on((knob, "warm"), hover || held);
+        c.fill(column.inset(1.0, 1.0), 5.0, c.t.ink(0.05 * warms[i]));
+        let range = num.range();
+        let part = (s.settings.num(num) - range.min) as f32 / (range.max - range.min) as f32;
+        let part = if held { part } else { c.ease((num, "lift"), part) };
+        points[i] = (column.x + wide / 2.0, y + HIGH - PAD_EDGE - (HIGH - 2.0 * PAD_EDGE) * part);
+    }
+    c.fill(rect(x + 6.0, zero - 0.5, w - 12.0, 1.0), 0.0, c.t.ink(0.2));
+    // A soft line through all handles.
+    let high = |t: f32| {
+        let i = (t.floor() as i32).clamp(0, 3);
+        let k = t - i as f32;
+        let p = |i: i32| points[i.clamp(0, 4) as usize].1;
+        let (a, b, d, e) = (p(i - 1), p(i), p(i + 1), p(i + 2));
+        let v = b + 0.5 * k * (d - a + k * (2.0 * a - 5.0 * b + 4.0 * d - e + k * (3.0 * (b - d) + e - a)));
+        v.clamp(y + 4.0, y + HIGH - 4.0)
+    };
+    let accent = c.t.accent.alpha(1.0);
+    let line: Vec<_> = (0..=64).map(|i| i as f32 / 64.0).map(|t| (points[0].0 + (points[4].0 - points[0].0) * t, high(t * 4.0))).collect();
+    for &(px, py) in &line {
+        c.fill(rect(px - 1.0, py.min(zero), 2.0, (py - zero).abs()), 0.0, accent.alpha(0.20));
+    }
+    c.lines(&line, 2.0, accent);
+    for (i, (name, num)) in nums.into_iter().enumerate() {
+        let (px, py) = points[i];
+        c.circle(px, py, 7.0 + warms[i], c.t.ink.alpha(1.0));
+        c.circle(px, py, 3.2, accent);
+        // In a narrow panel the longest name gets smaller.
+        let size = 10.5 * ((wide - 3.0) / c.measure(name, Regular, 10.5)).min(1.0);
+        c.text(name, rect(px - wide / 2.0 - 6.0, y + HIGH + 4.0, wide + 12.0, 18.0), Regular, size, Center, c.t.ink(DIM + 0.1 + 0.2 * warms[i]));
+        let text = super::studio::shown(num, s.settings.num(num));
+        let used = panel::number_width(c, s, &text, Knob::Num(num), false);
+        panel::number(c, hits, s, px + used / 2.0, y + HIGH + 22.0, &text, Knob::Num(num), false);
+    }
+    HIGH + 54.0
+}
+
+/// A small drawing of a style of ASCII Maker.
+pub fn style_picture(c: &mut Canvas, style: usize, r: Rect, ink: Color) {
+    let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+    let soft = |k: f32| ink.alpha(ink.3 * k);
+    let letters = |c: &mut Canvas, lines: [&str; 3]| {
+        for (i, line) in lines.into_iter().enumerate() {
+            c.text(line, rect(r.x - 4.0, y - 17.0 + i as f32 * 9.5, r.w + 8.0, 15.0), Medium, 9.5, Center, soft(0.55 + 0.22 * i as f32));
+        }
+    };
+    let grid = |f: &dyn Fn(i32, i32, f32, f32)| {
+        for row in 0..4 {
+            for column in 0..6 {
+                f(column, row, x - 17.5 + column as f32 * 7.0, y - 10.5 + row as f32 * 7.0);
+            }
+        }
+    };
+    match style {
+        0 => letters(c, [". : - =", "+ * # %", "% @ @ #"]),
+        1 => letters(c, ["; r x n", "Z O b k", "$ B W &"]),
+        2 => {
+            for i in 0..4 {
+                c.fill(rect(x - 18.0 + i as f32 * 9.0, y - 11.0, 9.2, 22.0), 0.0, soft(0.2 + 0.26 * i as f32));
+            }
+        }
+        3 => {
+            for (i, letter) in ["A", "S", "C"].into_iter().enumerate() {
+                let t = rect(x - 20.0 + i as f32 * 14.0, y - 6.5, 12.5, 13.0);
+                c.fill(t, 2.5, soft(0.35 + 0.3 * i as f32));
+                c.text(letter, t.inset(-3.0, -2.0), Medium, 9.5, Center, c.t.base.alpha(1.0));
+            }
+        }
+        4 => letters(c, [".     '", "  +   .", "'   *  "]),
+        5 => letters(c, ["0 1 1 0", "1 0 0 1", "0 1 0 1"]),
+        6 => grid(&|a, b, px, py| if (a * 5 + b * 3) % 7 != 0 { c.circle(px + if a % 2 == 0 { 1.2 } else { -1.2 }, py, 1.4, ink) }),
+        7 => grid(&|a, _, px, py| c.circle(px, py, 0.8 + a as f32 * 0.5, ink)),
+        8 => grid(&|a, b, px, py| if (a + b) % 2 == 0 || a > 3 && b % 2 == 0 { c.fill(rect(px - 3.5, py - 3.5, 7.0, 7.0), 0.0, ink) }),
+        9 => {
+            for row in 0..3 {
+                for k in 0..3 {
+                    let from = x - 20.0 + k as f32 * 14.0 - if row % 2 == 0 { 0.0 } else { 5.0 };
+                    c.fill(rect(from, y - 12.0 + row as f32 * 8.5, 12.5, 7.0), 1.5, soft(0.45 + 0.18 * ((k + row) % 3) as f32));
+                }
+            }
+        }
+        10 => {
+            for i in 0..26 {
+                let (a, b) = ((i * 37 % 97) as f32 / 97.0, (i * 53 % 89) as f32 / 89.0);
+                c.circle(x - 19.0 + a * 38.0, y - 13.0 + b * 26.0, 0.8 + (i % 3) as f32 * 0.6, soft(0.5 + 0.25 * (i % 3) as f32));
+            }
+        }
+        11 => {
+            c.fill(rect(x - 18.0, y - 12.0, 36.0, 24.0), 2.5, soft(0.28));
+            for i in 0..5 {
+                for side in [y - 10.0, y + 7.0] {
+                    c.fill(rect(x - 15.5 + i as f32 * 7.0, side, 3.0, 3.0), 0.8, ink);
+                }
+            }
+        }
+        12 => grid(&|a, b, px, py| if a < 3 || (a * 3 + b * 5) % 4 == 0 { c.fill(rect(px - 2.5 + (a * b % 3) as f32, py - 2.5, 4.6, 4.6), 0.0, soft(1.0 - a as f32 * 0.13)) }),
+        _ => c.text("A z", r, Medium, 14.0, Center, ink),
+    }
+}
+
+/// A small drawing of an effect that ASCII Maker or Image Editor puts on a picture.
+pub fn extra_picture(c: &mut Canvas, num: Num, r: Rect, ink: Color) {
+    let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+    let soft = |k: f32| ink.alpha(ink.3 * k);
+    let f = rect(x - 18.0, y - 12.0, 36.0, 24.0);
+    match num {
+        Num::AsciiBloom => {
+            for (size, k) in [(13.0, 0.16), (9.5, 0.3), (6.0, 1.0)] {
+                c.circle(x, y, size, soft(k));
+            }
+        }
+        Num::AsciiLines => (0..6).for_each(|i| c.fill(rect(f.x, f.y + i as f32 * 4.4, f.w, 2.0), 0.0, soft(0.9))),
+        Num::AsciiCurve => {
+            let side = |k: f32| (0..=12).map(move |i| (i as f32 / 12.0 * 2.0 - 1.0, k));
+            let top: Vec<_> = side(-1.0).chain(side(1.0).map(|(a, b)| (-a, b))).map(|(a, b)| (x + a * 17.0, y + b * (12.0 - 3.0 * a * a))).collect();
+            c.sketch(0.0, 0.0, &top, true, 1.5, ink);
+        }
+        Num::AsciiFringe => {
+            for (d, color) in [(-2.5, Color::rgb(0xFF4D6D)), (2.5, Color::rgb(0x22D3EE)), (0.0, ink)] {
+                c.ring(x + d, y, 9.0, 1.8, color.alpha(ink.3 * 0.9));
+            }
+        }
+        Num::AsciiVignette | Num::PhotoVignette => {
+            c.fill(f, 3.0, soft(0.22));
+            c.circle(x, y, 11.0, soft(0.3));
+            c.circle(x, y, 7.0, soft(0.9));
+        }
+        Num::AsciiGrain | Num::PhotoGrain => {
+            for i in 0..46 {
+                let (a, b) = ((i * 37 % 97) as f32 / 97.0, (i * 53 % 89) as f32 / 89.0);
+                c.fill(rect(f.x + a * (f.w - 2.0), f.y + b * (f.h - 2.0), 1.7, 1.7), 0.0, soft(0.4 + 0.3 * (i % 3) as f32));
+            }
+        }
+        Num::AsciiFlicker => (0..5).for_each(|i| c.fill(rect(f.x + i as f32 * 7.4, f.y, 6.2, f.h), 1.0, soft([0.9, 0.25, 0.7, 0.4, 1.0][i]))),
+        Num::AsciiTwinkle => {
+            for (dx, dy, size) in [(-9.0, 3.0, 5.0), (5.0, -4.0, 8.0), (13.0, 7.0, 3.5)] {
+                let star: Vec<_> = (0..8).map(|i| (i as f32 * PI / 4.0, if i % 2 == 0 { size } else { size * 0.28 })).map(|(a, d)| (a.cos() * d, a.sin() * d)).collect();
+                c.solid(x + dx, y + dy, &star, ink);
+            }
+        }
+        Num::PhotoClarity => {
+            hills(c, f, 3.0, |t| 0.52 + 0.28 * (t * 5.0 + 0.4).sin(), soft(0.35));
+            hills(c, f, 3.0, |t| 0.30 + 0.20 * (t * 6.0 + 3.0).sin(), ink);
+        }
+        Num::PhotoSharpen => c.sketch(x, y + 1.0, &[(0.0, -11.0), (12.0, 9.0), (-12.0, 9.0)], true, 1.8, ink),
+        Num::PhotoSmooth => {
+            for i in 0..14 {
+                let (a, b) = ((i * 37 % 97) as f32 / 97.0, (i * 53 % 89) as f32 / 89.0);
+                c.fill(rect(f.x + a * 15.0, f.y + b * (f.h - 2.0), 1.7, 1.7), 0.0, soft(0.8));
+            }
+            c.fill(rect(x, f.y, 18.0, f.h), 3.0, soft(0.6));
+        }
+        Num::PhotoBlur => (0..5).for_each(|i| c.circle(x, y, 13.0 - i as f32 * 2.2, soft(0.17))),
+        _ => c.shade(f, 3.0, soft(0.75), soft(0.12)),
+    }
+}
+
+/// The two quarter turns, the mirror and the flip of Image Editor.
+pub fn turn_picture(c: &mut Canvas, what: usize, r: Rect, ink: Color) {
+    let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+    let soft = ink.alpha(ink.3 * 0.4);
+    if what < 2 {
+        let side = if what == 0 { -1.0 } else { 1.0 };
+        let arc: Vec<_> = (0..=24).map(|i| -2.6 + i as f32 * 0.19).map(|a| (side * 9.0 * a.cos(), 9.0 * a.sin())).collect();
+        c.sketch(x, y, &arc, false, 1.7, ink);
+        let (ex, ey) = arc[24];
+        c.sketch(x, y, &[(ex + side * 6.5, ey - 1.0), (ex, ey), (ex + side * 0.5, ey - 6.5)], false, 1.7, ink);
+        return;
+    }
+    let across = what == 2;
+    let put = |a: f32, b: f32| if across { (a, b) } else { (b, a) };
+    c.solid(x, y, &[put(-3.0, -9.0), put(-3.0, 9.0), put(-15.0, 9.0)], ink);
+    c.solid(x, y, &[put(3.0, -9.0), put(3.0, 9.0), put(15.0, 9.0)], soft);
+    let line = if across { rect(x - 0.6, y - 13.0, 1.2, 26.0) } else { rect(x - 13.0, y - 0.6, 26.0, 1.2) };
+    c.fill(line, 0.0, soft);
 }

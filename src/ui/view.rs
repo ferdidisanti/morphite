@@ -38,6 +38,7 @@ pub mod glyph {
     pub const WARNING: char = '\u{E7BA}';
     pub const DELETE: char = '\u{E74D}';
     pub const EXPORT: char = '\u{EDE1}';
+    pub const UPLOAD: char = '\u{E898}';
     pub const FORWARD: char = '\u{E72A}';
     pub const EXPAND: char = '\u{E740}';
     pub const TURN: char = '\u{E7AD}';
@@ -352,7 +353,7 @@ pub fn main_window(c: &mut Canvas, s: &mut State, maximized: bool, hits: &mut Hi
     if details {
         let covered = if note_h > 0.0 { note_h + 20.0 } else { 0.0 };
         let area = rect(right, 0.0, panel_w, c.h);
-        if s.studio() { super::studio::options(c, s, hits, area, covered) } else { panel::details_panel(c, s, hits, area, covered) }
+        panel::details_panel(c, s, hits, area, covered);
     }
     if note_h > 0.0 {
         let w = panel_w.max(288.0) - 20.0;
@@ -373,10 +374,10 @@ pub fn main_window(c: &mut Canvas, s: &mut State, maximized: bool, hits: &mut Hi
         c.hide(false);
     }
     if s.large && s.page.is_none() {
-        if s.studio() { super::studio::large(c, s, hits) } else { panel::large_preview(c, s, hits) }
+        panel::large_preview(c, s, hits);
     }
     super::gallery::held_tile(c, s);
-    if (details || s.looks() || s.compare()) && !s.studio() {
+    if details || s.looks() || s.compare() {
         panel::want_pictures(s);
     }
 
@@ -394,7 +395,7 @@ pub fn main_window(c: &mut Canvas, s: &mut State, maximized: bool, hits: &mut Hi
     let x = window_buttons(c, hits, &[(glyph::CLOSE, Hit::Close), (size, Hit::Maximize), (glyph::MINIMIZE, Hit::Minimize)]);
     if s.large && s.page.is_none() {
         let mut end = x;
-        if !s.compare() && !s.studio() {
+        if !s.compare() {
             layout_button(c, hits, rect(x - 44.0, 8.0, 36.0, 28.0), true, s.editor.options.w > 0.0, Hit::Do(Do::Options));
             end -= 40.0;
         }
@@ -437,18 +438,19 @@ pub fn tip_text(s: &State, hit: Hit) -> Option<String> {
         _ if s.page.is_some() || s.setup.is_some() => return None,
         Hit::Settings(_) => ("Settings", Some(Action::Settings)),
         Hit::OpenFolder => ("Open the folder of new files", None),
+        Hit::Toggle(Flag::MergeMute) if s.settings.on(Flag::MergeMute) => ("Give the video its sound back", None),
+        Hit::Toggle(Flag::MergeMute) => ("Mute the whole video", None),
         Hit::Toggle(Flag::Sidebar) if s.side_w > 0.0 => ("Hide the sidebar", Some(Action::Sidebar)),
         Hit::Toggle(Flag::Sidebar) => ("Show the sidebar", Some(Action::Sidebar)),
-        Hit::Toggle(Flag::Panel) if s.studio() => (if s.details_shown { "Hide the options" } else { "Show the options" }, Some(Action::Details)),
         Hit::Toggle(Flag::Panel) if s.details_shown => ("Hide the details", Some(Action::Details)),
         Hit::Toggle(Flag::Panel) => ("Show the details", Some(Action::Details)),
-        Hit::AddFiles if !s.files.is_empty() => ("Add more files to the list", Some(Action::ChooseFiles)),
+        Hit::AddFiles if !s.files.is_empty() => ("Upload more files to the list", Some(Action::ChooseFiles)),
         Hit::ClearFiles => ("Empty the list. The files stay on your PC", None),
         Hit::Options if s.pdf() => ("Draw and write on the pages, and change all options", None),
+        Hit::Options if s.merge() => ("Open the timeline, and change all options", None),
         Hit::Options => ("See before and after, and change all options", None),
         Hit::Photo(PhotoDo::Undo(false)) => ("Undo  (Ctrl+Z)", None),
         Hit::Photo(PhotoDo::Undo(true)) => ("Redo  (Ctrl+Y)", None),
-        Hit::Photo(PhotoDo::Crop(true)) => ("Choose the part of the picture that stays", None),
         Hit::LookZoom(0) if s.photo() => ("Show the whole picture", None),
         Hit::DropLines => ("Take the subtitles away", None),
         Hit::Step(-1) => ("Previous file", Some(Action::Previous)),
@@ -596,7 +598,7 @@ pub fn setup_window(c: &mut Canvas, s: &State, hits: &mut Hits) {
     background(c, s, rect(0.0, 0.0, c.w, c.h));
     let (x, w) = (24.0, c.w - 48.0);
     let (title, about) = match (&setup.phase, setup.uninstall) {
-        (Phase::Choose, false) => ("Install Morphite", "It converts, compresses, compares and joins files on this PC."),
+        (Phase::Choose, false) => ("Install Morphite", "It converts, compresses, compares and edits files on this PC."),
         (Phase::Choose, true) => ("Uninstall Morphite", "Choose what to delete. This cannot be undone."),
         (Phase::Working(..), false) => ("Installing Morphite", "Programs are downloaded from their makers and checked."),
         (Phase::Working(..), true) => ("Uninstalling Morphite", ""),
@@ -865,7 +867,7 @@ pub fn status_line(c: &mut Canvas, s: &State, hits: &mut Hits, status: Rect) {
                     _ => s.settings.folders.get(i - 1).map(|f| f.display().to_string()).unwrap_or_default(),
                 };
                 c.text(&text, status, Regular, 12.5, Center, c.t.ink(FAINT));
-            } else if s.pdf() && s.files.len() > 1 {
+            } else if s.merge() && s.files.len() > 1 {
                 c.text("Drag the files to change their order", status, Regular, 12.5, Center, c.t.ink(FAINT));
             }
         }
@@ -1207,10 +1209,10 @@ pub fn tool_verb(tool: Tool) -> &'static str {
 }
 
 /// The page that shows FFmpeg and LibreOffice.
-pub const PROGRAMS: usize = 8;
-const SHORTCUTS: usize = 9;
-const ABOUT: usize = 10;
-pub const PAGES: [(char, &str); 11] = [
+pub const PROGRAMS: usize = 10;
+pub const SHORTCUTS: usize = 11;
+const ABOUT: usize = 12;
+pub const PAGES: [(char, &str); 13] = [
     ('\u{E9E9}', "General"),
     ('\u{E790}', "Appearance"),
     (glyph::CONVERT, "Convert"),
@@ -1219,6 +1221,8 @@ pub const PAGES: [(char, &str); 11] = [
     ('\u{E714}', "GIF Maker"),
     ('\u{E8D2}', "ASCII Maker"),
     ('\u{E7A8}', "Image Editor"),
+    ('\u{E714}', "Video Editor"),
+    ('\u{E8D6}', "Audio Editor"),
     (glyph::DOWNLOAD, "Programs"),
     (glyph::KEYBOARD, "Shortcuts"),
     (glyph::INFO, "About"),
@@ -1246,6 +1250,8 @@ fn page_rows(s: &State, page: usize) -> Vec<(&'static str, Vec<Row>)> {
                 row("Show GIF Maker", "The tool that makes GIFs from videos and pictures", Toggle(Flag::Gif)),
                 row("Show ASCII Maker", "The tool that draws pictures with letters", Toggle(Flag::Ascii)),
                 row("Show Image Editor", "The tool that crops pictures and changes their colors", Toggle(Flag::Photo)),
+                row("Show Video Editor", "The tool that cuts and joins videos", Toggle(Flag::Video)),
+                row("Show Audio Editor", "The tool that cuts and joins sounds", Toggle(Flag::Audio)),
                 row("Sidebar width", "Or drag its edge. A double-click resets it", Slider(Num::SideWidth)),
                 row("Details width", "Or drag its edge. A double-click resets it", Slider(Num::PanelWidth)),
             ]),
@@ -1320,6 +1326,8 @@ fn page_rows(s: &State, page: usize) -> Vec<(&'static str, Vec<Row>)> {
                 row("GIF Maker accent", "The color of GIF Maker", Colors(Paint::Gif, ACCENTS)),
                 row("ASCII Maker accent", "The color of ASCII Maker", Colors(Paint::Ascii, ACCENTS)),
                 row("Image Editor accent", "The color of Image Editor", Colors(Paint::Photo, ACCENTS)),
+                row("Video Editor accent", "The color of Video Editor", Colors(Paint::Video, ACCENTS)),
+                row("Audio Editor accent", "The color of Audio Editor", Colors(Paint::Audio, ACCENTS)),
                 row("Text", "A is automatic", Colors(Paint::Text, INKS)),
             ]),
             ("Background", main),
@@ -1394,6 +1402,14 @@ fn page_rows(s: &State, page: usize) -> Vec<(&'static str, Vec<Row>)> {
                 row("Save edited pictures to", "photo.jpg becomes photo-edited.jpg", Folder(Tool::Photo)),
             ]),
         ],
+        8 => vec![
+            hero(Tool::Video),
+            ("New files", vec![row("Save edited videos to", "Without a name of your own, video.mp4 becomes video-merged.mp4", Folder(Tool::Video))]),
+        ],
+        9 => vec![
+            hero(Tool::Audio),
+            ("New files", vec![row("Save edited sounds to", "Without a name of your own, song.mp3 becomes song-merged.mp3", Folder(Tool::Audio))]),
+        ],
         PROGRAMS => {
             let e = engines();
             let found = |ok: bool| Text(if ok { "Found" } else { "Not found" }.into());
@@ -1424,7 +1440,7 @@ fn page_rows(s: &State, page: usize) -> Vec<(&'static str, Vec<Row>)> {
             };
             let keys = |from: Action, to: Action| ACTIONS[from as usize..=to as usize].iter().map(|a| key(a.action)).collect();
             vec![
-                ("Tools", keys(Action::ToolConvert, Action::ToolPhoto)),
+                ("Tools", keys(Action::ToolConvert, Action::ToolAudio)),
                 ("Files", keys(Action::ChooseFiles, Action::New)),
                 ("Format menu", keys(Action::PickRow, Action::NextTab)),
                 ("Window", keys(Action::Settings, Action::ZoomReset)),
@@ -1434,7 +1450,7 @@ fn page_rows(s: &State, page: usize) -> Vec<(&'static str, Vec<Row>)> {
             vec![("", vec![
                 row("", "", About),
                 row("License", "Free and open source. Anyone can read and change the code", Text("MIT".into())),
-                row("Design", "Inspired by T3 Code (menus), Eagle (file view, GIF Maker) and devault.design (ASCII Maker)", Text("".into())),
+                row("Design", "Inspired by CapCut (Video Editor), T3 Code (menus), Eagle (file view, GIF Maker) and devault.design (ASCII Maker)", Text("".into())),
                 row("Privacy", "It goes online only when you click Install for a program", Text("Works offline".into())),
             ])]
         }
@@ -1519,6 +1535,12 @@ const ALSO: &[(&str, &str)] = &[
     ("Save ASCII pictures to", "folder output location destination"),
     ("Show PDF Maker", "hide tool sidebar join combine merge"),
     ("Save PDFs to", "folder output location destination merge"),
+    ("Video Editor accent", "colour theme highlight"),
+    ("Audio Editor accent", "colour theme highlight"),
+    ("Show Video Editor", "hide tool sidebar film cut join merge trim timeline transitions"),
+    ("Show Audio Editor", "hide tool sidebar sound music cut join merge trim timeline"),
+    ("Save edited videos to", "folder output location destination film merge"),
+    ("Save edited sounds to", "folder output location destination audio merge"),
     ("Compression quality", "smaller size"),
     ("JPG", "method lossless optimize jpegtran"),
     ("PNG", "method lossless optimize colors"),
@@ -1752,6 +1774,8 @@ fn setting(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect, item: &Row) 
         Control::Toggle(Flag::Ascii) => Some(Tool::Ascii),
         Control::Toggle(Flag::Photo) => Some(Tool::Photo),
         Control::Toggle(Flag::Pdf) => Some(Tool::Pdf),
+        Control::Toggle(Flag::Video) => Some(Tool::Video),
+        Control::Toggle(Flag::Audio) => Some(Tool::Audio),
         Control::Toggle(Flag::Compare) => Some(Tool::Compare),
         Control::Colors(Paint::Accent, _) => Some(Tool::Convert),
         Control::Colors(Paint::Compress, _) => Some(Tool::Compress),
@@ -1759,6 +1783,8 @@ fn setting(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect, item: &Row) 
         Control::Colors(Paint::Ascii, _) => Some(Tool::Ascii),
         Control::Colors(Paint::Photo, _) => Some(Tool::Photo),
         Control::Colors(Paint::Pdf, _) => Some(Tool::Pdf),
+        Control::Colors(Paint::Video, _) => Some(Tool::Video),
+        Control::Colors(Paint::Audio, _) => Some(Tool::Audio),
         Control::Colors(Paint::Compare, _) => Some(Tool::Compare),
         _ => None,
     };
@@ -1786,7 +1812,7 @@ fn setting(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect, item: &Row) 
             let part = (value - range.min) as f32 / (range.max - range.min) as f32;
             let steps = if range.step > 1 { range.steps() } else { 0 };
             let knob = Knob::Num(*num);
-            art::drawn(c, hits, s, track, art::look_of(knob), part, steps, knob);
+            art::drawn(c, hits, s, track, art::look_of(s, knob), part, steps, knob);
             panel::number(c, hits, s, right, y + 3.0, &range.show(value), Knob::Num(*num), false);
             edge = track.x - 8.0;
         }
@@ -1885,7 +1911,7 @@ fn setting(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect, item: &Row) 
 
 /// The tool that a page of the settings is about.
 fn page_tool(page: usize) -> Option<Tool> {
-    [Tool::Convert, Tool::Compress, Tool::Pdf, Tool::Gif, Tool::Ascii, Tool::Photo].get(page.checked_sub(2)?).copied()
+    [Tool::Convert, Tool::Compress, Tool::Pdf, Tool::Gif, Tool::Ascii, Tool::Photo, Tool::Video, Tool::Audio].get(page.checked_sub(2)?).copied()
 }
 
 /// A picture of the window. A click on a part shows or hides it. Returns the left edge.
@@ -1993,6 +2019,8 @@ fn tool_top(c: &mut Canvas, s: &State, r: Rect, tool: Tool) {
         Tool::Gif => "Makes GIFs from videos and pictures, with effects and text",
         Tool::Ascii => "Draws videos and pictures with letters, dots or tiles",
         Tool::Photo => "Crops and turns pictures, and changes their light and colors",
+        Tool::Video => "Cuts videos and joins them into one, with transitions, effects and sound",
+        Tool::Audio => "Cuts sounds and joins them into one, with effects and a new voice",
         Tool::Pdf => "Joins PDFs, pictures and documents into one PDF",
     };
     c.text(about, rect(r.x + 68.0, r.y + 47.0, r.w - 68.0, 20.0), Regular, 12.5, Left, c.t.ink(DIM + 0.1));
@@ -2052,7 +2080,7 @@ mod tests {
     fn settings_search() {
         assert!(found("").is_empty() && found("  ").is_empty() && found("qqq").is_empty());
         assert_eq!(found("remove meta"), ["Remove metadata"]);
-        assert_eq!(found("accent"), ["Convert accent", "Compress accent", "Compare accent", "PDF Maker accent", "GIF Maker accent", "ASCII Maker accent", "Image Editor accent"]);
+        assert_eq!(found("accent"), ["Convert accent", "Compress accent", "Compare accent", "PDF Maker accent", "GIF Maker accent", "ASCII Maker accent", "Image Editor accent", "Video Editor accent", "Audio Editor accent"]);
         // The words can be in the title, the group, the page or the choices.
         assert!(found("color").contains(&"Background"));
         assert!(found("appearance borders").contains(&"Borders"));

@@ -40,6 +40,14 @@ pub enum Flag {
     Pdf,
     /// Hides the recent files of PDF Maker in the sidebar.
     FoldPdf,
+    /// Video Editor and Audio Editor: a chapter for each video.
+    MergeChapters,
+    /// Video Editor and Audio Editor: makes all files equally loud.
+    MergeLevel,
+    /// Video Editor and Audio Editor: leaves the sound of videos out.
+    MergeMute,
+    /// Video Editor and Audio Editor: cuts the silence at both ends of a sound.
+    MergeTrim,
     /// Shows the small pages next to the large preview of the new PDF.
     EditorPages,
     /// Shows the options of the drawings next to the large preview.
@@ -48,6 +56,10 @@ pub enum Flag {
     EditorTop,
     /// The preview plays without sound.
     Muted,
+    /// In the timeline, moved things stop at the ends of the clips and at the current place.
+    EditorSnap,
+    /// Audio Editor: a chapter for each sound.
+    SoundChapters,
     /// Shows Compare in the sidebar.
     Compare,
     /// Buttons, sliders and drawings move.
@@ -76,6 +88,11 @@ pub enum Flag {
     /// Shows Image Editor in the sidebar, and hides its recent files.
     Photo,
     FoldPhoto,
+    /// The same for Video Editor and Audio Editor.
+    Video,
+    FoldVideo,
+    Audio,
+    FoldAudio,
 }
 
 /// What the main window does with the files.
@@ -94,9 +111,13 @@ pub enum Tool {
     Ascii,
     /// Crops pictures and changes their light and their colors.
     Photo,
+    /// Cuts videos and joins them into one, with transitions and effects.
+    Video,
+    /// The same for sounds.
+    Audio,
 }
 
-const FLAGS: [(&str, bool); 41] = [
+const FLAGS: [(&str, bool); 51] = [
     ("quiet", false),
     ("strip_metadata", false),
     ("lossless_only", false),
@@ -117,10 +138,16 @@ const FLAGS: [(&str, bool); 41] = [
     ("fold_compress", false),
     ("merge", true),
     ("fold_merge", false),
+    ("merge_chapters", false),
+    ("merge_level", false),
+    ("merge_mute", false),
+    ("merge_trim", false),
     ("editor_pages", true),
     ("editor_panel", true),
     ("editor_bar_top", true),
     ("preview_muted", true),
+    ("editor_snap", true),
+    ("merge_sound_chapters", true),
     ("compare", true),
     ("motion", true),
     ("convert", true),
@@ -138,6 +165,10 @@ const FLAGS: [(&str, bool); 41] = [
     ("ascii_animate", false),
     ("photo", true),
     ("fold_photo", false),
+    ("video", true),
+    ("fold_video", false),
+    ("audio", true),
+    ("fold_audio", false),
 ];
 
 /// Settings that hold a number. Choices store the index of the option. The order matches `NUMS`.
@@ -189,6 +220,24 @@ pub enum Num {
     PdfSheet,
     /// PDF Maker: no page numbers, then left, middle and right at the bottom, the same at the top, then the left and the right side.
     PdfNumbers,
+    /// Video Editor and Audio Editor: the size of the video. `media::FRAMES` has the values.
+    MergeFrame,
+    /// Video Editor and Audio Editor: the shape of the video. `media::SHAPES` has the values, and 0 is the shape of the first one.
+    MergeShape,
+    /// Video Editor and Audio Editor: a video of another shape gets black bars, a blurred edge, or a crop.
+    MergeFill,
+    /// Video Editor and Audio Editor: the frame rate. `media::RATES` has the values.
+    MergeFps,
+    /// Video Editor and Audio Editor: the quality of videos that are encoded again.
+    MergeQuality,
+    /// Video Editor and Audio Editor: how sounds follow each other: at once, with a crossfade, or after silence.
+    MergeSoundJoin,
+    /// The length of that crossfade or silence.
+    MergeSoundCross,
+    /// Video Editor and Audio Editor: fades in at the start and out at the end.
+    MergeFade,
+    /// Video Editor and Audio Editor: the bit rate of sounds that are encoded again: the highest, then 256, 192, 128 and 96.
+    MergeSound,
     /// The width of the small pages next to the large preview.
     PagesWidth,
     /// How much of the window the background of the large preview covers.
@@ -385,7 +434,7 @@ const fn stepped(step: i32, range: Range) -> Range {
     Range { step, ..range }
 }
 
-const NUMS: [Range; 145] = [
+const NUMS: [Range; 154] = [
     range("background", 0, 2, 0, ""),
     range("image_fit", 0, 2, 0, ""),
     range("image_blur", 0, 60, 0, " px"),
@@ -415,13 +464,22 @@ const NUMS: [Range; 145] = [
     range("merge_margin", 0, 50, 0, " mm"),
     range("merge_per_sheet", 1, 16, 1, ""),
     range("merge_numbers", 0, 8, 0, ""),
+    range("merge_frame", 0, 11, 0, ""),
+    range("merge_shape", 0, 11, 0, ""),
+    range("merge_fill", 0, 2, 0, ""),
+    range("merge_fps", 0, 10, 0, ""),
+    range("merge_video_quality", 10, 100, 100, ""),
+    range("merge_sound_join", 0, 2, 0, ""),
+    range("merge_sound_cross", 1, 100, 20, SECONDS),
+    range("merge_fade", 0, 100, 0, SECONDS),
+    range("merge_sound", 0, 4, 0, ""),
     range("pages_width", 110, 320, 176, " px"),
     range("preview_opacity", 0, 100, 100, "%"),
     range("preview_blur", 0, 60, 20, " px"),
     range("options_width", 248, 420, 264, " px"),
     range("preview_volume", 0, 100, 70, "%"),
     range("details_folded", 0, 262_143, 0b11_0000_0000_1100_0000, ""),
-    range("open_tool", 0, 6, 0, ""),
+    range("open_tool", 0, 8, 0, ""),
     range("gif_shape", 0, 3, 0, ""),
     range("gif_shift", 0, 100, 50, "%"),
     range("gif_width", 16, 4096, 480, " px"),
@@ -503,7 +561,7 @@ const NUMS: [Range; 145] = [
     range("ascii_fps", 1, 60, 30, ""),
     range("ascii_still", 0, 3, 0, ""),
     range("ascii_film", 0, 2, 0, ""),
-    range("studio_folded", 0, 262_143, 0b11_0000_1011_0011_0000, ""),
+    range("studio_more", 0, 1023, 1023, ""),
     range("photo_turn", 0, 3, 0, ""),
     range("photo_mirror", 0, 1, 0, ""),
     range("photo_straighten", -450, 450, 0, "°"),
@@ -546,6 +604,8 @@ pub enum Paint {
     Preview,
     /// The paper of the new PDF.
     Page,
+    /// The bars next to a video of another shape.
+    Bars,
     /// The accent color of Compare.
     Compare,
     /// The accent colors of GIF Maker and ASCII Maker.
@@ -558,9 +618,12 @@ pub enum Paint {
     AsciiBack,
     /// The accent color of Image Editor.
     Photo,
+    /// The accent colors of Video Editor and Audio Editor.
+    Video,
+    Audio,
 }
 
-const PAINTS: [(&str, u32); 14] = [
+const PAINTS: [(&str, u32); 17] = [
     ("background_color", 0x0B0A10),
     ("accent_color", 0x7C5CFF),
     ("text_color", AUTO),
@@ -568,6 +631,7 @@ const PAINTS: [(&str, u32); 14] = [
     ("merge_color", 0xF97316),
     ("preview_color", AUTO),
     ("merge_page_color", 0xFFFFFF),
+    ("merge_bar_color", 0x000000),
     ("compare_color", 0xEC4899),
     ("gif_color", 0x3B82F6),
     ("ascii_color_tool", 0x22C55E),
@@ -575,6 +639,8 @@ const PAINTS: [(&str, u32); 14] = [
     ("ascii_ink", 0xF4F4F7),
     ("ascii_ground", 0x0D0D12),
     ("photo_color", 0xEF4444),
+    ("video_color", 0xEAB308),
+    ("audio_color", 0x06B6D4),
 ];
 
 /// How many mixed colors stay.
@@ -594,7 +660,7 @@ pub struct Preset {
 }
 
 /// What a preset can belong to.
-const SCOPES: [&str; 6] = ["convert", "compress", "merge_pages", "gif", "ascii", "photo"];
+const SCOPES: [&str; 8] = ["convert", "compress", "merge_pages", "merge_video", "merge_audio", "gif", "ascii", "photo"];
 
 impl Preset {
     /// Reads `scope|name|key=value;key=value`. A preset of a tool that does not exist is nothing.
@@ -627,6 +693,8 @@ pub struct Settings {
     pub gif_dir: Option<PathBuf>,
     pub ascii_dir: Option<PathBuf>,
     pub photo_dir: Option<PathBuf>,
+    pub video_dir: Option<PathBuf>,
+    pub audio_dir: Option<PathBuf>,
     /// The letters of ASCII Maker that the user typed, from few ink to much.
     pub letters: String,
     /// The text on the GIF, and the file with its subtitles. Both stay only until the window closes.
@@ -657,6 +725,8 @@ impl Default for Settings {
             gif_dir: None,
             ascii_dir: None,
             photo_dir: None,
+            video_dir: None,
+            audio_dir: None,
             letters: " .:-=+*#%@".into(),
             caption: String::new(),
             subtitles: None,
@@ -739,6 +809,11 @@ impl Settings {
         self.nums[num as usize] = value.clamp(r.min, r.max);
     }
 
+    /// A setting in tenths of a second, in seconds.
+    pub fn seconds(&self, num: Num) -> f64 {
+        self.num(num) as f64 / 10.0
+    }
+
     /// Sets one line of the settings file, such as "merge_paper" and "2". Returns false for a bad name or value.
     pub fn set_line(&mut self, key: &str, value: &str) -> bool {
         if key == "ascii_letters_hex" {
@@ -804,6 +879,8 @@ impl Settings {
                 "gif_dir" => s.gif_dir = path(value),
                 "ascii_dir" => s.ascii_dir = path(value),
                 "photo_dir" => s.photo_dir = path(value),
+                "video_dir" => s.video_dir = path(value),
+                "audio_dir" => s.audio_dir = path(value),
                 "ascii_letters" => s.letters = value.into(),
                 "folder" => s.folders.extend(path(value)),
                 "image" => s.image = path(value),
@@ -835,6 +912,10 @@ impl Settings {
         if text.contains("merge_bookmarks=") && s.num(Num::PdfPaper) == 0 {
             s.set_num(Num::PdfPaper, 2);
         }
+        // Until 0.32.0 videos and sounds had the same switch.
+        if text.contains("merge_chapters=0") && !text.contains("merge_sound_chapters=") {
+            s.set_flag(Flag::SoundChapters, false);
+        }
         // Version 0.1.0 had one folder and no list.
         if let Some(dir) = s.out_dir.clone() {
             s.add_folder(Tool::Convert, dir);
@@ -860,6 +941,8 @@ impl Settings {
             Tool::Gif => &self.gif_dir,
             Tool::Ascii => &self.ascii_dir,
             Tool::Photo => &self.photo_dir,
+            Tool::Video => &self.video_dir,
+            Tool::Audio => &self.audio_dir,
         }
     }
 
@@ -871,6 +954,8 @@ impl Settings {
             Tool::Gif => &mut self.gif_dir,
             Tool::Ascii => &mut self.ascii_dir,
             Tool::Photo => &mut self.photo_dir,
+            Tool::Video => &mut self.video_dir,
+            Tool::Audio => &mut self.audio_dir,
         }
     }
 
@@ -880,7 +965,7 @@ impl Settings {
             return;
         }
         let folder = self.folders.remove(i);
-        for dir in [&mut self.out_dir, &mut self.compress_dir, &mut self.merge_dir, &mut self.gif_dir, &mut self.ascii_dir, &mut self.photo_dir] {
+        for dir in [&mut self.out_dir, &mut self.compress_dir, &mut self.merge_dir, &mut self.gif_dir, &mut self.ascii_dir, &mut self.photo_dir, &mut self.video_dir, &mut self.audio_dir] {
             dir.take_if(|d| *d == folder);
         }
     }
@@ -895,13 +980,15 @@ impl Settings {
     pub fn format(&self) -> String {
         let colors = |own: &[u32]| own.iter().map(|c| format!("{c:06X}")).collect::<Vec<_>>().join(",");
         let mut text = format!(
-            "out_dir={}\ncompress_dir={}\nmerge_dir={}\ngif_dir={}\nascii_dir={}\nphoto_dir={}\nascii_letters={}\nimage={}\nfont={}\nfavorites={}\nmixed_colors={}\nmixed_backgrounds={}\n",
+            "out_dir={}\ncompress_dir={}\nmerge_dir={}\ngif_dir={}\nascii_dir={}\nphoto_dir={}\nvideo_dir={}\naudio_dir={}\nascii_letters={}\nimage={}\nfont={}\nfavorites={}\nmixed_colors={}\nmixed_backgrounds={}\n",
             path_text(&self.out_dir),
             path_text(&self.compress_dir),
             path_text(&self.merge_dir),
             path_text(&self.gif_dir),
             path_text(&self.ascii_dir),
             path_text(&self.photo_dir),
+            path_text(&self.video_dir),
+            path_text(&self.audio_dir),
             self.letters,
             path_text(&self.image),
             self.font,
@@ -980,6 +1067,8 @@ fn parse_recent(text: &str) -> Vec<Recent> {
             [_, "gif", ..] if parts.len() == 4 => (Tool::Gif, &parts[2..]),
             [_, "ascii", ..] if parts.len() == 4 => (Tool::Ascii, &parts[2..]),
             [_, "photo", ..] if parts.len() == 4 => (Tool::Photo, &parts[2..]),
+            [_, "video", ..] if parts.len() == 4 => (Tool::Video, &parts[2..]),
+            [_, "audio", ..] if parts.len() == 4 => (Tool::Audio, &parts[2..]),
             [_, "convert", ..] if parts.len() == 4 => (Tool::Convert, &parts[2..]),
             // A path cannot hold "|", so an old line splits into three parts.
             _ => (Tool::Convert, &parts[1..]),
@@ -998,6 +1087,8 @@ fn format_recent(list: &[Recent]) -> String {
         Tool::Gif => "gif",
         Tool::Ascii => "ascii",
         Tool::Photo => "photo",
+        Tool::Video => "video",
+        Tool::Audio => "audio",
     };
     list.iter().map(|r| format!("{}|{}|{}|{}\n", r.time, tool(r.tool), r.from, Path::display(&r.path))).collect()
 }
@@ -1072,6 +1163,14 @@ mod tests {
         assert_eq!(s.paint(Paint::Background), 0x0B0A10);
         assert_eq!(s.paint(Paint::Text), AUTO);
         assert!(s.on(Flag::Quiet));
+    }
+
+    #[test]
+    fn sounds_keep_their_old_choice_for_chapters() {
+        for (text, video, sound) in [("", false, true), ("merge_chapters=0", false, false), ("merge_chapters=1", true, true), ("merge_chapters=0\nmerge_sound_chapters=1", false, true)] {
+            let s = Settings::parse(text);
+            assert_eq!((s.on(Flag::MergeChapters), s.on(Flag::SoundChapters)), (video, sound), "{text}");
+        }
     }
 
     #[test]

@@ -18,6 +18,8 @@ const USAGE: &str = "Usage: morphite --to FORMAT | --compress [--under KB] [--lo
        [--height PIXELS] [--fps N] [--kbps N] [--dpi N] [--limit MB] [--range FIRST-LAST] FILE...
        morphite --pdf [--name NAME] [--set OPTION=VALUE] FILE [--part 1-3,8] [--turn 90]
        [--color RRGGBB] FILE...
+       morphite --video|--audio [--to FORMAT] [--name NAME] [--set OPTION=VALUE] FILE [--part 0:05-1:20] [--turn 90]
+       [--color RRGGBB] [--join TYPE:SECONDS:DIRECTION] [--sound bass=6,pitch=-2,effect=echo] [--look vhs,lines=20] FILE...
        morphite --gif [--set OPTION=VALUE] [--effects 1,2,3] [--caption TEXT] [--subtitles FILE] [--range FIRST-LAST] FILE...
        morphite --ascii [--look 1-20] [--set OPTION=VALUE] [--range FIRST-LAST] FILE...
        morphite --edit [--set OPTION=VALUE] [--crop LEFT,TOP,WIDTH,HEIGHT] FILE...";
@@ -58,7 +60,9 @@ fn command_line(args: Vec<String>) -> ExitCode {
     let (mut to, mut compress, mut merge, mut files) = (None, false, false, vec![]);
     let mut options = Options::default();
     let (mut name, mut parts) = (String::new(), vec![]);
-    let mut colors = vec![];
+    // The usual format of the editor that the user asked for.
+    let mut editor = "";
+    let (mut joins, mut colors, mut sounds, mut looks) = (vec![], vec![], vec![], vec![]);
     // GIF Maker, ASCII Maker or Image Editor, the effects of a GIF with several, and the part of a picture.
     let (mut maker, mut effects, mut crop) = (None, vec![], engine::photo::WHOLE);
     let mut args = args.into_iter();
@@ -83,7 +87,9 @@ fn command_line(args: Vec<String>) -> ExitCode {
         match a.as_str() {
             "--quality" | "--size" | "--width" | "--height" | "--fps" | "--kbps" | "--dpi" | "--limit" | "--under" => {}
             "--compress" => compress = true,
-            "--pdf" => merge = true,
+            "--pdf" => (merge, editor) = (true, "pdf"),
+            "--video" => (merge, editor) = (true, "mp4"),
+            "--audio" => (merge, editor) = (true, "mp3"),
             "--gif" => maker = Some(Tool::Gif),
             "--ascii" => maker = Some(Tool::Ascii),
             "--edit" => maker = Some(Tool::Photo),
@@ -101,25 +107,53 @@ fn command_line(args: Vec<String>) -> ExitCode {
             "--effects" => effects = args.next().unwrap_or_default().split(',').filter_map(|e| e.parse().ok()).filter(|e| *e < 70).collect(),
             "--caption" => settings.caption = args.next().unwrap_or_default(),
             "--subtitles" => settings.subtitles = args.next().map(PathBuf::from),
-            "--look" => {
-                let look = args.next().and_then(|l| l.parse::<usize>().ok()).filter(|l| (1..=engine::studio::LOOKS.len()).contains(l));
-                let Some(look) = look else {
-                    eprintln!("{USAGE}");
-                    return ExitCode::from(2);
-                };
-                settings = engine::studio::with_look(&settings, look - 1);
-            }
             "--range" => {
                 let range = args.next();
                 let ends = range.as_deref().and_then(|r| r.split_once('-'));
                 options.range = ends.and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)));
             }
             "--name" => name = args.next().unwrap_or_default(),
-            // These three belong to the file before them.
+            // These six belong to the file before them.
             "--part" => parts.push((files.len(), args.next().unwrap_or_default(), 0)),
             "--turn" => {
                 let turn: i32 = args.next().and_then(|t| t.parse().ok()).unwrap_or(0);
                 parts.push((files.len(), String::new(), (turn / 90).rem_euclid(4)));
+            }
+            "--join" => {
+                let text = args.next().unwrap_or_default();
+                // Sounds have their own transitions.
+                let sound = files.last().and_then(|f: &PathBuf| formats::detect(f)).is_some_and(|f| f.family == formats::Family::Audio);
+                let Some(join) = (if sound { engine::merge::Join::read_sound(&text) } else { engine::merge::Join::read(&text) }) else {
+                    eprintln!("{text} is not a transition");
+                    return ExitCode::from(2);
+                };
+                joins.push((files.len(), join));
+            }
+            "--sound" => {
+                let text = args.next().unwrap_or_default();
+                let mut touch = engine::merge::Touch::default();
+                if !text.split(',').all(|t| t.split_once('=').is_some_and(|(k, v)| touch.set(k.trim(), v.trim()))) {
+                    eprintln!("{text} is not a change of a sound");
+                    return ExitCode::from(2);
+                }
+                sounds.push((files.len(), touch));
+            }
+            "--look" => {
+                let text = args.next().unwrap_or_default();
+                // ASCII Maker has numbers for its looks, and the clips of a video have names.
+                if let Ok(look) = text.parse::<usize>() {
+                    if !(1..=engine::studio::LOOKS.len()).contains(&look) {
+                        eprintln!("{USAGE}");
+                        return ExitCode::from(2);
+                    }
+                    settings = engine::studio::with_look(&settings, look - 1);
+                    continue;
+                }
+                let Some(look) = engine::effects::Chosen::read(engine::effects::LOOKS, &text) else {
+                    eprintln!("{text} is not an effect");
+                    return ExitCode::from(2);
+                };
+                looks.push((files.len(), look));
             }
             "--color" => {
                 let text = args.next().unwrap_or_default();
@@ -161,8 +195,8 @@ fn command_line(args: Vec<String>) -> ExitCode {
             _ => files.push(PathBuf::from(a)),
         }
     }
-    if merge {
-        to = formats::by_name("pdf");
+    if merge && to.is_none() {
+        to = formats::by_name(editor);
     }
     if let Some(tool) = maker.filter(|_| !files.is_empty() && !merge && !compress && to.is_none()) {
         *settings.dir_mut(tool) = settings.out_dir.take();
@@ -188,10 +222,25 @@ fn command_line(args: Vec<String>) -> ExitCode {
             };
             if part.is_empty() { item.turn = turn } else { item.part = part }
         }
-        // The paper of all pages of a file.
+        for (after, join) in joins {
+            if let Some(item) = usize::checked_sub(after, 1).and_then(|i| items.get_mut(i)) {
+                item.join = Some(join);
+            }
+        }
+        for (after, touch) in sounds {
+            if let Some(item) = usize::checked_sub(after, 1).and_then(|i| items.get_mut(i)) {
+                item.touch = touch;
+            }
+        }
+        for (after, look) in looks {
+            if let Some(item) = usize::checked_sub(after, 1).and_then(|i| items.get_mut(i)) {
+                item.touch.look = look;
+            }
+        }
+        // The bars of a video, or the paper of all pages of a file.
         for (after, color) in colors {
             if let Some(item) = usize::checked_sub(after, 1).and_then(|i| items.get_mut(i)) {
-                item.papers = vec![(engine::pages::ALL, color)];
+                (item.touch.bars, item.papers) = (Some(color), vec![(engine::pages::ALL, color)]);
             }
         }
         return match engine::merge::merge(&items, &name, &plan, &AtomicBool::new(false), &|_| {}) {

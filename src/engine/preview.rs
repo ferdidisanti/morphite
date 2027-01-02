@@ -432,12 +432,13 @@ mod tests {
         for line in jobs.lines().filter(|l| !l.trim().is_empty()) {
             let parts: Vec<&str> = line.trim().split('|').collect();
             let files: Vec<PathBuf> = parts[3..].iter().map(PathBuf::from).collect();
-            let settings = crate::settings::Settings::default();
+            let mut settings = crate::settings::Settings::default();
             let mut options = super::super::Options::default();
             match parts[2].strip_prefix("under") {
                 Some(goal) => (options.quality, options.goal) = (75, goal.parse().unwrap()),
                 None => options.quality = parts[2].parse().unwrap(),
             }
+            settings.set_num(crate::settings::Num::MergeQuality, options.quality as i32);
             let to = crate::formats::by_name(parts[1]).filter(|_| parts[0] != "compress");
             let work = make_work_dir(&std::env::temp_dir()).unwrap();
             let mut plan = Plan { to, options, settings, names: Default::default() };

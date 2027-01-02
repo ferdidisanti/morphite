@@ -14,7 +14,7 @@ pub enum Action {
     Previous,
     Next,
     Remove,
-    /// Moves the selected file one place earlier in PDF Maker.
+    /// Moves the selected file one place earlier in PDF Maker, Video Editor or Audio Editor.
     MoveEarlier,
     MoveLater,
     New,
@@ -33,6 +33,8 @@ pub enum Action {
     ToolGif,
     ToolAscii,
     ToolPhoto,
+    ToolVideo,
+    ToolAudio,
 }
 
 /// A key with the keys that are held down at the same time.
@@ -73,7 +75,7 @@ const DIGIT_1: u16 = 0x31;
 const PLUS: u16 = 0xBB;
 const MINUS: u16 = 0xBD;
 
-pub const ACTIONS: [Entry; 27] = [
+pub const ACTIONS: [Entry; 29] = [
     entry(Action::ChooseFiles, "key_files", "Choose files", ctrl(b'O' as u16)),
     entry(Action::ChooseTarget, "key_target", "Choose the target format", ctrl(b'K' as u16)),
     entry(Action::Convert, "key_convert", "Start", plain(0x0D)),
@@ -83,8 +85,8 @@ pub const ACTIONS: [Entry; 27] = [
     entry(Action::Previous, "key_previous", "Select the previous file", plain(0x25)),
     entry(Action::Next, "key_next", "Select the next file", plain(0x27)),
     entry(Action::Remove, "key_remove", "Take the selected file off the list", plain(0x2E)),
-    entry(Action::MoveEarlier, "key_move_earlier", "Move the selected file earlier in PDF Maker", alt(0x25)),
-    entry(Action::MoveLater, "key_move_later", "Move the selected file later in PDF Maker", alt(0x27)),
+    entry(Action::MoveEarlier, "key_move_earlier", "Move the selected file earlier", alt(0x25)),
+    entry(Action::MoveLater, "key_move_later", "Move the selected file later", alt(0x27)),
     entry(Action::New, "key_new", "New conversion", ctrl(b'N' as u16)),
     entry(Action::PickRow, "key_row", "Pick one of the first nine rows", ctrl(DIGIT_1)),
     entry(Action::NextTab, "key_tab", "Next category", plain(0x09)),
@@ -101,6 +103,8 @@ pub const ACTIONS: [Entry; 27] = [
     entry(Action::ToolGif, "key_tool_gif", "Open GIF Maker", alt(DIGIT_1 + 4)),
     entry(Action::ToolAscii, "key_tool_ascii", "Open ASCII Maker", alt(DIGIT_1 + 5)),
     entry(Action::ToolPhoto, "key_tool_photo", "Open Image Editor", alt(DIGIT_1 + 6)),
+    entry(Action::ToolVideo, "key_tool_video", "Open Video Editor", alt(DIGIT_1 + 7)),
+    entry(Action::ToolAudio, "key_tool_audio", "Open Audio Editor", alt(DIGIT_1 + 8)),
 ];
 
 impl Combo {
@@ -267,7 +271,7 @@ mod tests {
         assert_eq!(k.find(ctrl(0x35)), Some((Action::PickRow, 4)));
         assert!(k.set(Action::PickRow, plain(0x35)).is_err());
         assert_eq!(k.set(Action::New, ctrl(0x37)), Ok(Some("Pick one of the first nine rows")));
-        assert_eq!(k.set(Action::PickRow, Combo { alt: true, ..plain(0x32) }), Ok(Some("Open Image Editor")));
+        assert_eq!(k.set(Action::PickRow, Combo { alt: true, ..plain(0x32) }), Ok(Some("Open Audio Editor")));
         assert_eq!(k.get(Action::ToolCompress), Combo::NONE);
         assert_eq!(k.name(Action::PickRow), "Alt+1 to 9");
     }
