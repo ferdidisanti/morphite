@@ -569,7 +569,7 @@ impl Settings {
         }
     }
 
-    fn format(&self) -> String {
+    pub fn format(&self) -> String {
         let colors = |own: &[u32]| own.iter().map(|c| format!("{c:06X}")).collect::<Vec<_>>().join(",");
         let mut text = format!(
             "out_dir={}\ncompress_dir={}\nmerge_dir={}\nimage={}\nfont={}\nfavorites={}\nmixed_colors={}\nmixed_backgrounds={}\n",

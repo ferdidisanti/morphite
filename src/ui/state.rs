@@ -115,8 +115,19 @@ pub enum Hit {
     Fonts,
     ClearRecent,
     Restore,
+    /// Sets everything back except the presets, after a second click.
+    ResetAll,
+    DeletePresets,
     /// A slider that cannot change anything.
     Off(Control),
+}
+
+/// What a second click in the settings does.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Confirm {
+    Part(Part),
+    Reset,
+    Presets,
 }
 
 /// A section of the details. The number is its bit in `Num::Folded`.
@@ -544,8 +555,8 @@ pub struct State {
     /// FFmpeg and LibreOffice, in the order of `Part::ALL`.
     pub tasks: [Task; 2],
     pub skipped: [bool; 2],
-    /// The program whose "Remove" button waits for a second click.
-    pub confirm: Option<Part>,
+    /// The button in the settings that waits for a second click.
+    pub confirm: Option<Confirm>,
     /// The folder of the open right-click menu, as a position in `Settings::folders`.
     pub folder_menu: usize,
     pub folder_anchor: Rect,
@@ -1855,6 +1866,20 @@ impl State {
         self.save_recent();
     }
 
+    /// Sets all settings back to their first values. The presets stay.
+    pub fn reset_all(&mut self) {
+        let presets = std::mem::take(&mut self.settings.presets);
+        self.settings = Settings::default();
+        self.settings.presets = presets;
+        self.key_note = None;
+        self.recording = None;
+    }
+
+    pub fn delete_presets(&mut self) {
+        self.settings.presets.clear();
+        self.gone_preset = None;
+    }
+
     /// Sets the settings of one page back to their first values.
     pub fn restore(&mut self, page: usize) {
         let first = Settings::default();
@@ -2309,6 +2334,27 @@ mod tests {
         s.settings.set_num(Num::Office, 1);
         s.restore(1);
         assert_eq!((s.settings.num(Num::Zoom), s.settings.num(Num::Office)), (100, 1));
+    }
+
+    #[test]
+    fn a_reset_keeps_the_presets() {
+        let mut s = with(&["a.png"]);
+        s.settings.set_num(Num::Zoom, 125);
+        s.settings.set_flag(Flag::Merge, false);
+        s.settings.set_paint(Paint::Accent, 0x123456);
+        s.settings.mixed.push(0x123456);
+        s.settings.font = "Arial".into();
+        s.settings.folders.push("C:/out".into());
+        s.settings.out_dir = Some("C:/out".into());
+        s.settings.keys.parse_line("key_start", "none");
+        s.target = by_name("webp");
+        assert!(s.save_preset().is_some());
+        let presets = s.settings.presets.len();
+        s.reset_all();
+        assert_eq!((s.settings.presets.len(), s.files.len()), (presets, 1));
+        s.delete_presets();
+        assert!(s.settings.presets.is_empty() && s.gone_preset.is_none());
+        assert_eq!(s.settings.format(), Settings::default().format());
     }
 
     #[test]

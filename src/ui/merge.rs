@@ -5,7 +5,7 @@ use super::panel;
 use super::state::{Group, Hit, Knob, State};
 use super::view::*;
 use crate::engine::media;
-use super::editor::{color_boxes, color_spot, mix_spot, own_spot};
+use super::editor::{color_tiles, color_tile, mix_tile, own_tile};
 use crate::engine::merge::Kind;
 use crate::engine::pages::PAPERS;
 use crate::formats::{Family, detect};
@@ -399,25 +399,25 @@ pub fn part(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, w: f32) 
     y + 44.0
 }
 
-/// Boxes for a color: the ones that the row offers, the ones of the user, and the plus. Returns the height.
+/// Tiles for a color: the ones that the row offers, the ones of the user, and the plus. Returns the height.
 #[allow(clippy::too_many_arguments)]
 pub fn swatches(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, w: f32, colors: &[u32], now: u32, hit: impl Fn(u32) -> Hit, mix: Hit) -> f32 {
     let own = &s.settings.backdrops;
     // A color from a preset or from an older version may be in neither list.
     let other = !colors.contains(&now) && !own.contains(&now);
-    let (all, high) = color_boxes(c, x, y, w, colors.len() + own.len() + other as usize + 1);
+    let (all, high) = color_tiles(x, y, w, colors.len() + own.len() + other as usize + 1);
     let mut all = all.into_iter();
     for (color, r) in colors.iter().zip(&mut all) {
-        color_spot(c, hits, r, *color, *color == now, hit(*color));
+        color_tile(c, hits, r, *color, *color == now, hit(*color));
     }
     for (color, r) in own.iter().zip(&mut all) {
-        own_spot(c, hits, r, *color, *color == now, hit(*color), true);
+        own_tile(c, hits, r, *color, *color == now, hit(*color), true);
     }
     if other && let Some(r) = all.next() {
-        color_spot(c, hits, r, now, true, hit(now));
+        color_tile(c, hits, r, now, true, hit(now));
     }
     if let Some(r) = all.next() {
-        mix_spot(c, hits, r, mix);
+        mix_tile(c, hits, r, mix);
     }
     high
 }

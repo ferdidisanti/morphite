@@ -2,7 +2,7 @@
 
 use super::editor::Do;
 use super::gfx::{Align::*, Canvas, Color, Font::*, Rect, rect};
-use super::state::{Choice, Expected, FOLDER_ACTIONS, Hit, Knob, METHODS, Menu, MenuKind, Phase, Setup, State, Status, Task, ago, file_size, folder_name, less, quality_place, QUALITY_STEPS};
+use super::state::{Choice, Confirm, Expected, FOLDER_ACTIONS, Hit, Knob, METHODS, Menu, MenuKind, Phase, Setup, State, Status, Task, ago, file_size, folder_name, less, quality_place, QUALITY_STEPS};
 use super::{gallery, panel};
 use crate::engine::engines;
 use crate::engine::options::{self, goal_text, place_of};
@@ -1325,6 +1325,24 @@ fn page_rows(s: &State, page: usize) -> Vec<(&'static str, Vec<Row>)> {
                 row("Remember after closing", "Saves the names on this PC", Toggle(Flag::Remember)),
                 row("Recent list", "Removes the list, not the files", Button("Clear".into(), Hit::ClearRecent)),
             ]),
+            ("Reset", {
+                let ask = |what, first: &str, again: &str| if s.confirm == Some(what) { again.to_string() } else { first.to_string() };
+                let reset = ask(Confirm::Reset, "Reset", "Click again to reset");
+                let delete = ask(Confirm::Presets, "Delete all", "Click again to delete");
+                let presets = match set.presets.len() {
+                    0 => Text("No presets".into()),
+                    _ => Button(delete, Hit::DeletePresets),
+                };
+                let count = match set.presets.len() {
+                    0 => "Saved options of the tools".into(),
+                    1 => "Deletes 1 preset for good".into(),
+                    n => format!("Deletes {n} presets for good").into(),
+                };
+                vec![
+                    row("Reset Morphite", "All settings go back to their defaults. Presets stay", Button(reset, Hit::ResetAll)),
+                    Row { title: "Presets", about: count, control: presets },
+                ]
+            }),
         ],
         1 => {
             let mut main = vec![row("Type", "", Choice(Num::Background, &["Color", "Image", "See-through"]))];
@@ -1469,7 +1487,7 @@ fn part_row(s: &State, part: Part, about: &'static str, found: bool) -> Row {
         Task::Working { step: step @ "Removing", .. } => Control::Text((*step).into()),
         Task::Working { step, part: done, .. } => Control::Both(task_text(step, *done), "Cancel", Hit::StopPart(part)),
         _ if part.ours(&app_dir()) => {
-            let sure = s.confirm == Some(part);
+            let sure = s.confirm == Some(Confirm::Part(part));
             Control::Button(if sure { "Click again to remove" } else { "Remove" }.into(), Hit::RemovePart(part))
         }
         _ if found => Control::Text("Found".into()),
@@ -1778,31 +1796,26 @@ fn setting(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect, item: &Row) 
             c.text(&text, r, Medium, 12.0, Center, ink);
         }
         Control::Colors(paint, list) => {
-            use super::editor::{auto_spot, color_spot, spot_back};
+            use super::editor::{auto_tile, color_tile, mix_tile};
             let now = s.settings.paint(*paint);
-            // The last box opens the color dialog of Windows. It shows a color that is not in the list.
+            // A color that is not in the list gets its own tile. The last tile opens the color dialog of Windows.
             let custom = !list.contains(&now);
-            const WIDE: f32 = 30.0;
-            edge = right - WIDE * (list.len() + 1) as f32;
-            let spot = |i: usize| rect(edge + i as f32 * WIDE, y, WIDE, 30.0);
-            c.fill(rect(edge, y, right - edge, 30.0), small_radius(c), c.t.ink(0.06));
+            const STEP: f32 = 32.0;
+            let count = list.len() + custom as usize + 1;
+            edge = right - STEP * count as f32 + 6.0;
+            let tile = |i: usize| rect(edge + i as f32 * STEP, y + 3.0, STEP - 6.0, 24.0);
             for (i, color) in list.iter().enumerate() {
                 let hit = Hit::Paint(*paint, *color);
                 if *color == crate::settings::AUTO {
-                    auto_spot(c, hits, spot(i), *color == now, hit);
+                    auto_tile(c, hits, tile(i), *color == now, hit);
                 } else {
-                    color_spot(c, hits, spot(i), *color, *color == now, hit);
+                    color_tile(c, hits, tile(i), *color, *color == now, hit);
                 }
             }
-            let last = spot(list.len());
-            let ink = if custom {
-                color_spot(c, hits, last, now, true, Hit::PickPaint(*paint));
-                Color::rgb(now).contrast()
-            } else {
-                let hover = spot_back(c, hits, last, false, Hit::PickPaint(*paint));
-                c.t.ink(if hover { TEXT } else { DIM })
-            };
-            c.icon(glyph::ADD, last, 9.0, ink);
+            if custom {
+                color_tile(c, hits, tile(list.len()), now, true, Hit::Paint(*paint, now));
+            }
+            mix_tile(c, hits, tile(count - 1), Hit::PickPaint(*paint));
         }
         Control::Folder(tool) => {
             let dir = s.settings.dir(*tool);
