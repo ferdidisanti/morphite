@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.45.0
+
+### New
+
+- Drag an audio or video effect onto a clip in the timeline. It lasts 3 seconds. A click still gives it to the whole clip.
+- Each effect has a bar in the timeline. Drag the bar to move the effect, or drag an end to change its duration. Delete removes it. The sliders for the start and the duration are gone.
+- "Show Convert" in Settings, General hides Convert, as the other three tools already allowed.
+- The PDF, video and audio editors show the hidden info of each file, such as "photo.jpg (3)" for three entries.
+
+### Changed
+
+- Morphite opens with the tool you used last. If that tool is hidden, the first visible one opens.
+- Sizes, frames per second, speed, margin, pages on a sheet, corners and the settings of effects use one plain slider.
+- The choice between LibreOffice and Microsoft Office is now in Settings, Programs, because Merge uses it too.
+
+### Fixed
+
+- The slider for the max file size follows your largest file. A 100 KB file gets a range of 5 to 100 KB. Before, every file got 500 KB to 1000 MB.
+- Ctrl+Z in the large preview no longer brings back files that you had open before.
+
+### Update from 0.44.0
+
+Your settings, your colors, your presets and your recent list stay. Close Morphite, then run the installer or replace the old `morphite.exe`.
+
+Not tested yet: real HEIC and camera RAW photos (only sample files with the same structure), PSD files from Photoshop, RAR and password-protected files.
+
 ## 0.44.0
 
 ### New
