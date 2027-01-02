@@ -314,29 +314,6 @@ impl State {
         paints.iter().for_each(|p| self.settings.set_paint(*p, p.first()));
         self.options.range = None;
     }
-
-    /// The words on the same button in the editor.
-    pub fn studio_export(&self) -> String {
-        match self.studio_to() {
-            Some(to) if self.files.len() == 1 => format!("Export as {}", to.name),
-            _ => format!("Export {} files", self.files.len()),
-        }
-    }
-
-    /// The word for what the button makes.
-    pub fn studio_verb(&self) -> String {
-        let Some(to) = self.studio_to() else { return String::new() };
-        if self.photo() {
-            return self.photo_verb();
-        }
-        let n = self.files.len();
-        match (n, to.id) {
-            (1, "txt") => "Save the text".into(),
-            (1, _) => format!("Make the {}", to.name),
-            (_, _) if self.tool == Tool::Ascii => format!("Make {n} files"),
-            _ => format!("Make {n} {} files", to.name),
-        }
-    }
 }
 
 /// The stops of a slider without even steps.

@@ -281,11 +281,11 @@ impl State {
     }
 
     /// True if a drag from this place moves the enlarged picture and not the frame: next to the frame, or inside it while
-    /// a part of it is out of sight.
+    /// it holds the whole picture and has no room to move.
     pub fn crop_pans(&self, at: (f32, f32)) -> bool {
-        let (v, r) = (self.lens.view.inset(-1.0, -1.0), self.frame());
-        let inside = v.contains(r.x, r.y) && v.contains(r.x + r.w, r.y + r.h);
-        self.crops() && self.lens.zoom > 1.0 && self.crop_grip(at).is_none_or(|side| side == (0, 0) && !inside)
+        let [_, _, w, h] = self.photos.crop.0;
+        let full = w > 0.999 && h > 0.999;
+        self.crops() && self.lens.zoom > 1.0 && self.crop_grip(at).is_none_or(|side| side == (0, 0) && full)
     }
 
     /// The mouse holds the frame and is at this place.
@@ -306,14 +306,6 @@ impl State {
 
     pub fn drop_crop(&mut self) {
         self.photos.grip = None;
-    }
-
-    /// The word on the button that writes the files.
-    pub fn photo_verb(&self) -> String {
-        match (self.files.len(), self.studio_to()) {
-            (1, Some(to)) => format!("Save as {}", to.name),
-            (n, _) => format!("Save {n} pictures"),
-        }
     }
 }
 
