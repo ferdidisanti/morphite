@@ -73,7 +73,7 @@ impl Studio {
 }
 
 /// The place of the tab with the frame.
-const CROP: usize = 4;
+const CROP: usize = 0;
 
 /// The widths that the slider stops at.
 const WIDTHS: [i32; 23] = [16, 64, 120, 160, 240, 320, 360, 400, 480, 540, 600, 640, 720, 800, 960, 1080, 1280, 1440, 1600, 1920, 2560, 3200, 4096];
@@ -99,14 +99,14 @@ impl State {
         match self.tool {
             Tool::Gif => (&["Effects", "Filters", "Motion", "Picture", "File"], self.studio.tabs[0]),
             Tool::Ascii => (&["Presets", "Style", "Color", "Light", "Effects", "File"], self.studio.tabs[1]),
-            _ => (&["Light", "Color", "Filters", "Effects", "Crop", "File"], self.studio.tabs[2]),
+            _ => (&["Crop", "Light", "Color", "Filters", "Effects", "File"], self.studio.tabs[2]),
         }
     }
 
     /// Goes from the frame to the options for the light.
     pub fn leave_crop(&mut self) {
         if self.photo() && self.studio.tabs[2] == CROP {
-            self.open_tab(0);
+            self.open_tab(1);
         }
     }
 
@@ -231,7 +231,7 @@ impl State {
             && match self.tool {
                 Tool::Gif => tab < 2,
                 Tool::Ascii => tab == 0,
-                _ => tab == 2,
+                _ => tab == 3,
             }
     }
 
@@ -350,7 +350,7 @@ pub fn shown(num: Num, value: i32) -> String {
     match num {
         Num::GifSpeed => format!("{}x", SPEEDS[value as usize]),
         Num::AsciiGamma => format!("{:.2}", value as f32 / 100.0),
-        Num::PhotoLevel => format!("{:.1}°", value as f32 / 10.0),
+        Num::PhotoLevel => format!("{}°", value as f32 / 10.0),
         Num::PhotoSide if value == 0 => "Original".into(),
         // The sign shows the direction.
         _ if num as usize >= Num::PhotoExposure as usize && num.range().min < 0 && value > 0 => format!("+{}", num.range().show(value)),
@@ -595,6 +595,8 @@ pub enum Row {
     Curve,
     /// Effects that a click turns on, each with the number that it gets then. The ones that are on have a slider.
     Extras(Vec<(&'static str, Num, i32)>),
+    /// The slider that straightens the picture, with a line for every few degrees.
+    Straighten,
     /// The shapes of the frame.
     Shapes,
     /// Turns and mirrors the picture.
@@ -983,29 +985,65 @@ fn row(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, w: f32, item:
         Row::Samples => samples(c, s, hits, x, y, w),
         Row::Pad(nums) => art::two_way(c, s, hits, x, y, w, *nums) + 12.0,
         Row::Curve => art::light_curve(c, s, hits, x, y, w, super::photo::CURVE) + 12.0,
-        Row::Shapes => {
-            label(c, "Shape");
-            let now = s.settings.num(Num::PhotoShape);
-            let items: Vec<_> = super::photo::SHAPES.iter().enumerate().map(|(i, p)| (p.0, now == i as i32, Hit::Set(Num::PhotoShape, i as i32))).collect();
-            26.0 + tiles(c, hits, x, y + 26.0, w, &items, |c, i, r, ink| {
-                let (mx, my) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
-                match super::photo::SHAPES[i].1 {
-                    // The frame that the user pulls to any shape.
-                    None if i == 0 => c.dashes(rect(mx - 12.0, my - 9.0, 24.0, 18.0), 2.0, ink),
-                    None => c.icon('\u{E8B9}', r, 15.0, ink),
-                    Some(k) => {
-                        let (w, h) = if k > 1.0 { (24.0, 24.0 / k) } else { (22.0 * k, 22.0) };
-                        c.stroke(rect(mx - w / 2.0, my - h / 2.0, w, h), 2.0, ink);
-                    }
-                }
-            }) + 10.0
+        Row::Straighten => {
+            title(c, "Straighten", x, y, w);
+            let num = Num::PhotoLevel;
+            number(c, hits, s, x + w, y - 1.0, &shown(num, s.settings.num(num)), Knob::Num(num), false);
+            art::ruler(c, s, hits, rect(x, y + 32.0, w, 30.0), num);
+            32.0 + 30.0 + 24.0
         }
         Row::Turns => {
-            label(c, "Turn and mirror");
-            let items = [("Left", PhotoDo::Turn(false)), ("Right", PhotoDo::Turn(true)), ("Mirror", PhotoDo::Mirror(false)), ("Flip", PhotoDo::Mirror(true))].map(|(name, what)| (name, false, Hit::Photo(what)));
-            26.0 + tiles(c, hits, x, y + 26.0, w, &items, |c, i, r, ink| art::turn_picture(c, i, r, ink)) + 10.0
+            title(c, "Rotate", x, y, w);
+            let step = w / 4.0;
+            for (i, what) in [PhotoDo::Turn(false), PhotoDo::Turn(true), PhotoDo::Mirror(false), PhotoDo::Mirror(true)].into_iter().enumerate() {
+                let r = rect(x + i as f32 * step + (step - 44.0) / 2.0, y + 32.0, 44.0, 40.0);
+                let hover = hits.add(r, Hit::Photo(what));
+                let warm = c.ease_on(("turn", i), hover);
+                c.fill(r, small_radius(c), c.t.ink(0.10 * warm));
+                art::turn_picture(c, i, r, c.t.ink(DIM + 0.15 + (TEXT - DIM - 0.15) * warm));
+            }
+            32.0 + 40.0 + 24.0
+        }
+        Row::Shapes => {
+            title(c, "Aspect ratio", x, y, w);
+            34.0 + shapes(c, s, hits, x, y + 34.0, w)
         }
     }
+}
+
+/// The title above a group of options.
+fn title(c: &mut Canvas, text: &str, x: f32, y: f32, w: f32) {
+    c.text(text, rect(x, y, w, 22.0), Medium, 13.5, Left, c.t.ink(TEXT));
+}
+
+/// The shapes of the frame, four in a row, each with its drawing above its name. Returns the height.
+fn shapes(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, w: f32) -> f32 {
+    const GAP: f32 = 4.0;
+    const HIGH: f32 = 66.0;
+    let columns = ((w + GAP) / 64.0).floor().clamp(3.0, 6.0) as usize;
+    let wide = (w + GAP) / columns as f32 - GAP;
+    let now = s.settings.num(Num::PhotoShape) as usize;
+    let all = super::photo::SHAPES;
+    for (i, (name, _)) in all.iter().enumerate() {
+        let r = rect(x + (i % columns) as f32 * (wide + GAP), y + (i / columns) as f32 * (HIGH + GAP), wide, HIGH);
+        let hit = Hit::Set(Num::PhotoShape, i as i32);
+        let hover = hits.add(r, hit);
+        let (warm, lit) = (c.ease_on((hit, "warm"), hover), c.ease_on((hit, "on"), i == now));
+        let accent = c.t.accent.alpha(1.0);
+        c.fill(r, small_radius(c), c.t.ink(0.08 * warm).blend(accent.alpha(0.12), lit));
+        if i == now {
+            c.stroke(r, small_radius(c), accent);
+        }
+        let ink = c.t.ink(DIM + 0.1 + 0.25 * warm).blend(c.t.ink(TEXT), lit);
+        // Two words are two lines.
+        let lines: Vec<&str> = if name.len() > 9 { name.split(' ').collect() } else { vec![name] };
+        let two = lines.len() > 1;
+        art::shape_picture(c, i, rect(r.x, r.y + if two { 5.0 } else { 9.0 }, r.w, 28.0), ink);
+        for (k, line) in lines.iter().enumerate() {
+            c.text(line, rect(r.x - 2.0, r.y + if two { 34.0 } else { 41.0 } + k as f32 * 13.0, r.w + 4.0, 16.0), Regular, 11.0, Center, ink);
+        }
+    }
+    all.len().div_ceil(columns) as f32 * (HIGH + GAP) + 8.0
 }
 
 /// The user's own picture in every effect, filter or preset of the tab. A click takes one. Returns the height.
@@ -1144,6 +1182,7 @@ mod tests {
                                 Row::Slide(_, n) | Row::Pick(_, n, _) | Row::Cards(_, n, _) => _ = found.insert(*n as usize),
                                 Row::Styles => _ = found.insert(Num::AsciiStyle as usize),
                                 Row::Palettes => _ = found.insert(Num::AsciiPalette as usize),
+                                Row::Straighten => _ = found.insert(Num::PhotoLevel as usize),
                                 Row::Shapes => _ = found.insert(Num::PhotoShape as usize),
                                 Row::Pad(two) => two.iter().for_each(|n| _ = found.insert(n.1 as usize)),
                                 Row::Curve => super::super::photo::CURVE.iter().for_each(|n| _ = found.insert(n.1 as usize)),

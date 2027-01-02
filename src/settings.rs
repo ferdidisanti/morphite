@@ -351,7 +351,7 @@ pub enum Num {
     PhotoMirror,
     /// Straightens the picture. The number counts tenths of a degree.
     PhotoLevel,
-    /// The shape of the part: any, the one of the picture, 1:1, 4:5, 3:2, 16:9 or 9:16.
+    /// The shape of the part, as its place in `ui::photo::SHAPES`.
     PhotoShape,
     PhotoExposure,
     PhotoContrast,
@@ -464,7 +464,7 @@ const NUMS: [Range; 148] = [
     range("pages_width", 110, 320, 176, " px"),
     range("preview_opacity", 0, 100, 100, "%"),
     range("preview_blur", 0, 60, 20, " px"),
-    range("options_width", 248, 420, 264, " px"),
+    range("options_width", 264, 460, 320, " px"),
     range("preview_volume", 0, 100, 70, "%"),
     range("details_folded", 0, 262_143, 0b11_0000_0000_1100_0000, ""),
     range("open_tool", 0, 8, 0, ""),
@@ -547,7 +547,7 @@ const NUMS: [Range; 148] = [
     range("photo_turn", 0, 3, 0, ""),
     range("photo_mirror", 0, 1, 0, ""),
     range("photo_straighten", -450, 450, 0, "°"),
-    range("photo_shape", 0, 6, 0, ""),
+    range("photo_shape", 0, 21, 0, ""),
     range("photo_exposure", -100, 100, 0, ""),
     range("photo_contrast", -100, 100, 0, ""),
     range("photo_highlights", -100, 100, 0, ""),

@@ -3128,7 +3128,7 @@ impl Ui {
             match key {
                 VK_Z if ctrl => return self.click(0, Hit::Photo(PhotoDo::Undo(pressed.shift))),
                 VK_Y if ctrl => return self.click(0, Hit::Photo(PhotoDo::Undo(true))),
-                VK_RETURN if self.state.crops() => return self.click(0, Hit::StudioTab(0)),
+                VK_RETURN if self.state.crops() => return self.click(0, Hit::StudioTab(1)),
                 _ => {}
             }
         }
