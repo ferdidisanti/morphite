@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.41.0
+
+### New in Compare
+
+- Color at a point: point at the picture to see the color of both files there, with the pixels around it. Click to keep the point. Click a color to copy it. Morphite also says if the eye can see the difference.
+- Differences: the details show how many pixels are exactly the same, how many are visibly different, and the largest difference. A button shows a map of them. Black means the same, and brighter means more. Small differences can count 4, 16 or 64 times.
+
+Both work with pictures, videos and PDFs. The map and its numbers need two files with the same shape, and a video has to stand still.
+
+### Changed
+
+- The facts of both files stay readable in a narrow details sidebar.
+- Each small box in the bar of Compare takes one file and keeps it on its side. The large box takes one or two.
+
+### Fixed
+
+- The color depth of AVIF and HEIC pictures shows in the details. Compare said "None" before.
+
+### Update from 0.40.0
+
+Your settings, your colors, your presets and your recent list stay. Close Morphite, then run the installer or replace the old `morphite.exe`.
+
+Not tested yet: real HEIC and camera RAW photos (only sample files with the same structure), PSD files from Photoshop, RAR and password-protected files.
+
 ## 0.40.0
 
 ### Compare
