@@ -306,35 +306,33 @@ fn folder_chips(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, name
     }
 }
 
-/// The row below the files: what is in the list and how to change it, and at the right the large preview.
+/// The row below the files: the button that empties the list at the left, and at the right what is in the list,
+/// the button for more files and the large preview.
 /// A narrow row leaves out the size of the files, and then the words of the small buttons.
 fn list_row(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect) {
     let count = s.files.len();
     let text = format!("{count} file{}, {}", if count == 1 { "" } else { "s" }, file_size(s.sizes.iter().sum()));
-    let mut wide = c.measure(&text, Regular, 12.5) + 18.0;
-    let mut x = r.x;
+    let wide = c.measure(&text, Regular, 12.5) + 2.0;
+    let mut right = r.x + r.w;
+    let mut left = r.x;
     if s.running.is_none() {
         // The options are at the side of the large preview.
-        let open = (!s.merge() || s.merge_kind().is_some()).then_some("Preview and options");
-        let used = open.map_or(0.0, |name| list_width(c, name) + 12.0);
-        let mut names = ["Add files", "Clear list"];
-        let both = |c: &mut Canvas, names: [&str; 2]| list_width(c, names[0]) + list_width(c, names[1]) + 6.0;
-        if wide + both(c, names) + used > r.w {
-            wide = 0.0;
+        if let Some(name) = (!s.merge() || s.merge_kind().is_some()).then_some("Preview and options") {
+            right -= list_width(c, name);
+            list_button(c, hits, right, r.y, glyph::EXPAND, name, Hit::Options);
+            right -= 6.0;
         }
-        if both(c, names) + used > r.w {
+        let mut names = ["Clear list", "Add files"];
+        if list_width(c, names[0]) + list_width(c, names[1]) + 12.0 > right - left {
             names = ["", ""];
         }
-        x += wide;
-        x += list_button(c, hits, x, r.y, glyph::ADD, names[0], Hit::AddFiles) + 6.0;
-        list_button(c, hits, x, r.y, glyph::DELETE, names[1], Hit::ClearFiles);
-        if let Some(name) = open {
-            let own = list_width(c, name);
-            list_button(c, hits, r.x + r.w - own, r.y, glyph::EXPAND, name, Hit::Options);
-        }
+        left += list_button(c, hits, left, r.y, glyph::DELETE, names[0], Hit::ClearFiles) + 12.0;
+        right -= list_width(c, names[1]);
+        list_button(c, hits, right, r.y, glyph::ADD, names[1], Hit::AddFiles);
+        right -= 14.0;
     }
-    if wide > 0.0 {
-        c.text(&text, rect(r.x + 2.0, r.y, wide, r.h), Regular, 12.5, Left, c.t.ink(DIM));
+    if right - left >= wide {
+        c.text(&text, rect(right - wide, r.y, wide, r.h), Regular, 12.5, Left, c.t.ink(DIM));
     }
 }
 
