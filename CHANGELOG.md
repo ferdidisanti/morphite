@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.7.2
+
+### Changed
+
+- The CPU, memory and disk lines have the same background as the left sidebar.
+
+### Update from 0.7.1
+
+Your settings stay. Close Morphite, then run the installer or replace the old `morphite.exe`.
+
+Not tested yet: real HEIC and camera RAW photos (only sample files with the same structure), PSD, RAR and password-protected files.
+
 ## 0.7.1
 
 ### New
