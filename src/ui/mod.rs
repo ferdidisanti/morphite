@@ -551,7 +551,6 @@ impl Ui {
             }
             (Want::Still(path, n, _), Got::Still(picture)) => _ = s.stills.insert((path, n), picture),
             (Want::Tape(path), Got::Tape(all)) if s.files.contains(&path) => _ = s.tapes.insert(path, all),
-            (Want::Wave(path), Got::Wave(all)) if s.film() => _ = s.waves.insert(path, all),
             (Want::Wave(path), Got::Wave(all)) if s.files.get(s.selected) == Some(&path) => s.wave = Some((path, all)),
             _ => {}
         }
@@ -943,9 +942,9 @@ impl Ui {
         if again && self.drag.is_some() && now.as_ref().is_some_and(|n| n.2 == played.2) {
             return;
         }
-        // A sound with other options goes on from the same moment, so that the user hears the change at once.
+        // A clip with other options goes on from the same moment, so that the user hears the change at once.
         // While the mouse still holds a slider, the old one plays on.
-        let tuned = self.state.tape() && now.as_ref().is_some_and(|n| n.0.len() == played.0.len() && n.0.iter().zip(&played.0).all(|(a, b)| a.path == b.path && a.part == b.part));
+        let tuned = self.state.timed() && now.as_ref().is_some_and(|n| n.0.len() == played.0.len() && n.0.iter().zip(&played.0).all(|(a, b)| a.path == b.path && a.part == b.part));
         if tuned && self.drag.is_some() {
             return;
         }
@@ -1705,7 +1704,7 @@ impl Ui {
             Knob::Dial(Dial::Loud) if s.dial(Dial::Loud) < -60.0 => "-\u{221E}".into(),
             Knob::Dial(Dial::Speed) => (s.dial(Dial::Speed) / 100.0).to_string(),
             Knob::Dial(d) => ((s.dial(d) * 10.0).round() / 10.0).to_string(),
-            Knob::Split | Knob::Pan | Knob::Ink | Knob::Pages | Knob::Options | Knob::Edge(_) | Knob::Paper | Knob::Join(_) | Knob::Track | Knob::TrackZoom => return,
+            Knob::Split | Knob::Pan | Knob::Ink | Knob::Pages | Knob::Options | Knob::Edge(_) | Knob::Paper | Knob::Join(_) | Knob::Pad | Knob::Track | Knob::TrackZoom => return,
         };
         s.edit = Some(Edit { knob, end, text, fresh: true });
         s.caret = true;
@@ -1799,7 +1798,7 @@ impl Ui {
             // 2 is twice the speed, and so is 200.
             Knob::Dial(Dial::Speed) if value <= 30.0 => s.set_dial(Dial::Speed, value as f32 * 100.0),
             Knob::Dial(d) => s.set_dial(d, value as f32),
-            Knob::Split | Knob::Pan | Knob::Ink | Knob::Pages | Knob::Options | Knob::Edge(_) | Knob::Name | Knob::Part | Knob::Preset(_) | Knob::Paper | Knob::Join(_) | Knob::Track | Knob::TrackZoom => {}
+            Knob::Split | Knob::Pan | Knob::Ink | Knob::Pages | Knob::Options | Knob::Edge(_) | Knob::Name | Knob::Part | Knob::Preset(_) | Knob::Paper | Knob::Join(_) | Knob::Pad | Knob::Track | Knob::TrackZoom => {}
         }
     }
 
@@ -1866,6 +1865,7 @@ impl Ui {
             }
             Knob::Track => return s.drag_film(x, y),
             Knob::Join(_) => return s.drag_card(x, y),
+            Knob::Pad => return s.drag_pad(r, x, y),
             Knob::Paper => return s.settings.set_num(Num::MergePaper, merge::paper_at(r, (x, y))),
             Knob::Pages => {
                 s.held = Some((knob, 0.0));
@@ -1929,7 +1929,7 @@ impl Ui {
             Knob::Zoom => s.zoom_look(MAX_LENS.powf(part), None),
             Knob::Dial(d) => s.slide_dial(d, part),
             Knob::TrackZoom => s.show_film(part),
-            Knob::Split | Knob::Pan | Knob::Ink | Knob::Pages | Knob::Options | Knob::Edge(_) | Knob::Name | Knob::Part | Knob::Preset(_) | Knob::Paper | Knob::Join(_) | Knob::Track => {}
+            Knob::Split | Knob::Pan | Knob::Ink | Knob::Pages | Knob::Options | Knob::Edge(_) | Knob::Name | Knob::Part | Knob::Preset(_) | Knob::Paper | Knob::Join(_) | Knob::Pad | Knob::Track => {}
         }
     }
 
@@ -1962,7 +1962,7 @@ impl Ui {
             Knob::Join(_) => self.state.drop_card(),
             // A click next to the pages or the video goes back to the files.
             Knob::Pan if std::mem::take(&mut self.state.editor.blank) => self.show_large(false),
-            Knob::Dial(_) => self.state.end_dial(),
+            Knob::Dial(_) | Knob::Pad => self.state.end_dial(),
             Knob::Edge(_) | Knob::Pages | Knob::Options => self.save_settings(),
             Knob::Option(_) if self.state.options != self.old_options => self.options_changed(),
             _ => {}
@@ -2089,6 +2089,11 @@ impl Ui {
                 return redraw(self.main);
             }
             Knob::Join(kind) => return self.state.press_card(kind, x, y),
+            Knob::Pad => {
+                if let Some((_, r)) = self.drag {
+                    self.state.press_pad(r, x, y);
+                }
+            }
             _ => {}
         }
         self.old_options = self.state.options;

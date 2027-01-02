@@ -1,5 +1,6 @@
 //! Joins several files into one: pages into a PDF, videos into a video and sounds into an audio file.
 
+use super::effects::{Chosen, EFFECTS};
 use super::{Job, Outcome, Plan, Res, err, make_work_dir, media, pages, place};
 use crate::formats::{self, Engines, Family, Fmt};
 use lopdf::Document;
@@ -29,7 +30,7 @@ pub struct Touch {
     pub fall: i32,
     /// The color next to the picture, or nothing for the one of the whole video.
     pub bars: Option<u32>,
-    /// The rest is only for sounds. The pitch is in semitones.
+    /// In semitones.
     pub pitch: i32,
     /// In decibels, from -12 to 12.
     pub bass: i32,
@@ -42,23 +43,14 @@ pub struct Touch {
     pub pan: i32,
     /// Plays from the end to the start.
     pub back: bool,
-    /// Its place in `EFFECTS`.
-    pub effect: usize,
+    /// One of `EFFECTS`.
+    pub effect: Chosen,
+    /// One of `LOOKS`, only for videos.
+    pub look: Chosen,
 }
 
 /// The tones of a sound: the filter, the middle of its range in hertz, and the value.
 pub const TONES: [(&str, f64, fn(&Touch) -> i32); 3] = [("bass", 120.0, |t| t.bass), ("equalizer", 1200.0, |t| t.middle), ("treble", 5000.0, |t| t.treble)];
-
-/// The effects of a sound with their filters.
-pub const EFFECTS: [(&str, &str); 7] = [
-    ("None", ""),
-    ("Phone", "highpass=f=400,highpass=f=400,lowpass=f=3000,lowpass=f=3000,volume=5dB"),
-    ("Radio", "highpass=f=250,lowpass=f=5000,acompressor=threshold=0.05:ratio=8:attack=5:release=80:makeup=4"),
-    ("Muffled", "lowpass=f=500,lowpass=f=900,volume=3dB"),
-    ("Echo", "aecho=1:0.9:320|640:0.42|0.2"),
-    ("Hall", "aecho=0.9:0.8:43|71|113|167|229|307:0.36|0.31|0.26|0.21|0.16|0.11"),
-    ("Robot", "afftfilt=real='hypot(re,im)':imag='0':win_size=1024:overlap=0.75"),
-];
 
 /// A transition from a clip to the next one.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -79,6 +71,8 @@ pub const BLENDS: [(&str, &str, &str); 6] = [
     ("Dip", "", ""),
     ("Silence", "", ""),
 ];
+/// This one keeps the loudness of a sound that is the same on both sides.
+pub const EVEN: usize = 1;
 /// In the ones before this place, both sounds play at the same time.
 pub const OVERLAPS: usize = 4;
 /// The first sound gets silent, and then the second one starts from silence.
@@ -170,8 +164,8 @@ impl Touch {
     /// Sets a value of a sound from words, such as "bass" and "6". Returns false if they mean nothing.
     pub fn set(&mut self, key: &str, value: &str) -> bool {
         if key == "effect" {
-            let found = EFFECTS.iter().position(|e| e.0.eq_ignore_ascii_case(value));
-            self.effect = found.unwrap_or(0);
+            let found = Chosen::named(EFFECTS, value);
+            self.effect = found.unwrap_or_default();
             return found.is_some();
         }
         let Ok(v) = value.parse::<f64>() else { return false };
@@ -189,7 +183,7 @@ impl Touch {
             "even" => self.even = within(0, 100, 1.0),
             "side" => self.pan = within(-100, 100, 1.0),
             "reverse" => self.back = v > 0.0,
-            _ => return false,
+            _ => return self.effect.set(EFFECTS, key, v),
         }
         true
     }
@@ -202,7 +196,7 @@ impl Touch {
 
 impl Default for Touch {
     fn default() -> Self {
-        Touch { speed: 100, volume: 0, light: 0, contrast: 0, vivid: 0, mirror: false, flip: false, zoom: 100, x: 0, y: 0, rise: 0, fall: 0, bars: None, pitch: 0, bass: 0, middle: 0, treble: 0, clean: 0, even: 0, pan: 0, back: false, effect: 0 }
+        Touch { speed: 100, volume: 0, light: 0, contrast: 0, vivid: 0, mirror: false, flip: false, zoom: 100, x: 0, y: 0, rise: 0, fall: 0, bars: None, pitch: 0, bass: 0, middle: 0, treble: 0, clean: 0, even: 0, pan: 0, back: false, effect: Chosen::default(), look: Chosen::default() }
     }
 }
 

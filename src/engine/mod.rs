@@ -3,6 +3,7 @@
 pub mod archive;
 mod data;
 pub mod draft;
+pub mod effects;
 mod image;
 pub mod ink;
 mod jpegopt;
