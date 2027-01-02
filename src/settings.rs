@@ -249,7 +249,7 @@ const NUMS: [Range; 46] = [
     range("office", 0, 1, 0, ""),
     range("sidebar_width", 180, 420, 264, " px"),
     range("details_width", 248, 420, 264, " px"),
-    stepped(5, range("compress_quality", 10, 100, 75, "")),
+    stepped(5, range("compress_quality", 10, 100, 100, "")),
     range("compress_by", 0, 1, 0, ""),
     range("jpg_method", 0, 1, 0, ""),
     range("png_method", 0, 1, 0, ""),
