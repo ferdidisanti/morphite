@@ -5,12 +5,14 @@ use super::{Color, Rect, rect};
 use crate::engine::ink::{Paint, geometry, stroke_style};
 use std::cell::RefCell;
 use std::collections::HashMap;
-use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::Graphics::Imaging::{CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICBitmap, IWICImagingFactory, WICBitmapCacheOnLoad, WICBitmapLockRead, WICRect};
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::core::Result;
 use windows_numerics::{Matrix3x2, Vector2};
 
@@ -83,19 +85,22 @@ struct Text {
     used: u32,
 }
 
+/// Direct2D draws straight into the pixels of a tile. A tile of GDI would cost one more copy for each picture.
 struct Tile {
-    pixels: Pixels,
-    target: ID2D1DCRenderTarget,
+    pixels: IWICBitmap,
+    w: i32,
+    h: i32,
+    target: ID2D1RenderTarget,
     brush: ID2D1SolidColorBrush,
     /// The colors of the gradients. To make them takes longer than to draw with them.
     shades: RefCell<HashMap<u64, ID2D1GradientStopCollection>>,
 }
 
 impl Tile {
-    fn new(d2d: &ID2D1Factory, w: i32, h: i32) -> Result<Tile> {
-        let pixels = Pixels::new(w, h)?;
+    fn new(d2d: &ID2D1Factory, wic: &IWICImagingFactory, w: i32, h: i32) -> Result<Tile> {
         unsafe {
-            let target = d2d.CreateDCRenderTarget(&D2D1_RENDER_TARGET_PROPERTIES {
+            let pixels = wic.CreateBitmap(w as u32, h as u32, &GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad)?;
+            let target = d2d.CreateWicBitmapRenderTarget(&pixels, &D2D1_RENDER_TARGET_PROPERTIES {
                 r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
                 pixelFormat: FORMAT,
                 // The zoom is in the matrix. That keeps the rounding the same in each tile.
@@ -103,12 +108,26 @@ impl Tile {
                 dpiY: 96.0,
                 ..Default::default()
             })?;
-            target.BindDC(pixels.dc, &RECT { left: 0, top: 0, right: w, bottom: h })?;
             // ClearType needs an opaque background.
             target.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
             let brush = target.CreateSolidColorBrush(&D2D1_COLOR_F::default(), None)?;
-            Ok(Tile { pixels, target, brush, shades: Default::default() })
+            Ok(Tile { pixels, w, h, target, brush, shades: Default::default() })
         }
+    }
+
+    /// Copies the first pixels to their place in the picture of the window.
+    fn copy(&self, to: &Pixels, part: Area) -> Result<()> {
+        unsafe {
+            let lock = self.pixels.Lock(&WICRect { X: 0, Y: 0, Width: part.w(), Height: part.h() }, WICBitmapLockRead.0 as u32)?;
+            let (mut size, mut start) = (0, std::ptr::null_mut());
+            lock.GetDataPointer(&mut size, &mut start)?;
+            let across = lock.GetStride()? as usize;
+            for y in 0..part.h() as usize {
+                let row = to.bits.add((part.top as usize + y) * to.w as usize + part.left as usize);
+                std::ptr::copy_nonoverlapping(start.add(y * across).cast::<u32>(), row, part.w() as usize);
+            }
+        }
+        Ok(())
     }
 
     fn stops(&self, from: Color, to: Color) -> Result<ID2D1GradientStopCollection> {
@@ -128,7 +147,7 @@ impl Tile {
 }
 
 /// Keeps everything that comes next inside these pixels.
-fn clip(t: &ID2D1DCRenderTarget, a: Area, base: &Matrix3x2) {
+fn clip(t: &ID2D1RenderTarget, a: Area, base: &Matrix3x2) {
     let k = base.M11;
     let r = D2D_RECT_F { left: a.left as f32 / k, top: a.top as f32 / k, right: a.right as f32 / k, bottom: a.bottom as f32 / k };
     unsafe { t.PushAxisAlignedClip(&r, D2D1_ANTIALIAS_MODE_ALIASED) };
@@ -146,6 +165,7 @@ const FORMAT: D2D1_PIXEL_FORMAT = D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8
 
 pub struct Screen {
     d2d: ID2D1Factory,
+    wic: IWICImagingFactory,
     round: ID2D1StrokeStyle,
     sharp: ID2D1StrokeStyle,
     dashed: ID2D1StrokeStyle,
@@ -169,7 +189,8 @@ impl Screen {
         };
         let (round, sharp) = (stroke_style(&d2d, true)?, stroke_style(&d2d, false)?);
         let dashed = unsafe { d2d.CreateStrokeStyle(&style, Some(&[4.0, 5.0]))? };
-        Ok(Screen { d2d, round, sharp, dashed, kept: HashMap::new(), small: None, wide: None, texts: HashMap::new(), count: 0 })
+        let wic = unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)? };
+        Ok(Screen { d2d, wic, round, sharp, dashed, kept: HashMap::new(), small: None, wide: None, texts: HashMap::new(), count: 0 })
     }
 
     /// Frees the memory of a window that nobody sees.
@@ -231,6 +252,10 @@ impl Screen {
 
     fn draw(&mut self, to: &Pixels, scale: f32, list: &List, write: &IDWriteFactory, areas: &[Area]) -> Result<()> {
         self.count = self.count.wrapping_add(1);
+        unsafe {
+            // Windows finishes its copies of these pixels before they change.
+            let _ = GdiFlush();
+        }
         for area in areas {
             let parts = |all: i32, one: i32| (all + one - 1) / one;
             let high = parts(to.h, (to.h / WIDE).max(1));
@@ -238,9 +263,9 @@ impl Screen {
             let few = parts(area.w(), SMALL.0) * parts(area.h(), SMALL.1) <= 3 * parts(area.h(), high);
             let (w, h) = if few { SMALL } else { (to.w, high) };
             let slot = if few { &mut self.small } else { &mut self.wide };
-            let tile = match slot.take().filter(|t| (t.pixels.w, t.pixels.h) == (w, h)) {
+            let tile = match slot.take().filter(|t| (t.w, t.h) == (w, h)) {
                 Some(tile) => tile,
-                None => Tile::new(&self.d2d, w, h)?,
+                None => Tile::new(&self.d2d, &self.wic, w, h)?,
             };
             for top in (area.top..area.bottom).step_by(h as usize) {
                 for left in (area.left..area.right).step_by(w as usize) {
@@ -266,7 +291,9 @@ impl Screen {
             t.Clear(Some(&D2D1_COLOR_F::default()));
             let mut now = part;
             clip(t, now, &base);
-            for step in &list.steps {
+            // Whatever is below something that covers the whole tile stays out.
+            let first = list.steps.iter().rposition(|s| s.covers(part, scale)).unwrap_or(0);
+            for step in &list.steps[first..] {
                 let bounds = step.bounds.cut(part);
                 if bounds.empty() {
                     continue;
@@ -282,8 +309,8 @@ impl Screen {
             }
             t.PopAxisAlignedClip();
             t.EndDraw(None, None)?;
-            BitBlt(to.dc, part.left, part.top, part.w(), part.h(), Some(tile.pixels.dc), 0, 0, SRCCOPY)
         }
+        tile.copy(to, part)
     }
 
     fn draw_step(&mut self, tile: &Tile, step: &Step, bounds: Area, base: &Matrix3x2, list: &List, write: &IDWriteFactory) -> Result<()> {
@@ -419,7 +446,7 @@ impl Screen {
 
     /// Copies the pixels of a picture that these pixels of the window need, and says where they start.
     /// `way` goes from the pixels of the picture to the ones of the window.
-    fn part(t: &ID2D1DCRenderTarget, image: &Image, bounds: Area, way: Matrix3x2) -> Result<(ID2D1Bitmap, u32, u32)> {
+    fn part(t: &ID2D1RenderTarget, image: &Image, bounds: Area, way: Matrix3x2) -> Result<(ID2D1Bitmap, u32, u32)> {
         // The way has no slant, so two corners are enough.
         let det = way.M11 * way.M22 - way.M12 * way.M21;
         let back = |x: i32, y: i32| {

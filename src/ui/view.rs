@@ -224,6 +224,45 @@ pub fn toggle(c: &mut Canvas, hits: &mut Hits, right: f32, y: f32, on: bool, hit
     c.circle(r.x + 10.0 + 16.0 * part, y + 10.0, if hover { 7.5 } else { 7.0 }, knob);
 }
 
+/// The menu of the large preview: the color behind the file, and how much of the window shows through it.
+pub fn look_menu(c: &mut Canvas, s: &mut State, hits: &mut Hits, button: Rect) {
+    hits.add(rect(0.0, TITLE_HEIGHT, c.w, c.h - TITLE_HEIGHT), Hit::LookMenu(false));
+    let mut rows = vec![row("Opacity of the color", "", Control::Slider(Num::PreviewOpacity))];
+    // Behind a solid color there is nothing to blur.
+    if s.settings.num(Num::PreviewOpacity) < 100 {
+        rows.push(row("Blur of the window", "", Control::Slider(Num::PreviewBlur)));
+    }
+    const LINE: f32 = 50.0;
+    let tiles = super::editor::backdrops_height(s);
+    let colors = 40.0 + tiles + 14.0;
+    let w = (c.w - 24.0).min(420.0);
+    let x = (button.x + button.w - w).max(12.0);
+    let r = rect(x, TITLE_HEIGHT + 4.0, w, 44.0 + colors + LINE * rows.len() as f32 + 12.0);
+    hits.add(r, Hit::Modal);
+    for i in 1..=4 {
+        let d = i as f32 * 2.0;
+        c.fill(rect(r.x - d, r.y - d + 3.0, r.w + d * 2.0, r.h + d * 2.0), c.t.radius + d, BLACK.alpha(0.07));
+    }
+    c.fill(r, c.t.radius, c.t.base.mix(c.t.ink, 0.035).alpha(1.0));
+    c.stroke(r, c.t.radius, c.t.ink(0.14));
+    c.text("Large preview", rect(r.x + 16.0, r.y + 6.0, r.w - 60.0, 34.0), Medium, 13.5, Left, c.t.ink(TEXT));
+    icon_button(c, hits, rect(r.x + r.w - 40.0, r.y + 8.0, 30.0, 30.0), glyph::REMOVE, 11.0, Hit::LookMenu(false));
+    let card = rect(r.x + 12.0, r.y + 44.0, r.w - 24.0, r.h - 56.0);
+    c.fill(card, c.t.radius, c.t.ink(0.03));
+    if c.t.borders {
+        c.stroke(card, c.t.radius, c.t.ink(0.10));
+    }
+    let (x, w) = (card.x + 14.0, card.w - 28.0);
+    c.text("Color behind it", rect(x, card.y + 5.0, w, 30.0), Regular, 13.5, Left, c.t.ink(TEXT));
+    super::editor::backdrops(c, s, hits, x, card.y + 40.0, w);
+    let mut y = card.y + colors;
+    for item in &rows {
+        c.fill(rect(card.x, y, card.w, 1.0), 0.0, c.t.ink(0.07));
+        setting(c, s, hits, rect(x, y, w, LINE), item);
+        y += LINE;
+    }
+}
+
 /// Draws the main window.
 pub fn main_window(c: &mut Canvas, s: &mut State, maximized: bool, hits: &mut Hits) {
     let all = rect(0.0, 0.0, c.w, c.h);
@@ -360,6 +399,9 @@ pub fn tip_text(s: &State, hit: Hit) -> Option<String> {
         Hit::Start if s.can_start() => (tool_verb(s.tool), Some(Action::Convert)),
         Hit::Turn(_) => ("Turn right", None),
         Hit::Do(what) => return super::editor::tip(s, what),
+        Hit::Rename(_) | Hit::Edit(Knob::Name, _) => ("Change the name of the new file", None),
+        Hit::LookMenu(_) if s.look_menu => ("Close", None),
+        Hit::LookMenu(_) => ("Preview settings", None),
         Hit::Large(false) => ("Close the preview", None),
         Hit::Play if s.playing.is_some() => ("Stop", Some(Action::Play)),
         Hit::Play => ("Play", Some(Action::Play)),

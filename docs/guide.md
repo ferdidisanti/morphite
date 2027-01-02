@@ -37,13 +37,16 @@ The sidebar lists the recent files under the tool that made them. Each tool has 
 
 "Presets" and "Reset all options" are at the bottom of the details sidebar.
 
-The options are in a panel at the right side of the large preview. They apply to all files in the list. "Files" at the top left or Esc goes back to the files. The button that starts is below the options. The panel of Convert has these options:
+The options are in a panel at the right side of the large preview. They apply to all files in the list. "Files" at the top left, a click next to the file, or Esc goes back to the files. The button that starts is below the options. The panel of Convert has these options:
 
 - New format, and Quality or Max file size. Both are also in the bar above the files.
 - Picture: the size, the frame rate, or the pixels per inch of PDF pages. The size slider limits the width or the height, as you choose with Max width and Max height. The other side follows, so the picture keeps its shape. The size and the frame rate stop at the values of the selected file.
 - Sound: the bit rate.
 - Part or Pages: the part of a video or a sound, or the pages of a PDF. This works only with one file in the list.
-- Background: the color behind the large preview. It does not change the new file.
+
+The gear at the top of every large preview opens a small menu with the color behind the file (with a plus for your own colors), its opacity and the blur of the window behind it. It does not change the new file. The same choices are in Settings, Appearance.
+
+To give a new file another name, click the name below the file, in the details sidebar or at the top of the large preview. F2 does the same for the selected file. This works in Convert and Compress. An empty name brings the usual one back.
 
 Morphite shows only the sections that fit the files. Click a title to close or open its section. Morphite remembers this. A closed section says what is set inside. Every slider is a drawing of what it changes, such as bars that rise for the quality. Drag anywhere on it. Click the number to type a value.
 
@@ -55,7 +58,7 @@ Compress in the sidebar makes files smaller and keeps their format. It works wit
 2. Choose Quality or Max file size, and move the slider.
 3. Press Enter or click the button.
 
-The slider is in the bar above the files. "Preview and options" below the files opens the large preview with all options at its right side: Quality or Max file size, Method, Picture, Sound and Background. The button that starts is below them.
+The slider is in the bar above the files. "Preview and options" below the files opens the large preview with all options at its right side: Quality or Max file size, Method, Picture and Sound. The button that starts is below them.
 
 Quality 75 is the first value. Lower numbers make smaller files. Max file size keeps each file under a limit such as 500 KB or 8 MB. You can type the unit after the number: 300k or 2m.
 
@@ -77,7 +80,7 @@ The recommended video format says "(Recommended)" and is chosen until you pick a
 
 A method that keeps every pixel ignores the quality. PNG and WebP at quality 100 keep every pixel with any method. Max file size always loses detail, because a limit needs it. A JPG that gets a new size is encoded again. Theora at quality 100 makes a file larger than most OGV files, so Morphite keeps the original. A lower quality or a max size makes it smaller.
 
-A new file gets "-small" in its name, such as photo-small.jpg. If the new file would not be smaller, Morphite keeps the original and saves nothing. The bar at the bottom shows the expected size of all files or the result, and each file shows its own sizes. Convert and Compress each have a page in the settings with the same groups: Start and New files. Compress also sets the first quality and the methods there. Settings, Appearance sets the accent color of each tool. "Show Compress" in Settings, General hides it from the sidebar.
+A new file gets "-small" in its name, such as photo-small.jpg, unless you type another one. If the new file would not be smaller, Morphite keeps the original and saves nothing. The bar at the bottom shows the expected size of all files or the result, and each file shows its own sizes. Convert and Compress each have a page in the settings with the same groups: Start and New files. Compress also sets the first quality and the methods there. Settings, Appearance sets the accent color of each tool. "Show Compress" in Settings, General hides it from the sidebar.
 
 ## Merge
 
@@ -121,7 +124,7 @@ The editor of a PDF shows small copies of all pages at the left. A click on one 
 
 A second click on the active tool in the bar goes back to Select.
 
-The side panel at the right has the options of the tool or of the selected drawing. Draw and Shapes show their pens and shapes as icons, and the bar remembers the last one. Below them a small picture shows how the drawing will look. Color and Style are sections that open and close like the ones in Convert. The plus after the colors opens a dialog for any other color. Morphite keeps the last nine of these. Point at one and click its small x to remove it. Each color is a tile, and the chosen one has a check mark. Rest the mouse on any color, here or in the settings, to see its hex code. Drawings keep their color. Lines have a thickness and an opacity. The pen, the highlighter, lines and arrows also have ends from square to round. Texts have a font, a size, bold, italic, underline, strikethrough and an alignment. The pages and the options can both be hidden. With the Select tool and no selected drawing, the panel changes the background of the preview: its color (with a plus for your own colors), its opacity, and how much the window behind it is blurred. Settings, Appearance has these options too. The sections above the background have the options of the new PDF: the pages to use from the file on screen, orientation, page size, margin, page color, pages on a sheet and metadata. The page color is for all pages. The switch "Own color for this page" below it gives the page on screen another color, and turning it off gives the color of the others back. The button with the round arrow, between the zoom and the tools, turns the whole page on screen by 90 degrees to the right: its paper, its margin, its number and everything on it. A sheet with several pages turns as one. The section "Page numbers" puts a number in one of eight places at the edges of the pages. Delete removes the selected drawing. Ctrl+C, Ctrl+X, Ctrl+V and Ctrl+D copy, cut, paste and duplicate it, also to another page. A right click shows the same actions. The arrow buttons in the bar, or Ctrl+Z and Ctrl+Y, undo and redo.
+The side panel at the right has the options of the tool or of the selected drawing. Draw and Shapes show their pens and shapes as icons, and the bar remembers the last one. Below them a small picture shows how the drawing will look. Color and Style are sections that open and close like the ones in Convert. The plus after the colors opens a dialog for any other color. Morphite keeps the last nine of these. Point at one and click its small x to remove it. Each color is a tile, and the chosen one has a check mark. Rest the mouse on any color, here or in the settings, to see its hex code. Drawings keep their color. Lines have a thickness and an opacity. The pen, the highlighter, lines and arrows also have ends from square to round. Texts have a font, a size, bold, italic, underline, strikethrough and an alignment. The pages and the options can both be hidden. With the Select tool and no selected drawing, the panel has the options of the new PDF: the pages to use from the file on screen, orientation, page size, margin, page color, pages on a sheet and metadata. The page color is for all pages. The switch "Own color for this page" below it gives the page on screen another color, and turning it off gives the color of the others back. The button with the round arrow, between the zoom and the tools, turns the whole page on screen by 90 degrees to the right: its paper, its margin, its number and everything on it. A sheet with several pages turns as one. The section "Page numbers" puts a number in one of eight places at the edges of the pages. Delete removes the selected drawing. Ctrl+C, Ctrl+X, Ctrl+V and Ctrl+D copy, cut, paste and duplicate it, also to another page. A right click shows the same actions. The arrow buttons in the bar, or Ctrl+Z and Ctrl+Y, undo and redo.
 
 A drawing belongs to the page of its file, so it moves along when you turn the file, change the margin or put more pages on a sheet. The merge writes the drawings and texts into the new PDF as shapes. They stay sharp at every zoom, but a search does not find the texts. Your own files do not change. Morphite forgets the drawings of a file when you remove it from the list.
 
@@ -208,7 +211,7 @@ Each sidebar has its own width. Drag its inner edge to change it, and double-cli
 
 "Settings" at the bottom left opens the settings: colors, background (a color, your own image, or see-through with blur), pattern, panel opacity, font, text size, zoom (75 to 200%), shortcuts, what happens after a conversion, and the program for Office files. Start typing there to search for a setting. In General, a small picture of the window shows its parts. Click a part to show or hide it. "Smooth motion" in Appearance turns the movement of buttons and drawings off.
 
-New files go next to the originals. The bar at the bottom of the window is one thin row. It has the folders after "Save to", the expected size or the result, and the button that starts. The plus button after the folders adds other folders. Click a folder to save there. Drag folders to sort them, and right-click one to open it or delete it from the list. Existing files are never replaced.
+New files go next to the originals. The bar at the bottom of the window is one row. It has the folders after "Save to", the expected size or the result, and the button that starts. The plus button after the folders adds other folders. Click a folder to save there. Drag folders to sort them, and right-click one to open it or delete it from the list. Existing files are never replaced.
 
 These are the first shortcuts. You can change all of them except the last one in Settings, Shortcuts.
 

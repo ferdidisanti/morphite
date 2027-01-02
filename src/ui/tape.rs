@@ -597,6 +597,8 @@ pub fn stage(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect) {
     };
     let meter = s.playing.as_ref().map_or_else(Meter::default, |p| p.meter.clone());
     let plate = editor::panel_color(c);
+    // A click between the parts of the plate must not close the preview.
+    hits.add(r, Hit::Modal);
     c.fill(r, 10.0, plate);
     c.stroke(r, 10.0, c.t.ink(0.10));
     let r = r.inset(16.0, 14.0);

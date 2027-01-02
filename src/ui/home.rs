@@ -114,7 +114,7 @@ pub fn center(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
     let done = matches!(s.status, Status::Done(_));
     let small = w < 560.0;
     // The button keeps its width while its text changes.
-    let mut go_w = (c.measure(&go_text, Medium, 13.0) + 36.0).clamp(if done || small { 136.0 } else { 190.0 }, 300.0);
+    let mut go_w = (c.measure(&go_text, Medium, 13.0) + 36.0).clamp(if done || small { 132.0 } else { 186.0 }, 300.0);
     let again = if done { 96.0 } else { 0.0 };
     let mut words = words(s, hits);
     let said = words.0.as_ref().map_or(0.0, |t| c.measure(&t.0, Medium, 12.5) + if done { 28.0 } else { 0.0 });
@@ -283,15 +283,15 @@ fn aim(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect) {
 }
 
 /// The height of the folders and of the button, and the space around them.
-const CHIP: f32 = 30.0;
-const GAP: f32 = 7.0;
+const CHIP: f32 = 37.0;
+const GAP: f32 = 9.0;
 
 /// Places the folders in rows. The last one is the plus button.
 fn place_chips(c: &mut Canvas, names: &[String], width: f32) -> (Vec<Rect>, f32) {
     let (mut x, mut y) = (0.0, 0.0);
     let mut places = vec![];
     for i in 0..=names.len() {
-        let w = if i < names.len() { (c.measure(&names[i], Regular, 12.5) + 44.0).min(200.0) } else { CHIP };
+        let w = if i < names.len() { (c.measure(&names[i], Regular, 12.5) + 44.0).min(200.0) } else { 30.0 };
         if x > 0.0 && x + w > width {
             x = 0.0;
             y += CHIP + 6.0;

@@ -1666,6 +1666,8 @@ pub const PLAYER: f32 = 42.0;
 pub fn player(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect) {
     let tape = s.tape();
     let y = r.y + 6.0;
+    // A click next to a button must not close the preview.
+    hits.add(r, Hit::Modal);
     let end = s.tracks().map_or(0.0, |t| t.1);
     let now = panel::precise(s.place());
     let wide = panel::number_width(c, s, &now, Knob::Place, false).max(54.0);
