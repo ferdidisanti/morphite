@@ -2874,6 +2874,7 @@ impl Ui {
             Hit::AddFiles => {}
             Hit::ClearFiles => {
                 self.state.set_files(vec![]);
+                self.state.saved = Default::default();
                 self.guess_soon();
             }
             Hit::Start => self.start(),
@@ -2890,7 +2891,13 @@ impl Ui {
                 self.state.settings.set_num(Num::CompressBy, (goal > 0) as i32);
                 self.save_settings();
             }
-            Hit::Reveal => return self.state.results.last().cloned().map(Later::Reveal),
+            Hit::Reveal => {
+                let path = self.state.last_saved().cloned()?;
+                if path.exists() {
+                    return Some(Later::Reveal(path));
+                }
+                self.state.status = Status::Failed("That file was moved or deleted".into());
+            }
             Hit::Tab(i) => self.state.edit_menu(|m| {
                 m.tab = i;
                 m.query.clear();

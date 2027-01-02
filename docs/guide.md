@@ -265,7 +265,7 @@ Each sidebar has its own width. Drag its inner edge to change it, and double-cli
 
 "Settings" at the bottom left opens the settings: colors, background (a color, your own image, or see-through with blur), pattern, panel opacity, font, text size, zoom (75 to 200%), shortcuts, what happens after a conversion, and the program for Office files. Start typing there to search for a setting. In General, a small picture of the window shows its parts. Click a part to show or hide it. "Smooth motion" in Appearance turns the movement of buttons and drawings off.
 
-New files go next to the originals. The bar at the bottom of the window is one row. It has the folders after "Save to", the expected size or the result, "Clear", which empties the list, and "Send", which makes the new files. The plus button after the folders adds other folders. Click a folder to save there. Drag folders to sort them, and right-click one to open it or delete it from the list. Existing files are never replaced.
+New files go next to the originals. The bar at the bottom of the window is one row. It has the folders after "Save to", the expected size or the result, "Clear", which empties the list, and "Send", which makes the new files. After a job, "Send" becomes "Show in folder". If you then change an option or open another tool, "Send" comes back, and "Show in folder" has its own button next to "Clear" until you clear the list. The plus button after the folders adds other folders. Click a folder to save there. Drag folders to sort them, and right-click one to open it or delete it from the list. Existing files are never replaced.
 
 These are the first shortcuts. You can change all of them except the last one in Settings, Shortcuts.
 

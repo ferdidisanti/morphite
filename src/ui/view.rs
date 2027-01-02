@@ -452,6 +452,7 @@ pub fn tip_text(s: &State, hit: Hit) -> Option<String> {
         _ if s.page.is_some() || s.setup.is_some() => return None,
         Hit::Settings(_) => ("Settings", Some(Action::Settings)),
         Hit::OpenFolder => ("Open the folder of new files", None),
+        Hit::Reveal => ("Show the last new file in its folder", None),
         Hit::Toggle(Flag::MergeMute) if s.settings.on(Flag::MergeMute) => ("Give the video its sound back", None),
         Hit::Toggle(Flag::MergeMute) => ("Mute the whole video", None),
         Hit::Toggle(Flag::Sidebar) if s.side_w > 0.0 => ("Hide the sidebar", Some(Action::Sidebar)),
