@@ -757,7 +757,7 @@ fn video(job: &Job, p: &Probe) -> Res<Option<String>> {
         }
     }
     // A size limit picks the highest quality that fits, so the user learns the number of the slider.
-    if let Some((quality, _)) = sizes::quality_for_limit(job, std::time::Duration::MAX, &|_| {})? {
+    if let Some((quality, _)) = sizes::quality_for_limit(job, std::time::Duration::MAX)? {
         let mut tried = vec![];
         for q in [quality, quality.saturating_sub(10).max(10), 10] {
             if tried.contains(&q) {
