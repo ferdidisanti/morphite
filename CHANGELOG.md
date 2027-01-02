@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.14.0
+
+### New: Merge
+
+Merge is a third tool next to Convert and Compress. It joins two or more files into one. The first file decides what it makes:
+
+- PDFs, pictures, Word, PowerPoint, Excel, Markdown and text become one PDF. PDF pages stay as they are. Other files become pages first, as in Convert.
+- Videos become one video in any video format. The streams are copied without loss if all videos have the same format, size, frame rate and sound. Otherwise Morphite encodes them once at quality 90, at the size of the first video. A video without sound gets silence.
+- Audio files become one audio file. The sound is copied without loss if all files match. WAV, AIFF and FLAC stay lossless.
+
+Merge joins the files from left to right, and each picture shows its place. Rest the mouse on a picture and click its arrows to move it, or press Alt+Left and Alt+Right. The new file takes the name of the first file with "-merged", such as photo-merged.pdf. Merge has its own row in the sidebar, accent color, folder and settings page. Alt+3 opens it. "Show Merge" in Settings, General hides it.
+
+Morphite now uses lopdf (MIT license) to read and join PDFs.
+
+### Changed: the Convert quality slider
+
+The quality slider of Convert ends at 100 instead of "Highest" and stops every 5, as the one of Compress does.
+
+### Update from 0.13.2
+
+Your settings and your recent list stay. Close Morphite, then run the installer or replace the old `morphite.exe`.
+
+Not tested yet: real HEIC and camera RAW photos (only sample files with the same structure), PSD files from Photoshop, RAR and password-protected files.
+
 ## 0.13.2
 
 ### Quality and Max size on the first Convert screen
