@@ -173,6 +173,8 @@ pub enum Knob {
     Preset(usize),
     /// The papers. The mouse takes one.
     Paper,
+    /// A type of transition. The mouse drags it to the timeline.
+    Join(usize),
     /// The timeline of a video, and how much of the video it shows.
     Track,
     TrackZoom,
@@ -426,7 +428,7 @@ pub const PAGE_GAP: f32 = 8.0;
 pub const MOST_ON_SHEET: usize = 16;
 
 /// The settings that only Merge uses.
-pub const MERGE_NUMS: [Num; 16] = [
+pub const MERGE_NUMS: [Num; 14] = [
     Num::MergePaper,
     Num::MergeTurn,
     Num::MergeMargin,
@@ -437,8 +439,6 @@ pub const MERGE_NUMS: [Num; 16] = [
     Num::MergeFill,
     Num::MergeFps,
     Num::MergeQuality,
-    Num::MergeJoin,
-    Num::MergeCross,
     Num::MergeSoundJoin,
     Num::MergeSoundCross,
     Num::MergeFade,
@@ -1103,7 +1103,7 @@ impl State {
         if self.film() {
             return self.film_items();
         }
-        let item = |(i, f): (usize, &PathBuf)| merge::Item { path: f.clone(), part: self.part(i).0.into(), turn: self.part(i).1, touch: Default::default(), inks: vec![] };
+        let item = |(i, f): (usize, &PathBuf)| merge::Item { path: f.clone(), part: self.part(i).0.into(), turn: self.part(i).1, papers: self.papers_of(f), ..Default::default() };
         self.files.iter().enumerate().map(item).collect()
     }
 
@@ -1372,6 +1372,7 @@ impl State {
         self.parts.retain(|p, _| self.files.contains(p));
         self.finish_text();
         self.editor.inks.retain(|i| self.files.contains(&i.0));
+        self.editor.papers.retain(|p| self.files.contains(&p.0));
         self.editor.forget();
         if self.files.is_empty() {
             self.name.clear();

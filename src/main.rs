@@ -15,7 +15,8 @@ use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
 const USAGE: &str = "Usage: morphite --to FORMAT | --compress [--under KB] [--lossless] [--codec h264|h265|av1]
        [--out FOLDER] [--strip] [--quiet] [--office] [--quality 10-100] [--size PIXELS] [--width PIXELS]
        [--height PIXELS] [--fps N] [--kbps N] [--dpi N] [--limit MB] [--range FIRST-LAST] FILE...
-       morphite --merge --to FORMAT [--name NAME] [--set OPTION=VALUE] FILE [--part 1-3,8|0:05-1:20] [--turn 90] FILE...";
+       morphite --merge --to FORMAT [--name NAME] [--set OPTION=VALUE] FILE [--part 1-3,8|0:05-1:20] [--turn 90]
+       [--color RRGGBB] [--join TYPE:SECONDS:DIRECTION] FILE...";
 
 fn set_axis(options: &mut Options, axis: Axis) -> bool {
     options.axis = axis;
@@ -52,6 +53,7 @@ fn command_line(args: Vec<String>) -> ExitCode {
     let (mut to, mut compress, mut merge, mut files) = (None, false, false, vec![]);
     let mut options = Options::default();
     let (mut name, mut parts) = (String::new(), vec![]);
+    let (mut joins, mut colors) = (vec![], vec![]);
     let mut args = args.into_iter();
     while let Some(a) = args.next() {
         let mut number = |slot: &mut u32| args.next().and_then(|n| n.parse().ok()).map(|n| *slot = n).is_some();
@@ -81,11 +83,27 @@ fn command_line(args: Vec<String>) -> ExitCode {
                 options.range = ends.and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)));
             }
             "--name" => name = args.next().unwrap_or_default(),
-            // These two belong to the file before them.
+            // These four belong to the file before them.
             "--part" => parts.push((files.len(), args.next().unwrap_or_default(), 0)),
             "--turn" => {
                 let turn: i32 = args.next().and_then(|t| t.parse().ok()).unwrap_or(0);
                 parts.push((files.len(), String::new(), (turn / 90).rem_euclid(4)));
+            }
+            "--join" => {
+                let text = args.next().unwrap_or_default();
+                let Some(join) = engine::merge::Join::read(&text) else {
+                    eprintln!("{text} is not a transition");
+                    return ExitCode::from(2);
+                };
+                joins.push((files.len(), join));
+            }
+            "--color" => {
+                let text = args.next().unwrap_or_default();
+                let Ok(color) = u32::from_str_radix(text.trim_start_matches('#'), 16).map(|c| c & 0xFF_FFFF) else {
+                    eprintln!("{text} is not a color");
+                    return ExitCode::from(2);
+                };
+                colors.push((files.len(), color));
             }
             "--set" => {
                 let line = args.next().unwrap_or_default();
@@ -137,6 +155,17 @@ fn command_line(args: Vec<String>) -> ExitCode {
                 return ExitCode::from(2);
             };
             if part.is_empty() { item.turn = turn } else { item.part = part }
+        }
+        for (after, join) in joins {
+            if let Some(item) = usize::checked_sub(after, 1).and_then(|i| items.get_mut(i)) {
+                item.join = Some(join);
+            }
+        }
+        // The bars of a video, or the paper of all pages of a file.
+        for (after, color) in colors {
+            if let Some(item) = usize::checked_sub(after, 1).and_then(|i| items.get_mut(i)) {
+                (item.touch.bars, item.papers) = (Some(color), vec![(engine::pages::ALL, color)]);
+            }
         }
         return match engine::merge::merge(&items, &name, &plan, &AtomicBool::new(false), &|_| {}) {
             Ok(o) => {
