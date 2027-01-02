@@ -1213,8 +1213,10 @@ struct Clip {
     /// The seconds before and after the clip that its transitions add. `len` counts them.
     head: f64,
     tail: f64,
-    /// The part of `head` without pictures in the file. The first picture stands still there.
+    /// The part of `head` that the user cut away or that the file does not have. The first picture stands still there.
     wait: f64,
+    /// The same for `tail` and the last picture.
+    rest: f64,
     /// The last second of the file that has a picture.
     last: f64,
 }
@@ -1227,7 +1229,7 @@ impl Clip {
 
     /// A whole file of this length, without a change.
     fn of(len: f64) -> Clip {
-        Clip { start: 0.0, len, cut: false, gain: 0.0, speed: 1.0, loud: 1.0, rise: 0.0, fall: 0.0, head: 0.0, tail: 0.0, wait: 0.0, last: f64::INFINITY }
+        Clip { start: 0.0, len, cut: false, gain: 0.0, speed: 1.0, loud: 1.0, rise: 0.0, fall: 0.0, head: 0.0, tail: 0.0, wait: 0.0, rest: 0.0, last: f64::INFINITY }
     }
 
     /// The fades of the sound that the user gave this clip.
@@ -1241,13 +1243,26 @@ impl Clip {
         if fall > 0.0 {
             all.push(format!("afade=t=out:st={:.3}:d={fall:.3}", self.len - self.tail - fall));
         }
+        // A sound that starts or stops inside a transition must not click.
+        const SOFT: f64 = 0.05;
+        if self.wait > 0.0 {
+            all.push(format!("afade=t=in:st={:.3}:d={SOFT}", self.wait));
+        }
+        if self.rest > 0.0 {
+            all.push(format!("afade=t=out:st={:.3}:d={SOFT}", (self.len - self.rest - SOFT).max(0.0)));
+        }
         all
+    }
+
+    /// The seconds of the file that play.
+    fn reads(&self) -> f64 {
+        (self.len - self.wait - self.rest) * self.speed
     }
 
     fn input(&self, path: &Path) -> Vec<String> {
         let mut a = vec![];
         if self.cut {
-            a.extend(["-ss".into(), format!("{:.3}", self.start), "-t".into(), format!("{:.3}", (self.len - self.wait) * self.speed)]);
+            a.extend(["-ss".into(), format!("{:.3}", self.start), "-t".into(), format!("{:.3}", self.reads())]);
         }
         a.extend(input(path));
         a
@@ -1427,13 +1442,20 @@ pub fn join_length(join: Option<Join>, before: f64, after: f64) -> f64 {
 }
 
 /// Makes the clips longer, so that they overlap during their transitions and every cut stays at its time.
-/// The added time shows what the file has there, or else a still picture without sound. Returns the overlaps.
+/// The added time shows a still picture without sound, or what the file has there if that is in the video too.
+/// Returns the overlaps.
 fn widen(clips: &mut [Clip], items: &[Item]) -> Vec<f64> {
     let over: Vec<f64> = clips.windows(2).zip(items).map(|(w, item)| join_length(item.join, w[0].len, w[1].len)).collect();
+    // What the user cut away stays away. Only the parts of a split go on, because both sides are in the video.
+    let goes_on = |(w, i): (&[Clip], &[Item])| {
+        i[0].path == i[1].path && i[0].touch.back == i[1].touch.back && (w[0].start + w[0].len * w[0].speed - w[1].start).abs() < 2e-3
+    };
+    let flows: Vec<bool> = clips.windows(2).zip(items.windows(2)).map(goes_on).collect();
     for (i, clip) in clips.iter_mut().enumerate() {
         clip.head = if i > 0 { over[i - 1] / 2.0 } else { 0.0 };
         clip.tail = over.get(i).map_or(0.0, |o| o / 2.0);
-        let lead = clip.head.min(clip.start / clip.speed);
+        clip.rest = if flows.get(i) == Some(&true) { 0.0 } else { clip.tail };
+        let lead = if i > 0 && flows[i - 1] { clip.head.min(clip.start / clip.speed) } else { 0.0 };
         clip.wait = clip.head - lead;
         clip.start -= lead * clip.speed;
         clip.len += clip.head + clip.tail;
@@ -1780,6 +1802,8 @@ impl Reel {
             let one = |(i, own, _): &(usize, f64, f64)| {
                 let (clip, p) = (&clips[*i], &self.probes[&items[*i].path]);
                 let second = (clip.start + (own - clip.wait).max(0.0) * clip.speed).min(clip.last);
+                // The last picture before the end of what plays.
+                let second = second.min(clip.start + clip.reads() - 1.0 / own_rate(p) - 2e-3).max(clip.start);
                 let second = if items[*i].touch.back { (p.seconds - second - 1.0 / own_rate(p) - earlier).max(0.0) } else { (second - earlier).max(clip.start) };
                 let (a, b) = clip.looks(&items[*i]);
                 let on = items[*i].touch.look.kind > 0 && (a..b).contains(&(own + 1e-3));
@@ -2089,7 +2113,7 @@ struct Block {
 fn blocks(items: &[Item], clips: &[Clip], over: &[f64]) -> Vec<Block> {
     let mut all: Vec<Block> = vec![];
     for (i, (item, clip)) in items.iter().zip(clips).enumerate() {
-        let pick = (clip.start, (clip.len - clip.wait) * clip.speed);
+        let pick = (clip.start, clip.reads());
         let plain = |t: &Touch| Touch { rise: 0, fall: 0, ..*t };
         if let Some(b) = all.last_mut()
             && let before = &items[i - 1]
@@ -2106,7 +2130,7 @@ fn blocks(items: &[Item], clips: &[Clip], over: &[f64]) -> Vec<Block> {
                 b.picks.push(pick);
             }
             b.last = i;
-            b.clip = Clip { len: b.clip.len + clip.len, tail: clip.tail, fall: clip.fall, cut: true, ..b.clip.clone() };
+            b.clip = Clip { len: b.clip.len + clip.len, tail: clip.tail, rest: clip.rest, fall: clip.fall, cut: true, ..b.clip.clone() };
             continue;
         }
         all.push(Block { first: i, last: i, clip: clip.clone(), picks: vec![pick] });
@@ -2126,7 +2150,12 @@ impl Block {
                 all.push((a + by, long - by));
             }
         }
-        if all.is_empty() { self.picks.last().map(|p| (p.0 + p.1 - 0.01, 0.01)).into_iter().collect() } else { all }
+        // Less than this can be without a picture, and then the last one must stand still.
+        const LEAST: f64 = 0.12;
+        if all.iter().map(|p| p.1).sum::<f64>() < LEAST {
+            all = self.picks.last().map(|p| (p.0 + (p.1 - LEAST).max(0.0), p.1.min(LEAST))).into_iter().collect();
+        }
+        all
     }
 }
 
@@ -2189,9 +2218,9 @@ fn picks_sound(from: &str, to: &str, picks: &[(f64, f64)], zero: f64) -> String 
 
 /// The part of the file that a clip plays backwards, from the second `skip` of the clip on.
 fn back_part(clip: &Clip, seconds: f64, skip: f64) -> (f64, f64) {
-    let begun = (skip - clip.wait).max(0.0);
+    let begun = (skip - clip.wait).max(0.0).min((clip.reads() / clip.speed - 0.12).max(0.0));
     let end = (seconds - clip.start - begun * clip.speed).clamp(0.02, seconds.max(0.02));
-    let long = ((clip.len - clip.wait - begun) * clip.speed).clamp(0.02, end);
+    let long = (clip.reads() - begun * clip.speed).clamp(0.02, end);
     (end - long, long)
 }
 
@@ -2674,7 +2703,11 @@ mod merge_tests {
         assert_eq!(over, [1.0, 0.0, 1.0]);
         let (starts, end) = timeline(&clips, &over);
         assert_eq!((starts.clone(), cuts(&starts, &clips), end), (vec![0.0, 3.5, 8.0, 8.5], vec![0.0, 4.0, 8.0, 9.0], 15.0));
-        // It shows what the file has before its start, and before that a still picture.
-        assert_eq!((clips[1].start, (clips[1].wait * 10.0).round(), clips[1].len), (0.0, 2.0, 4.5));
+        // What the user cut away before its start does not show.
+        assert_eq!((clips[1].start, clips[1].wait, clips[1].len, clips[0].rest, clips[0].reads()), (0.3, 0.5, 4.5, 0.5, 4.0));
+        // Both parts of a split go on over the cut.
+        let mut clips = [Clip::of(4.0), Clip { start: 4.0, ..Clip::of(3.0) }];
+        widen(&mut clips, &items[..2]);
+        assert_eq!((clips[0].rest, clips[0].reads(), clips[1].start, clips[1].wait), (0.0, 4.5, 3.5, 0.0));
     }
 }
