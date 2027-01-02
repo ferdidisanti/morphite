@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.4.0
+
+You can now compare before and after with a line on the picture, set every number with a slider or by typing it, and change the shortcuts.
+
+- `morphite-0.4.0-setup.exe` installs for your user account, without an administrator.
+- `morphite-0.4.0-portable.zip` needs no installation. Unpack it and open `morphite.exe`.
+
+Windows may show a SmartScreen warning, because the program is not signed. Click "More info", then "Run anyway".
+
+### New
+
+- Drag the line on the picture to compare before and after. In the large preview, the mouse wheel zooms up to 1600%, and dragging moves the picture.
+- The options for size, frame rate, bit rate and file size are sliders. Marks show the steps. Click a number to type another one.
+- The details are a full-height sidebar. Ctrl+D shows or hides it.
+- You can change the shortcuts in Settings, Shortcuts.
+- You can take one file off the recent list, or clear the list. The files stay on your disk.
+- "Ask for the format" in Settings, General stops the format menu from opening when you add files.
+
+### Changed
+
+- Background, text and zoom settings are in "Appearance".
+- The interface zoom goes from 100% to 200% in steps of 5.
+- The smallest window is 660 px wide.
+
+### Removed
+
+- The tools (merge and split PDFs, join videos) and the quick formats, also `--tool` in the terminal. Audio and GIF from a video still work: choose the format in the menu.
+
+### Update from 0.3.0
+
+Your settings stay. A zoom below 100% becomes 100%. Close Morphite, then run the installer or replace the old `morphite.exe`.
+
+Not tested yet: HEIC, camera RAW, PSD, RAR and password-protected files.
+
 ## 0.3.0
 
 Morphite now shows your files as pictures, has options for each format, and has tools for PDFs and videos.
