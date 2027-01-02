@@ -68,10 +68,11 @@ const FOLDER_ROW: f32 = 32.0;
 pub const ROW: f32 = 38.0;
 /// The sentence needs this much space between the two sides.
 const CENTER: f32 = 370.0;
-/// The smallest width of a sidebar.
-const SIDE_MIN: f32 = 248.0;
+/// The smallest width of the left sidebar and of the details.
+const SIDE_MIN: f32 = 180.0;
+const PANEL_MIN: f32 = 248.0;
 /// The width that has room for both sides.
-pub const BOTH: f32 = SIDE_MIN * 2.0 + CENTER;
+pub const BOTH: f32 = SIDE_MIN + PANEL_MIN + CENTER;
 const RAIL: f32 = 50.0;
 const LIST: f32 = 340.0;
 const FOOTER: f32 = 50.0;
@@ -216,14 +217,14 @@ pub fn main_window(c: &mut Canvas, s: &mut State, maximized: bool, hits: &mut Hi
     background(c, s, all);
 
     // Without room for both sides, the details stay.
-    let details = s.settings.on(Flag::Panel) && c.w >= SIDE_MIN + CENTER;
-    let used = if details { SIDE_MIN } else { 0.0 };
+    let details = s.settings.on(Flag::Panel) && c.w >= PANEL_MIN + CENTER;
+    let used = if details { PANEL_MIN } else { 0.0 };
     let left = s.settings.on(Flag::Sidebar) && c.w >= used + SIDE_MIN + CENTER;
-    // Both sides have the same width. In a small window they get thinner before one of them goes away.
-    let room = (c.w - CENTER) / if left && details { 2.0 } else { 1.0 };
-    let wide = (s.settings.num(Num::SideWidth) as f32).min(room).floor().max(SIDE_MIN);
-    let panel_w = if details { wide } else { 0.0 };
-    let side = if left { wide } else { 0.0 };
+    // In a small window both get thinner before one of them goes away. The left one gives way first.
+    let room = c.w - CENTER;
+    let wish = |num| s.settings.num(num) as f32;
+    let panel_w = if details { wish(Num::PanelWidth).min(room - if left { SIDE_MIN } else { 0.0 }).floor().max(PANEL_MIN) } else { 0.0 };
+    let side = if left { wish(Num::SideWidth).min(room - panel_w).floor().max(SIDE_MIN) } else { 0.0 };
     let right = c.w - panel_w;
     (s.side_w, s.panel_w, s.details_shown) = (side, panel_w, details);
     let mut noted = s.noted();
@@ -272,6 +273,50 @@ pub fn main_window(c: &mut Canvas, s: &mut State, maximized: bool, hits: &mut Hi
     } else if s.page.is_none() {
         layout_button(c, hits, rect(x - 44.0, 8.0, 36.0, 28.0), true, details, Hit::Toggle(Flag::Panel));
     }
+    tip(c, s, hits);
+}
+
+/// The name of a button that shows only an icon.
+pub fn tip_text(s: &State, hit: Hit) -> Option<String> {
+    let (text, action) = match hit {
+        Hit::Tab(0) => ("Favorites", None),
+        Hit::Tab(i) => (Cat::ALL.get(i - 1)?.name(), None),
+        Hit::Star(_) => ("Favorite", None),
+        Hit::Close => ("Close", None),
+        Hit::Minimize => ("Minimize", None),
+        Hit::Maximize => ("Maximize or restore", None),
+        // The settings window has words next to everything.
+        _ if s.page.is_some() || s.setup.is_some() => return None,
+        Hit::Settings(_) => ("Settings", Some(Action::Settings)),
+        Hit::OpenFolder => ("Open the folder of new files", None),
+        Hit::Toggle(Flag::Sidebar) if s.side_w > 0.0 => ("Hide the sidebar", Some(Action::Sidebar)),
+        Hit::Toggle(Flag::Sidebar) => ("Show the sidebar", Some(Action::Sidebar)),
+        Hit::Toggle(Flag::Panel) if s.details_shown => ("Hide the details", Some(Action::Details)),
+        Hit::Toggle(Flag::Panel) => ("Show the details", Some(Action::Details)),
+        Hit::AddFolder => ("Add a folder for new files", None),
+        Hit::Forget(_) | Hit::RemoveFile(_) => ("Take off the list", None),
+        Hit::Start if s.can_start() => ("Convert", Some(Action::Convert)),
+        Hit::Stop => ("Cancel", Some(Action::Cancel)),
+        _ => return None,
+    };
+    let keys = action.map(|a| s.settings.keys.get(a)).filter(|k| k.key != 0);
+    Some(keys.map_or(text.into(), |k| format!("{text}  ({})", k.name())))
+}
+
+/// Shows the name of the button under the mouse.
+fn tip(c: &mut Canvas, s: &State, hits: &Hits) {
+    let Some(text) = tip_text(s, hits.hover).filter(|_| s.tip) else { return };
+    let Some((r, _)) = hits.areas.iter().rev().find(|a| a.1 == hits.hover).copied() else { return };
+    let w = c.measure(&text, Regular, 12.0) + 18.0;
+    let below = r.y + r.h + 6.0;
+    let (mut x, mut y) = (r.x + (r.w - w) / 2.0, if below + 26.0 > c.h - 4.0 { r.y - 32.0 } else { below });
+    if matches!(hits.hover, Hit::Tab(_)) {
+        (x, y) = (r.x + r.w + 6.0, r.y + (r.h - 26.0) / 2.0);
+    }
+    let box_ = rect(x.clamp(6.0, (c.w - w - 6.0).max(6.0)).round(), y.round(), w.round(), 26.0);
+    c.fill(box_, 6.0, c.t.base.mix(c.t.ink, 0.14).alpha(1.0));
+    c.stroke(box_, 6.0, c.t.ink(0.16));
+    c.text(&text, box_, Regular, 12.0, Center, c.t.ink(TEXT));
 }
 
 /// Draws the buttons of the window from right to left. They touch the edges, so that the mouse finds
@@ -535,8 +580,6 @@ fn sidebar(c: &mut Canvas, s: &mut State, hits: &mut Hits, width: f32) {
     icon_button(c, hits, rect(8.0, y, 34.0, 30.0), glyph::SETTINGS, 15.0, Hit::Settings(0));
     if width > 0.0 {
         icon_button(c, hits, rect(48.0, y, 34.0, 30.0), glyph::FOLDER, 15.0, Hit::OpenFolder);
-        icon_button(c, hits, rect(88.0, y, 34.0, 30.0), glyph::KEYBOARD, 15.0, Hit::Settings(SHORTCUTS));
-        icon_button(c, hits, rect(128.0, y, 34.0, 30.0), glyph::INFO, 15.0, Hit::Settings(ABOUT));
     }
 }
 
@@ -903,6 +946,7 @@ pub fn format_menu(c: &mut Canvas, s: &State, menu: &Menu, hits: &mut Hits) {
     }
     let count = format!("{} format{}", rows.len(), if rows.len() == 1 { "" } else { "s" });
     c.text(&count, rect(w - 160.0, bottom, 144.0, FOOTER), Regular, 12.5, Right, c.t.ink(DIM));
+    tip(c, s, hits);
 }
 
 /// The right column: what the highlighted format means for this conversion.
@@ -920,12 +964,13 @@ fn details(c: &mut Canvas, menu: &Menu, fmt: Option<Fmt>, source: Option<Fmt>, r
         y += 62.0;
     };
     let ink = c.t.ink(TEXT);
-    item(c, "Type", fmt.desc, ink);
+    item(c, "Name", fmt.desc, ink);
+    item(c, "Best for", fmt.best_for, ink);
     if target {
         let (level, how) = quality(source, fmt);
         let color = c.t.status(if level == Quality::Lossy { WARM } else { GREEN });
         item(c, "Quality", level.label(), color);
-        item(c, "Method", how, ink);
+        item(c, "What happens", how, ink);
     }
     let names: Vec<String> = fmt.exts.iter().take(if target { 1 } else { 5 }).map(|e| format!(".{e}")).collect();
     item(c, if target { "Saved as" } else { "Opens" }, &names.join("  "), ink);
@@ -1002,7 +1047,8 @@ fn page_rows(s: &State, page: usize) -> Vec<(&'static str, Vec<Row>)> {
             ("Layout", vec![
                 row("Sidebar", "New conversion and recent files", Toggle(Flag::Sidebar)),
                 row("Details panel", "Preview, options, expected size and file details", Toggle(Flag::Panel)),
-                row("Width of both", "Or drag an edge. A double-click resets it", Slider(Num::SideWidth)),
+                row("Sidebar width", "Or drag its edge. A double-click resets it", Slider(Num::SideWidth)),
+                row("Details width", "Or drag its edge. A double-click resets it", Slider(Num::PanelWidth)),
             ]),
             ("Conversions", vec![
                 row("Ask for the format", "Open the format menu when you add files", Toggle(Flag::AskTarget)),

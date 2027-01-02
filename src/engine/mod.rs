@@ -71,6 +71,11 @@ impl Job<'_> {
         if self.cancel.load(Ordering::Relaxed) { Err(CANCELLED.into()) } else { Ok(()) }
     }
 
+    /// True if the recommended settings are in use.
+    pub fn recommended(&self) -> bool {
+        self.options.preset_for(Some(self.from), self.to) == options::Preset::Recommended
+    }
+
     pub fn threads(&self) -> usize {
         threads(self.settings)
     }

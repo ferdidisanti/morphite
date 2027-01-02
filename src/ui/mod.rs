@@ -43,6 +43,8 @@ const MIN_SIZE: (f32, f32) = (660.0, 430.0);
 const CARET_TIMER: usize = 1;
 /// Waits until the user stops changing options.
 const GUESS_TIMER: usize = 2;
+/// Shows the name of a button after the mouse rests on it.
+const TIP_TIMER: usize = 3;
 /// Sent by the worker thread. `lparam` owns a boxed `Event`.
 const WM_FILE_DONE: u32 = WM_APP + 1;
 /// Sent by the worker thread. `wparam` is the progress in 1/1000.
@@ -260,7 +262,10 @@ pub fn run(mode: Mode) -> Result<()> {
             ui.state.setup.as_ref().is_some_and(done)
         });
         if delete == Some(true) {
-            setup::delete_program();
+            if let Some(file) = setup::delete_program() {
+                let text = format!("Windows cannot delete the program while it is open. Delete this file yourself:\n\n{}", file.display());
+                MessageBoxW(None, &HSTRING::from(text), w!("Morphite"), MB_OK | MB_ICONINFORMATION);
+            }
         }
         // Dropped here, so that Direct2D closes before COM does.
         UI.with(|u| *u.borrow_mut() = None);
@@ -624,6 +629,12 @@ impl Ui {
             return;
         }
         self.hover[window] = hit;
+        self.hide_tip();
+        if self.drag.is_none() && view::tip_text(&self.state, hit).is_some() {
+            unsafe {
+                SetTimer(Some(self.main), TIP_TIMER, 500, None);
+            }
+        }
         if let Hit::Row(i) | Hit::Star(i) = hit {
             self.state.edit_menu(|m| m.selected = i);
         }
@@ -636,6 +647,13 @@ impl Ui {
                 ..Default::default()
             };
             let _ = TrackMouseEvent(&mut track);
+        }
+    }
+
+    fn hide_tip(&mut self) {
+        self.state.tip = false;
+        unsafe {
+            let _ = KillTimer(Some(self.main), TIP_TIMER);
         }
     }
 
@@ -1054,7 +1072,7 @@ impl Ui {
             }
             Knob::Option(control) => {
                 let (low, high) = control.limits();
-                let zero = whole == 0.0 && (control == Control::Quality || s.stops(control).contains(&0));
+                let zero = whole == 0.0 && s.stops(control).contains(&0);
                 s.options.set(control, if zero { 0 } else { (whole as u32).clamp(low, high) });
                 // More than the file has means the original.
                 s.options.set(control, s.value(control));
@@ -1106,7 +1124,8 @@ impl Ui {
                 }
                 let w = client.right as f32 / scale(self.main);
                 s.held = Some((knob, 0.0));
-                return s.settings.set_num(Num::SideWidth, (if right { w - x } else { x }).round() as i32);
+                let (num, wide) = if right { (Num::PanelWidth, w - x) } else { (Num::SideWidth, x) };
+                return s.settings.set_num(num, wide.round() as i32);
             }
             _ => {}
         }
@@ -1133,7 +1152,7 @@ impl Ui {
                 let end = s.held_end;
                 self.set_end(end, place);
             }
-            Knob::Option(Control::Quality) => s.options.quality = quality_at(part),
+            Knob::Option(Control::Quality) => s.options.set(Control::Quality, quality_at(part)),
             Knob::Option(control) => {
                 let stops = s.stops(control);
                 if stops.is_empty() {
@@ -1168,12 +1187,13 @@ impl Ui {
         if matches!(knob, Knob::Option(_)) && self.state.running.is_some() {
             return;
         }
-        if let Knob::Edge(_) = knob {
+        if let Knob::Edge(right) = knob {
             let now = std::time::Instant::now();
             let wait = unsafe { GetDoubleClickTime() } as u128;
             if self.edge_click.replace(now).is_some_and(|last| (now - last).as_millis() < wait) {
                 self.edge_click = None;
-                self.state.settings.set_num(Num::SideWidth, Settings::default().num(Num::SideWidth));
+                let num = if right { Num::PanelWidth } else { Num::SideWidth };
+                self.state.settings.set_num(num, Settings::default().num(num));
                 self.save_settings();
                 return self.redraw();
             }
@@ -1205,6 +1225,7 @@ impl Ui {
 
     fn click(&mut self, window: usize, hit: Hit) -> Option<Later> {
         let open = self.state.menu.as_ref().map(|m| m.kind);
+        self.hide_tip();
         if window == 0 {
             self.hide_menu();
         }
@@ -1223,6 +1244,12 @@ impl Ui {
             Hit::Source | Hit::Target | Hit::Fonts => {}
             Hit::Settings(page) => self.open_page(page),
             Hit::CloseSettings => self.state.page = None,
+            Hit::Preset(preset) => {
+                if self.state.running.is_none() && self.state.preset() != Some(preset) {
+                    self.state.options.choose(preset);
+                    self.options_changed();
+                }
+            }
             Hit::Modal | Hit::Look => {}
             Hit::File(i) => self.select_file(i),
             Hit::Edit(knob, end) => self.start_edit(knob, end),
@@ -2064,6 +2091,14 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                     } else {
                         let _ = KillTimer(Some(hwnd), CARET_TIMER);
                     }
+                });
+                return LRESULT(0);
+            }
+            WM_TIMER if wparam.0 == TIP_TIMER => {
+                with(|ui| {
+                    ui.hide_tip();
+                    ui.state.tip = true;
+                    ui.redraw();
                 });
                 return LRESULT(0);
             }
