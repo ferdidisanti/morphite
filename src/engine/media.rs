@@ -229,6 +229,9 @@ fn run(job: &Job, seconds: f64, args: &[String], out: &Path) -> Res<()> {
         }
     }
     cmd.arg(out);
+    if job.edits.is_some_and(|e| e.filter.contains(super::bulk::MARK)) {
+        cmd.current_dir(&job.work);
+    }
     let progress = job.progress;
     process::run(job, &mut cmd, |line| {
         if let Some(us) = line.strip_prefix("out_time_us=").and_then(|v| v.parse::<f64>().ok())
@@ -531,6 +534,7 @@ impl Wish {
         if let Some(scale) = user_scale(job.options, size) {
             filter.push(scale);
         }
+        filter.extend(job.edits.map(|e| e.filter.clone()).filter(|f| !f.is_empty()));
         let rate = quality_rate(job, job.quality());
         let sounds = || p.streams.iter().filter(|s| s.kind == Kind::Audio);
         let large = |s: &Stream| is_lossless_audio(&s.codec) || bit_rate(&s.line).is_some_and(|r| r > 200);
@@ -925,10 +929,11 @@ pub fn animation(job: &Job) -> Res<Option<String>> {
         _ => job.quality(),
     };
     let write = |side: u32| {
-        let scale = if side < full { format!("{},", longest(side)) } else { String::new() };
+        let edits = job.edits.map(|e| e.filter.clone()).filter(|f| !f.is_empty());
+        let scale = if side < full { format!("{},", longest(side)) } else { edits.map_or(String::new(), |e| e + ",") };
         let mut a = input(job.src);
-        if side < full && matches!(job.to.id, "png" | "webp") {
-            a.extend(["-vf".into(), longest(side)]);
+        if !scale.is_empty() && matches!(job.to.id, "png" | "webp") {
+            a.extend(["-vf".into(), scale.trim_end_matches(',').into()]);
         }
         a.extend(match job.to.id {
             "png" => strings(&["-f", "apng", "-plays", "0"]),
@@ -1038,7 +1043,7 @@ mod tests {
 
     #[test]
     fn shares_of_joined_clips() {
-        let clip = |len| Clip { start: 0.0, len, cut: false, gain: 0.0, speed: 1.0, loud: 1.0, goes_on: false };
+        let clip = |len| Clip { start: 0.0, len, cut: false, gain: 0.0, speed: 1.0, loud: 1.0, goes_on: false, rise: 0.0, fall: 0.0 };
         let clips = [clip(4.0), clip(4.0)];
         let (over, none) = ([2.0], [0.0]);
         let (starts, end) = timeline(&clips, &over);
@@ -1141,9 +1146,25 @@ struct Clip {
     loud: f64,
     /// The next clip shows what follows in the same file, so no fade goes between them.
     goes_on: bool,
+    /// The seconds that the sound of this clip fades in and out.
+    rise: f64,
+    fall: f64,
 }
 
 impl Clip {
+    /// The fades of the sound that the user gave this clip.
+    fn swell(&self) -> Vec<String> {
+        let mut all = vec![];
+        let (rise, fall) = (self.rise.min(self.len), self.fall.min(self.len));
+        if rise > 0.0 {
+            all.push(format!("afade=t=in:d={rise:.3}"));
+        }
+        if fall > 0.0 {
+            all.push(format!("afade=t=out:st={:.3}:d={fall:.3}", self.len - fall));
+        }
+        all
+    }
+
     fn input(&self, path: &Path) -> Vec<String> {
         let mut a = vec![];
         if self.cut {
@@ -1187,7 +1208,7 @@ fn clips(items: &[Item], probes: &[Probe]) -> Res<Vec<Clip>> {
     let clip = |(i, p): (&Item, &Probe)| {
         let (start, end) = time_part(&i.part, p.seconds).map_err(|e| format!("{}: {e}", i.name()))?;
         let speed = i.touch.speed.clamp(10, 1000) as f64 / 100.0;
-        Ok(Clip { start, len: (end - start) / speed, cut: start > 0.0 || end < p.seconds - 0.05, gain: 0.0, speed, loud: i.touch.volume.max(0) as f64 / 100.0, goes_on: false })
+        Ok(Clip { start, len: (end - start) / speed, cut: start > 0.0 || end < p.seconds - 0.05, gain: 0.0, speed, loud: i.touch.volume.max(0) as f64 / 100.0, goes_on: false, rise: i.touch.rise.max(0) as f64 / 10.0, fall: i.touch.fall.max(0) as f64 / 10.0 })
     };
     let mut all = items.iter().zip(probes).map(clip).collect::<Res<Vec<_>>>()?;
     link(items, &mut all);
@@ -1263,7 +1284,7 @@ fn heard(item: &Item, clip: &mut Clip, level: bool, trim: bool, s: &Settings, ca
     }
     let from = crate::formats::detect(&item.path).ok_or("Unknown file type")?;
     let options = super::Options::default();
-    let job = Job { src: &item.path, from, to: from, stem: String::new(), work: PathBuf::new(), settings: s, options: &options, cancel, progress: &|_| {} };
+    let job = Job { src: &item.path, from, to: from, stem: String::new(), work: PathBuf::new(), settings: s, options: &options, edits: None, cancel, progress: &|_| {} };
     listen(&job, &item.path, clip, level, trim)?;
     let mut all = known();
     if all.len() >= 500 {
@@ -1421,10 +1442,47 @@ impl Fill {
     }
 }
 
+/// Where a picture with its own size and place goes in one direction of the frame:
+/// the first part of it that shows, how much of it shows, and the start and the length in the frame.
+/// `long` is the length of the whole picture. At -100 and 100 it touches an end of the frame.
+fn placed(long: f64, frame: u32, at: i32) -> (f64, f64, u32, u32) {
+    let room = frame as f64 - long;
+    let start = room / 2.0 + room.abs() / 2.0 * at.clamp(-100, 100) as f64 / 100.0;
+    let (a, b) = (start.max(0.0), (start + long).min(frame as f64));
+    // Video pixels share their colors in pairs.
+    let even = |v: f64| (v / 2.0).round() as u32 * 2;
+    let first = even(a).min(frame.saturating_sub(2));
+    ((a - start) / long, ((b - a) / long).min(1.0), first, even(b - a).clamp(2, frame - first))
+}
+
 /// The filters that put a video of any shape into the frame, from the label `[from]` to `[to]`.
-fn fill_frame(from: &str, to: &str, size: (u32, u32), frame: (u32, u32), fill: Fill) -> String {
+fn fill_frame(from: &str, to: &str, size: (u32, u32), frame: (u32, u32), fill: Fill, touch: &Touch) -> String {
     let (w, h) = frame;
-    let alike = (size.0 as f64 / size.1.max(1) as f64 * h as f64 / w as f64 - 1.0).abs() < 0.01;
+    let ratio = size.0 as f64 / size.1.max(1) as f64;
+    let alike = (ratio * h as f64 / w as f64 - 1.0).abs() < 0.01;
+    if (touch.zoom, touch.x, touch.y) != (100, 0, 0) {
+        let zoom = touch.zoom.clamp(10, 1000) as f64 / 100.0;
+        let (wide, high) = if alike {
+            (w as f64, h as f64)
+        } else if (ratio > w as f64 / h as f64) == (fill.way == 2) {
+            (h as f64 * ratio, h as f64)
+        } else {
+            (w as f64, w as f64 / ratio)
+        };
+        let ((x, pw, dx, dw), (y, ph, dy, dh)) = (placed(wide * zoom, w, touch.x), placed(high * zoom, h, touch.y));
+        // Only the part that shows gets scaled, so a large zoom takes no more time.
+        let part = format!("crop=iw*{pw:.6}:ih*{ph:.6}:iw*{x:.6}:ih*{y:.6},scale={dw}:{dh}:flags=lanczos,setsar=1");
+        if fill.way != 1 || (dw, dh) == (w, h) {
+            return format!("[{from}]{part},pad={w}:{h}:{dx}:{dy}:color=0x{:06X},setsar=1[{to}];", fill.color);
+        }
+        let small = |v: u32| (v / 16 * 2).max(2);
+        let (sw, sh) = (small(w), small(h));
+        return format!(
+            "[{from}]split[{to}b][{to}f];\
+             [{to}b]scale={sw}:{sh}:force_original_aspect_ratio=increase,crop={sw}:{sh},gblur=sigma=5,scale={w}:{h},setsar=1[{to}c];\
+             [{to}f]{part}[{to}g];[{to}c][{to}g]overlay={dx}:{dy},setsar=1[{to}];"
+        );
+    }
     match fill.way {
         _ if alike => format!("[{from}]scale={w}:{h}:flags=lanczos,setsar=1[{to}];"),
         1 => {
@@ -1465,7 +1523,7 @@ fn look_filter(item: &Item) -> String {
 /// The starts of the clips in a merged video and its length. The window uses this for its timeline.
 /// Each clip has its length, and says if the next one goes on from it.
 pub fn clip_times(parts: &[(f64, bool)], s: &Settings) -> (Vec<f64>, f64) {
-    let clips: Vec<Clip> = parts.iter().map(|(len, goes_on)| Clip { start: 0.0, len: *len, cut: false, gain: 0.0, speed: 1.0, loud: 1.0, goes_on: *goes_on }).collect();
+    let clips: Vec<Clip> = parts.iter().map(|(len, goes_on)| Clip { start: 0.0, len: *len, cut: false, gain: 0.0, speed: 1.0, loud: 1.0, goes_on: *goes_on, rise: 0.0, fall: 0.0 }).collect();
     let over = if s.num(Num::MergeJoin) == 1 { overlaps(&clips, s.seconds(Num::MergeCross)) } else { vec![] };
     timeline(&clips, &over)
 }
@@ -1476,6 +1534,13 @@ pub fn still(path: &Path, second: f64, height: u32) -> Option<image::DynamicImag
     cmd.args(["-v", "error", "-ss", &format!("{second:.3}")]).args(input(path));
     cmd.args(["-map", "0:v:0", "-frames:v", "1", "-vf", &format!("scale=-2:{height}"), "-f", "image2pipe", "-c:v", "bmp", "-"]);
     image::load_from_memory(&process::output(&mut cmd)?.0).ok()
+}
+
+/// The color matrix of a video that gets this height, and true if it has more than 8 bits.
+pub fn color_of(path: &Path, height: u32) -> (&'static str, bool) {
+    let line = probe_file(path).ok().and_then(|p| Some(p.video()?.line.clone())).unwrap_or_default();
+    let deep = ["p10", "p12", "p16", "p010"].iter().any(|t| line.contains(t));
+    (matrix(&line, height), deep)
 }
 
 /// The color matrix that a player expects from this video.
@@ -1702,7 +1767,7 @@ fn merged_frame(item: &Item, second: f64, size: (u32, u32), frame: (u32, u32), f
     let small = |v: u32| ((v as f64 * k).round() as u32).max(2);
     let mut cmd = process::command(process::ffmpeg()?);
     cmd.args(["-v", "error", "-ss", &format!("{second:.3}")]).args(input(&item.path));
-    let graph = format!("[0:v:0]{}null[t];{}[s]scale={}:{}:flags=lanczos[o]", look_filter(item), fill_frame("t", "s", size, frame, fill), small(frame.0), small(frame.1));
+    let graph = format!("[0:v:0]{}null[t];{}[s]scale={}:{}:flags=lanczos[o]", look_filter(item), fill_frame("t", "s", size, frame, fill, &item.touch), small(frame.0), small(frame.1));
     cmd.args(["-filter_complex", &graph, "-map", "[o]", "-frames:v", "1", "-f", "image2pipe", "-c:v", "bmp", "-"]);
     image::load_from_memory(&process::output(&mut cmd)?.0).ok()
 }
@@ -1819,7 +1884,7 @@ fn makers(path: &Path, p: &Probe, plan: &super::Plan, reached: Option<u32>, star
     if plan.to.is_none() && from.family == Family::Audio {
         options.kbps = if options.limit_bytes() > 0 { 0 } else { super::options::sound_rate(options.quality) };
     }
-    let job = Job { src: path, from, to, stem: String::new(), work: PathBuf::new(), settings: &plan.settings, options: &options, cancel, progress: &nothing };
+    let job = Job { src: path, from, to, stem: String::new(), work: PathBuf::new(), settings: &plan.settings, options: &options, edits: None, cancel, progress: &nothing };
     let first = |kind: Kind| p.streams.iter().find(|s| s.kind == kind);
     let args = |codec: Vec<String>, map: usize, form: &str| {
         let mut a = vec!["-ss".to_string(), format!("{start:.3}"), "-t".into(), format!("{seconds:.3}")];
@@ -1971,6 +2036,9 @@ fn merged_film(items: &[Item], s: &Settings, from: f64, seconds: f64, limit: u32
         if half > 0.0 && i + 1 < clips.len() && !clips[i].goes_on {
             all.push(format!("{name}=t=out:st={:.3}:d={half:.3}", clips[i].len - half));
         }
+        if name == "afade" {
+            all.extend(clips[i].swell());
+        }
         all.join(",")
     };
     let comma = |f: String| if f.is_empty() { f } else { format!(",{f}") };
@@ -2007,7 +2075,7 @@ fn merged_film(items: &[Item], s: &Settings, from: f64, seconds: f64, limit: u32
         let mut graph = String::new();
         for (k, (i, skip)) in live.iter().enumerate() {
             graph += &format!("[{k}:v:0]{}null[t{k}];", look_filter(&items[*i]));
-            graph += &fill_frame(&format!("t{k}"), &format!("s{k}"), sizes[*i], size, Fill::new(s));
+            graph += &fill_frame(&format!("t{k}"), &format!("s{k}"), sizes[*i], size, Fill::new(s), &items[*i].touch);
             let len = clips[*i].len - skip;
             let (dips, pace) = (comma(shifted(false, *skip, &dips("fade", *i))), clips[*i].pace());
             graph += &format!("[s{k}]{pace}fps={fps}:start_time=0,tpad=stop=-1:stop_mode=clone,trim=duration={len:.3},setpts=PTS-STARTPTS,settb=AVTB,format=yuv420p{dips}[v{k}];");
@@ -2138,7 +2206,7 @@ pub fn merge_video(job: &Job, items: &[Item]) -> Res<Option<String>> {
         // Every clip gets the exact length that the sound and the fades count with.
         let exact = if clip.len > 0.0 { format!("tpad=stop=-1:stop_mode=clone,trim=duration={:.3},setpts=PTS-STARTPTS,", clip.len) } else { String::new() };
         graph += &format!("[{i}:v:0]{turn}null[t{i}];");
-        graph += &fill_frame(&format!("t{i}"), &format!("s{i}"), sizes[i], (w, h), Fill::new(s));
+        graph += &fill_frame(&format!("t{i}"), &format!("s{i}"), sizes[i], (w, h), Fill::new(s), &items[i].touch);
         // Through black, each clip fades on its own and none overlap.
         let half = if join == 2 { (cross / 2.0).min(clip.len / 2.0) } else { 0.0 };
         let dip = |name: &str| {
@@ -2148,6 +2216,9 @@ pub fn merge_video(job: &Job, items: &[Item]) -> Res<Option<String>> {
             }
             if half > 0.0 && i + 1 < items.len() && !clip.goes_on {
                 f += &format!(",{name}=t=out:st={:.3}:d={half:.3}", clip.len - half);
+            }
+            if name == "afade" {
+                clip.swell().iter().for_each(|s| f += &format!(",{s}"));
             }
             f
         };
@@ -2358,6 +2429,17 @@ mod merge_tests {
     }
 
     #[test]
+    fn a_picture_with_its_own_size_and_place() {
+        // As large as the frame, half as large, and twice as large at each end.
+        assert_eq!(placed(100.0, 100, 50), (0.0, 1.0, 0, 100));
+        assert_eq!(placed(50.0, 100, 0), (0.0, 1.0, 26, 50));
+        assert_eq!(placed(50.0, 100, 100), (0.0, 1.0, 50, 50));
+        assert_eq!(placed(200.0, 100, 0), (0.25, 0.5, 0, 100));
+        assert_eq!(placed(200.0, 100, 100), (0.0, 0.5, 0, 100));
+        assert_eq!(placed(200.0, 100, -100), (0.5, 0.5, 0, 100));
+    }
+
+    #[test]
     fn frames() {
         let sizes = [(640, 360), (1920, 1080), (719, 1279)];
         assert_eq!(frame_size(&sizes, 0, 0), (640, 360));
@@ -2375,7 +2457,7 @@ mod merge_tests {
 
     #[test]
     fn playback_starts_inside_the_merge() {
-        let clip = |len| Clip { start: 0.0, len, cut: false, gain: 0.0, speed: 1.0, loud: 1.0, goes_on: false };
+        let clip = |len| Clip { start: 0.0, len, cut: false, gain: 0.0, speed: 1.0, loud: 1.0, goes_on: false, rise: 0.0, fall: 0.0 };
         let clips = [clip(10.0), clip(8.0), clip(6.0)];
         let starts = [0.0, 9.0, 16.0];
         let over = [1.0, 1.0];
@@ -2391,7 +2473,7 @@ mod merge_tests {
 
     #[test]
     fn overlaps_shorten_the_file() {
-        let clip = |len| Clip { start: 0.0, len, cut: false, gain: 0.0, speed: 1.0, loud: 1.0, goes_on: false };
+        let clip = |len| Clip { start: 0.0, len, cut: false, gain: 0.0, speed: 1.0, loud: 1.0, goes_on: false, rise: 0.0, fall: 0.0 };
         let clips = [clip(10.0), clip(1.0), clip(8.0)];
         let over = overlaps(&clips, 2.0);
         assert_eq!(over, [0.5, 0.5]);

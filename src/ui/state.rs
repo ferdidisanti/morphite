@@ -13,7 +13,7 @@ use crate::engine::{media, pages};
 use crate::engine::{engines, engines_for, find_engines};
 use crate::formats::{Cat, FORMATS, Family, Fmt, Quality, can_convert, can_shrink, detect, quality};
 use crate::keys::Action;
-use crate::settings::{Flag, MAX_RECENT, Num, Paint, Preset, Recent, Settings, Tool, load_recent, save_recent};
+use crate::settings::{Flag, MAX_RECENT, Num, Paint, Preset, Recent, Settings, Text, Tool, load_recent, save_recent};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -34,6 +34,14 @@ pub enum Hit {
     Group(Group),
     /// Shows the file as it is (false) or as it becomes (true).
     ShowResult(bool),
+    /// Opens a tab of Bulk edit.
+    BulkTab(usize),
+    /// Adds a part such as `{number}` to the names.
+    Token(&'static str),
+    /// Chooses the picture of the watermark.
+    PickLogo,
+    /// Gives renamed files their old names back.
+    UndoRename,
     /// Takes the files of one tool off the recent list.
     ClearTool(Tool),
     /// Opens a page of the settings.
@@ -140,17 +148,14 @@ pub enum Group {
     InkColor,
     InkLook,
     Backdrop,
-    /// In the editor of a video: the options of a clip, and the time of a drawing.
-    ClipTime,
-    ClipPicture,
-    ClipSound,
-    InkTime,
 }
 
 /// What a slider changes.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Knob {
     Num(Num),
+    /// A text of Bulk edit.
+    Text(Text),
     Option(Control),
     /// The page or the second in the preview.
     Place,
@@ -176,8 +181,9 @@ pub enum Knob {
     Preset(usize),
     /// The papers. The mouse takes one.
     Paper,
-    /// The timeline of a video.
+    /// The timeline of a video, and how much of the video it shows.
     Track,
+    TrackZoom,
     /// The inner edge of a sidebar. True for the right one.
     Edge(bool),
 }
@@ -198,6 +204,7 @@ pub fn fold_flag(tool: Tool) -> Flag {
         Tool::Convert => Flag::FoldConvert,
         Tool::Compress => Flag::FoldCompress,
         Tool::Merge => Flag::FoldMerge,
+        Tool::Bulk => Flag::FoldBulk,
     }
 }
 
@@ -607,6 +614,13 @@ pub struct State {
     /// The loudness of a sound over time, for the preview.
     pub wave: Option<(PathBuf, Vec<f32>)>,
     pub before: Option<Loaded>,
+    /// The options that `before` shows. Only Bulk edit has them.
+    pub look: Option<Box<Settings>>,
+    /// The open tab of Bulk edit.
+    pub bulk_tab: usize,
+    pub named: Option<super::bulk::Named>,
+    /// The last renamed files: the old and the new path.
+    pub renamed: Vec<(PathBuf, PathBuf)>,
     pub after: Option<Loaded>,
     /// Before and after, only while the user looks closely.
     pub full: [Option<Full>; 2],
@@ -854,6 +868,10 @@ impl State {
             name: String::new(),
             parts: HashMap::new(),
             draft: None,
+            look: None,
+            bulk_tab: 0,
+            named: None,
+            renamed: vec![],
             leaves: HashMap::new(),
             leaf_wants: [vec![], vec![]],
             sharp: HashMap::new(),
@@ -1036,6 +1054,10 @@ impl State {
 
     pub fn merge(&self) -> bool {
         self.tool == Tool::Merge
+    }
+
+    pub fn bulk(&self) -> bool {
+        self.tool == Tool::Bulk
     }
 
     /// What Merge makes of the files. The first file decides it.
@@ -1291,6 +1313,7 @@ impl State {
                 Tool::Convert => "cannot be converted",
                 Tool::Compress => "cannot get smaller in the same format",
                 Tool::Merge => "cannot be merged",
+                Tool::Bulk => "cannot be edited",
             };
             self.status = Status::Failed(match other.len() {
                 1 => format!("1 file left out, because it {why}"),
@@ -1303,10 +1326,15 @@ impl State {
     /// True if the open tool can do something with this file.
     fn accepts(&self, file: &Path) -> bool {
         let e = &engines_for(&self.settings);
+        if self.bulk() {
+            // Every file can get a new name.
+            return !file.is_dir();
+        }
         detect(file).is_some_and(|src| match self.tool {
             Tool::Convert => FORMATS.iter().any(|dst| can_convert(src, dst, e)),
             Tool::Compress => can_shrink(src, e),
             Tool::Merge => merge::kind(src, e).is_some(),
+            Tool::Bulk => true,
         })
     }
 
@@ -1345,6 +1373,11 @@ impl State {
 
     pub fn can_start(&self) -> bool {
         let enough = if self.merge() { self.files.len() >= 2 || self.files.len() == 1 && self.edited() } else { !self.files.is_empty() };
+        if self.bulk() {
+            // Renamed files would get their new names twice.
+            let again = self.settings.on(Flag::BulkRename) && self.last.is_some();
+            return self.running.is_none() && enough && !again && crate::engine::bulk::active(&self.settings);
+        }
         self.running.is_none() && enough && (self.compress() || self.target.is_some())
     }
 
@@ -1361,6 +1394,7 @@ impl State {
             other_kind = before - self.files.len();
         }
         self.left_out.clear();
+        self.renamed.clear();
         self.sizes = self.files.iter().map(|f| std::fs::metadata(f).map_or(0, |m| m.len())).collect();
         self.marks = vec![Mark::Waiting; self.files.len()];
         self.made = vec![None; self.files.len()];
@@ -1397,11 +1431,12 @@ impl State {
             (true, _) if self.compress() => {
                 Status::Failed("These files cannot get smaller in the same format. Use Convert for them".into())
             }
+            (true, _) if self.bulk() => Status::Failed("Add files, not folders".into()),
             (true, 1) => Status::Failed("This file type is not supported".into()),
             (true, _) => Status::Failed("These file types are not supported".into()),
             (false, n) => Status::Failed(format!("{n} unsupported file{} left out", if n == 1 { "" } else { "s" })),
         };
-        if !self.compress() && self.target.is_some_and(|t| !self.fits(t)) {
+        if !self.compress() && !self.bulk() && self.target.is_some_and(|t| !self.fits(t)) {
             self.target = None;
         }
         if let Some(kind) = kind.filter(|_| self.merge() && self.target.is_none()) {
@@ -1452,7 +1487,7 @@ impl State {
 
     /// The sliders of the right sidebar. One that cannot change anything comes with the reason.
     pub fn sliders(&self) -> Vec<(Control, Option<String>)> {
-        if self.merge() {
+        if self.merge() || self.bulk() {
             return vec![];
         }
         if self.compress() {
@@ -1523,7 +1558,8 @@ impl State {
 
     /// The seconds that the preview can play, or 0.
     pub fn play_length(&self) -> f64 {
-        if self.in_pages() {
+        // The player shows a file without the changes of Bulk edit.
+        if self.in_pages() || self.bulk() {
             return 0.0;
         }
         let seconds = if let Some((_, end)) = self.film().then(|| self.tracks()).flatten() {
@@ -1581,6 +1617,9 @@ impl State {
         if self.merge() {
             return self.merge_kind().is_some_and(|k| super::merge::changed(self, k));
         }
+        if self.bulk() {
+            return self.bulk_changed();
+        }
         let (controls, nums) = self.own_changes();
         !self.files.is_empty() && !(controls.is_empty() && nums.is_empty())
     }
@@ -1590,6 +1629,9 @@ impl State {
         if self.merge() {
             super::merge::reset(self);
             return self.outdate();
+        }
+        if self.bulk() {
+            return self.reset_bulk();
         }
         let (controls, nums) = self.own_changes();
         let (first, start) = (Options::default(), Settings::default());
@@ -1682,8 +1724,8 @@ impl State {
 
     /// True if there is a picture of the result, or if one is on its way.
     pub fn can_compare(&self) -> bool {
-        // The preview of a merge shows the new file alone.
-        if self.merge() {
+        // The previews of Merge and Bulk edit show the new file alone.
+        if self.merge() || self.bulk() {
             return false;
         }
         let image = |f: Option<Fmt>| f.is_some_and(|f| f.family == Family::Image);
@@ -1950,6 +1992,7 @@ impl State {
     fn allowed(&self, kind: MenuKind, fmt: Fmt) -> bool {
         let e = &engines_for(&self.settings);
         match kind {
+            MenuKind::Source if self.bulk() => true,
             MenuKind::Source if self.compress() => can_shrink(fmt, e),
             MenuKind::Source if self.merge() => {
                 merge::kind(fmt, e).is_some_and(|k| self.merge_kind().is_none_or(|m| m == k))
@@ -2059,9 +2102,14 @@ impl State {
             Status::Failed(if bad == 1 && ok == 0 { first.clone() } else { format!("{bad} failed, {ok} saved. {first}") })
         } else if self.compress() {
             Status::Done(self.compressed())
+        } else if self.bulk() && ok == 0 {
+            Status::Done("Nothing changed. These files are not pictures or videos".into())
+        } else if self.bulk() && self.settings.on(Flag::BulkRename) {
+            Status::Done(format!("{ok} file{} renamed", plural(ok)))
         } else {
             self.notes.dedup();
-            let note = if self.notes.len() == 1 { format!(". {}", self.notes[0]) } else { String::new() };
+            // One note for many files of different kinds would say something wrong about most of them.
+            let note = if self.notes.len() == 1 && !(self.bulk() && ok > 1) { format!(". {}", self.notes[0]) } else { String::new() };
             Status::Done(format!("{ok} file{} saved{note}", plural(ok)))
         };
     }

@@ -8,7 +8,7 @@ use crate::engine::media::{FRAMES, RATES, SHAPES};
 use crate::engine::merge::Kind;
 use crate::engine::options::{Control, Options, goal_text};
 use crate::formats::by_name;
-use crate::settings::{Flag, Num, Paint, Preset, SECONDS, Settings, Tool};
+use crate::settings::{Flag, Num, Paint, Preset, SECONDS, Settings, Text, Tool};
 
 /// What a button of the menu does. The number is the place in `Settings::presets`.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -39,6 +39,7 @@ struct Parts {
     nums: &'static [Num],
     flags: &'static [Flag],
     paints: &'static [Paint],
+    texts: &'static [Text],
 }
 
 fn parts(scope: &str) -> Parts {
@@ -55,30 +56,42 @@ fn parts(scope: &str) -> Parts {
             nums: &[Num::ConvertBy, Num::SideBy],
             flags: &[Flag::Strip],
             paints: &[],
+            texts: &[],
         },
         "compress" => Parts {
             controls: &[("goal", Control::Goal), ("side", Control::Side), ("fps", Control::Fps), ("kbps", Control::Kbps)],
             nums: &[Num::Quality, Num::CompressBy, Num::JpgMethod, Num::PngMethod, Num::WebpMethod, Num::VideoCodec, Num::SideBy],
             flags: &[Flag::Strip],
             paints: &[],
+            texts: &[],
+        },
+        "bulk" => Parts {
+            controls: &[],
+            nums: &super::bulk::NUMS,
+            flags: &[Flag::BulkGrow, Flag::BulkTile, Flag::BulkRename, Flag::Strip],
+            paints: &[Paint::Mark],
+            texts: &super::bulk::TEXTS,
         },
         "merge_pages" => Parts {
             controls: &[],
             nums: &[Num::MergePaper, Num::MergeTurn, Num::MergeMargin, Num::MergeSheet, Num::MergeNumbers],
             flags: &[Flag::Strip],
             paints: &[Paint::Page],
+            texts: &[],
         },
         "merge_video" => Parts {
             controls: &[],
             nums: &[Num::MergeFrame, Num::MergeShape, Num::MergeFps, Num::MergeFill, Num::MergeQuality, Num::MergeJoin, Num::MergeCross, Num::MergeFade],
             flags: &[Flag::MergeLevel, Flag::MergeMute, Flag::MergeChapters, Flag::Strip],
             paints: &[Paint::Bars],
+            texts: &[],
         },
         _ => Parts {
             controls: &[],
             nums: &[Num::MergeSound, Num::MergeSoundJoin, Num::MergeSoundCross, Num::MergeFade],
             flags: &[Flag::MergeLevel, Flag::MergeTrim, Flag::MergeChapters, Flag::Strip],
             paints: &[],
+            texts: &[],
         },
     }
 }
@@ -91,6 +104,7 @@ fn values(scope: &str, to: Option<&str>, options: &Options, set: &Settings) -> V
     all.extend(own.nums.iter().map(|n| (n.range().key.to_string(), set.num(*n).to_string())));
     all.extend(own.flags.iter().map(|f| (f.key().to_string(), (set.on(*f) as u8).to_string())));
     all.extend(own.paints.iter().map(|p| (p.key().to_string(), format!("{:06X}", set.paint(*p)))));
+    all.extend(own.texts.iter().map(|t| (t.key().to_string(), set.text(*t).to_string())));
     all
 }
 
@@ -104,6 +118,7 @@ impl State {
         Some(match self.tool {
             Tool::Convert => "convert",
             Tool::Compress => "compress",
+            Tool::Bulk => "bulk",
             Tool::Merge => match self.merge_kind()? {
                 Kind::Pages => "merge_pages",
                 Kind::Video => "merge_video",
@@ -122,7 +137,7 @@ impl State {
     fn preset_now(&self) -> Option<Preset> {
         let scope = self.preset_scope()?;
         let to = match self.tool {
-            Tool::Compress => None,
+            Tool::Compress | Tool::Bulk => None,
             _ => Some(self.target?.id),
         };
         let mut options = self.options;
@@ -210,6 +225,11 @@ impl State {
 
 /// What a preset changes, in a few words.
 fn words(p: &Preset) -> Vec<String> {
+    if p.scope == "bulk" {
+        let mut set = Settings::default();
+        p.values.iter().for_each(|(k, v)| _ = set.set_line(k, v));
+        return super::bulk::words(&set);
+    }
     let first = values(&p.scope, None, &Options::default(), &Settings::default());
     let get = |key: &str| find(&p.values, key).or(find(&first, key)).unwrap_or("");
     let num = |key: &str| get(key).parse::<i32>().unwrap_or(0);
