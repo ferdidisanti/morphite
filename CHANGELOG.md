@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.8.0
+
+### New: Compress
+
+Compress is a second tool in the sidebar. It makes files smaller and keeps their format.
+
+- It works with JPG, PNG, WebP, AVIF and GIF pictures, with videos, and with MP3, M4A, AAC, OGG, Opus and WMA sound. Mixed files work: each file keeps its own format.
+- Choose Quality or File size. Quality 75 is the first value, and lower numbers make smaller files. File size keeps each file under a limit such as 500 KB or 8 MB. You can type the unit: 300k or 2m.
+- The bar shows the size of all files before and after. Each file shows its own sizes, and the details sidebar compares the picture before and after.
+- A PNG keeps every pixel at the highest quality. Below that it keeps up to 256 colors, and plain areas keep their exact color.
+- HEVC videos stay HEVC. Large sound tracks in videos, such as FLAC, become AAC.
+- If the new file would not be smaller, Morphite keeps the original and saves nothing.
+- New files get "-small" in their name, such as photo-small.jpg.
+- Compress has its own settings page: the first quality, its own folder, the name, its own accent color, and a switch to start as soon as you add files. "Show Compress" in Settings, General hides it.
+- Alt+1 opens Convert and Alt+2 opens Compress.
+- From a terminal: `morphite --compress --under 500 photo.jpg`.
+
+Formats that always keep everything, such as BMP, WAV and FLAC, cannot get smaller in their own format. Convert can change them into a smaller format.
+
+### Update from 0.7.3
+
+Your settings stay. Close Morphite, then run the installer or replace the old `morphite.exe`.
+
+Not tested yet: real HEIC and camera RAW photos (only sample files with the same structure), PSD, RAR and password-protected files.
+
 ## 0.7.3
 
 ### New
