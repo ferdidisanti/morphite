@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.6.1
+
+### Changed
+
+- The "Lossless" and "Recommended" buttons are gone. The quality and bit rate sliders start at "Highest" and have a stop named "Balanced". It gives a smaller file without a visible or audible difference at normal use.
+- For pictures, Morphite measures the "Balanced" quality of the selected file in the background. The stop moves to that number after a few seconds.
+- GIF files from a video have a "Balanced" stop at 480 pixels and at 15 frames per second.
+- "Highest" is now the first choice for every format, including JPG, MP3 and WEBM. These files get larger than in 0.6.0. The Result section still says if a file is lossless.
+- In the command line, `--preset balanced` replaces `--preset recommended`. The old word still works. Without `--preset`, Morphite uses the highest quality.
+
+### Update from 0.6.0
+
+Your settings stay. Close Morphite, then run the installer or replace the old `morphite.exe`.
+
+Not tested yet: HEIC, camera RAW, PSD, RAR and password-protected files.
+
 ## 0.6.0
 
 Windows Defender flagged the 0.5.0 installer as a trojan. That was a false alarm, and this version changes the parts that caused it. Conversions now start lossless where the format can do that, and "Recommended" makes smaller files.
