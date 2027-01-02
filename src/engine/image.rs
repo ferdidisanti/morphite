@@ -1,6 +1,6 @@
 //! Image conversion. Uses the `image` crate first, then the Windows codecs, then FFmpeg.
 
-use super::{Job, Res, engines, err, media, meta, pdf, process};
+use super::{Job, Res, engines, err, media, meta, palette, pdf, process};
 use crate::formats::Family;
 use image::codecs::{bmp, gif, hdr, ico, openexr, png, qoi, tga, tiff, webp};
 use image::metadata::Orientation;
@@ -32,7 +32,11 @@ pub fn convert(job: &Job) -> Res<Option<String>> {
     }
     let kind = sniff(job.src);
     let animated = is_animated(job.src, kind);
-    if animated && engines().ffmpeg && matches!(job.to.id, "gif" | "webp" | "png" | "avif") {
+    if job.shrinks() && animated && !engines().ffmpeg {
+        return Err("Animations need FFmpeg".into());
+    }
+    let still_gif = job.shrinks() && job.to.id == "gif";
+    if (animated || still_gif) && engines().ffmpeg && matches!(job.to.id, "gif" | "webp" | "png" | "avif") {
         return media::animation(job);
     }
     if job.to.id == "pdf" {
@@ -435,7 +439,7 @@ pub fn shrink(img: DynamicImage, side: u32) -> DynamicImage {
 pub fn save_fitted(job: &Job, pic: &mut Pic, out: &Path) -> Res<()> {
     pic.img = shrink(std::mem::take(&mut pic.img), job.options.side);
     let limit = job.options.limit_bytes();
-    let lossy = matches!(job.to.id, "jpg" | "webp" | "avif");
+    let lossy = matches!(job.to.id, "jpg" | "webp" | "avif") || (job.shrinks() && job.to.id == "png");
     if limit == 0 {
         return save_as(job, pic, out, start_quality(job));
     }
@@ -447,22 +451,27 @@ pub fn save_fitted(job: &Job, pic: &mut Pic, out: &Path) -> Res<()> {
         save_as(job, &mut copy, out, quality)?;
         Ok(std::fs::metadata(out).map_or(0, |m| m.len()))
     };
-    let mut quality = start_quality(job);
+    let best = start_quality(job);
+    let mut quality = best;
     let mut size = write(quality, 0)?;
     if size <= limit {
         return Ok(());
     }
+    // The highest quality between `low`, which fits, and `best`.
+    let highest = |mut low: u32, side: u32| -> Res<()> {
+        let mut high = best.max(low + 1);
+        while high - low > 2 {
+            let middle = (low + high) / 2;
+            if write(middle, side)? <= limit { low = middle } else { high = middle }
+        }
+        write(low, side).map(|_| ())
+    };
     // Lower quality comes first, down to a level that still looks fine. Then the picture gets smaller.
     if lossy {
-        let (mut low, mut high) = (40, quality.max(41));
-        size = write(low, 0)?;
-        quality = low;
+        quality = 40;
+        size = write(quality, 0)?;
         if size <= limit {
-            while high - low > 2 {
-                let middle = (low + high) / 2;
-                if write(middle, 0)? <= limit { low = middle } else { high = middle }
-            }
-            return write(low, 0).map(|_| ());
+            return highest(quality, 0);
         }
     }
     let mut side = first.img.width().max(first.img.height());
@@ -470,19 +479,20 @@ pub fn save_fitted(job: &Job, pic: &mut Pic, out: &Path) -> Res<()> {
         side = (side as f64 * (limit as f64 / size.max(1) as f64).sqrt().min(1.0) * 0.96) as u32;
         size = write(quality, side.max(1))?;
         if size <= limit {
-            return Ok(());
+            // A file that is much smaller than the limit can keep more detail.
+            return if lossy && size < limit * 3 / 4 { highest(quality, side.max(1)) } else { Ok(()) };
         }
     }
-    Err(format!("Cannot make this picture smaller than {} MB", job.options.limit))
+    Err(format!("Cannot make this picture smaller than {}", job.options.limit_text()))
 }
 
 /// The quality to begin with.
 fn start_quality(job: &Job) -> u32 {
     match job.options.quality {
         // A size limit needs a lower quality anyway.
-        0 if job.to.id == "jpg" && job.options.limit > 0 => 92,
-        0 => 100,
-        q => q,
+        0 if job.shrinks() && job.to.id == "png" => 100,
+        0 if job.to.id == "jpg" && job.options.limit_bytes() > 0 => 92,
+        _ => job.quality(),
     }
 }
 
@@ -506,12 +516,22 @@ fn save_as(job: &Job, pic: &mut Pic, out: &Path, quality: u32) -> Res<()> {
             media::still_webp(job, &png, has_alpha, quality, out)?;
             return finish_webp(out, pic, (img.width(), img.height()), has_alpha).map_err(err("Cannot write the image"));
         }
+        let quality = if job.shrinks() { media::smaller(quality) } else { quality };
         return media::still_avif(job, &png, has_alpha, quality, out);
     }
 
     if to == "jpg" {
-        return write_jpeg(&to_8bit(flatten(img), true), pic, quality, out);
+        // Photos from a camera hold half the color detail, so keeping all of it would waste space.
+        let fine = quality >= if job.shrinks() { 90 } else { 60 };
+        return write_jpeg(&to_8bit(flatten(img), true), pic, quality, fine, out);
     }
+    let img = if to == "png" && quality < 100 && job.shrinks() {
+        let mut few = to_8bit(img, false).into_rgba8();
+        palette::reduce(&mut few, media::color_count(quality) as usize);
+        few.into()
+    } else {
+        img
+    };
     if to == "png"
         && let Some(bytes) = small_png(job, &img, pic)
     {
@@ -612,7 +632,7 @@ fn flatten_float(img: DynamicImage) -> DynamicImage {
 }
 
 /// Writes a JPG with Huffman tables made for this picture. They make the file smaller without any loss.
-fn write_jpeg(img: &DynamicImage, pic: &Pic, quality: u32, out: &Path) -> Res<()> {
+fn write_jpeg(img: &DynamicImage, pic: &Pic, quality: u32, fine: bool, out: &Path) -> Res<()> {
     use jpeg_encoder::{ColorType, Encoder, SamplingFactor};
     let bad = err::<jpeg_encoder::EncodingError>("Cannot write the image");
     let (Ok(w), Ok(h)) = (u16::try_from(img.width()), u16::try_from(img.height())) else {
@@ -623,7 +643,7 @@ fn write_jpeg(img: &DynamicImage, pic: &Pic, quality: u32, out: &Path) -> Res<()
     e.set_optimized_huffman_tables(true);
     e.set_progressive(true);
     // Half the color detail saves little in photos, and it harms drawings more than a lower quality does.
-    e.set_sampling_factor(if quality >= 60 { SamplingFactor::F_1_1 } else { SamplingFactor::F_2_2 });
+    e.set_sampling_factor(if fine { SamplingFactor::F_1_1 } else { SamplingFactor::F_2_2 });
     if let Some(exif) = &pic.exif {
         // A block that is too long for JPG is left out.
         let _ = e.add_app_segment(1, [b"Exif\0\0", exif.as_slice()].concat());
@@ -668,7 +688,11 @@ fn small_png(job: &Job, img: &DynamicImage, pic: &Pic) -> Option<Vec<u8>> {
         raw.add_png_chunk(*b"eXIf", exif.clone());
     }
     // A very large picture would take many seconds.
-    let level = if img.width() as u64 * img.height() as u64 > 30_000_000 { 0 } else { 1 };
+    let level = match img.width() as u64 * img.height() as u64 {
+        30_000_001.. => 0,
+        0..8_000_000 if job.shrinks() => 3,
+        _ => 1,
+    };
     let pool = rayon::ThreadPoolBuilder::new().num_threads(job.threads()).build().ok()?;
     pool.install(|| raw.create_optimized_png(&Options::from_preset(level))).ok()
 }

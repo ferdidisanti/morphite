@@ -148,16 +148,20 @@ fn media_or_pages(file: &Path, from: Fmt) -> Option<f64> {
 fn sample(file: &Path, plan: &Plan, look: u32, cancel: &AtomicBool, how: &mut Option<String>) -> Option<(f64, Option<Pixels>)> {
     let from = detect(file)?;
     let size = file.metadata().ok()?.len() as f64;
-    if from == plan.to {
+    if plan.to == Some(from) {
         return Some((0.0, None));
     }
+    let to = plan.to.unwrap_or(from);
     let work = make_work_dir(&std::env::temp_dir()).ok()?;
     let mut plan = plan.clone();
     plan.settings.out_dir = Some(work.0.clone());
     let mut run = |plan: &Plan| -> Option<(f64, Vec<PathBuf>)> {
         let super::Outcome { files: made, note } = convert(file, plan, cancel, &|_| {}).ok()?;
+        if made.is_empty() {
+            return Some((size, made));
+        }
         if how.is_none() {
-            *how = note.and_then(|n| match plan.to.family {
+            *how = note.and_then(|n| match to.family {
                 _ if n.contains("no quality loss") => Some("Copied".into()),
                 Family::Video => Some("Encoded again".into()),
                 _ => None,
@@ -165,11 +169,13 @@ fn sample(file: &Path, plan: &Plan, look: u32, cancel: &AtomicBool, how: &mut Op
         }
         Some((made.iter().filter_map(|f| f.metadata().ok()).map(|m| m.len() as f64).sum(), made))
     };
-    match (from.family, plan.to.family) {
+    match (from.family, to.family) {
         (Family::Image, Family::Image | Family::Pdf | Family::Video) | (Family::Table, _) => {
             let (bytes, made) = run(&plan)?;
-            let after = made.first().filter(|_| look > 0 && plan.to.family == Family::Image);
-            Some((bytes, after.and_then(|f| picture(f, look, 0.0))))
+            // A file that cannot get smaller stays as it is.
+            let after = made.first().map_or(file, PathBuf::as_path);
+            let shown = look > 0 && to.family == Family::Image;
+            Some((bytes, shown.then(|| picture(after, look, 0.0)).flatten()))
         }
         (Family::Pdf, Family::Image) => {
             let pages = media_or_pages(file, from)?;
@@ -188,7 +194,7 @@ fn sample(file: &Path, plan: &Plan, look: u32, cancel: &AtomicBool, how: &mut Op
                 let job = Job {
                     src: file,
                     from,
-                    to: plan.to,
+                    to,
                     stem: String::new(),
                     work: work.0.clone(),
                     settings: &plan.settings,
@@ -201,6 +207,9 @@ fn sample(file: &Path, plan: &Plan, look: u32, cancel: &AtomicBool, how: &mut Op
             if job_copies().unwrap_or(false) {
                 how.get_or_insert("Copied".into());
                 return Some((size * seconds / length, None));
+            }
+            if plan.to.is_none() && plan.options.goal > 0 {
+                return Some((size.min(plan.options.limit_bytes() as f64), None));
             }
             // The limit is applied to the total later.
             plan.options.limit = 0;
@@ -216,7 +225,8 @@ fn sample(file: &Path, plan: &Plan, look: u32, cancel: &AtomicBool, how: &mut Op
                 plan.options.range = Some((at, at + 2.0));
                 bytes += run(&plan)?.0;
             }
-            Some((bytes / 4.0 * seconds, None))
+            let bytes = bytes / 4.0 * seconds;
+            Some((if plan.to.is_none() { bytes.min(size) } else { bytes }, None))
         }
         _ => None,
     }

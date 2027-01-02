@@ -12,7 +12,7 @@ use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
 
-const USAGE: &str = "Usage: morphite --to FORMAT [--out FOLDER] [--strip] [--quiet] [--office]
+const USAGE: &str = "Usage: morphite --to FORMAT | --compress [--under KB] [--out FOLDER] [--strip] [--quiet] [--office]
        [--quality 10-100] [--size PIXELS] [--fps N] [--kbps N] [--dpi N] [--limit MB] [--range FIRST-LAST] FILE...";
 
 fn main() -> ExitCode {
@@ -42,7 +42,7 @@ fn command_line(args: Vec<String>) -> ExitCode {
         let _ = AttachConsole(ATTACH_PARENT_PROCESS);
     }
     let mut settings = settings::Settings::default();
-    let (mut to, mut files) = (None, vec![]);
+    let (mut to, mut compress, mut files) = (None, false, vec![]);
     let mut options = Options::default();
     let mut args = args.into_iter();
     while let Some(a) = args.next() {
@@ -54,6 +54,7 @@ fn command_line(args: Vec<String>) -> ExitCode {
             "--kbps" => number(&mut options.kbps),
             "--dpi" => number(&mut options.dpi) && (10..=1200).contains(&options.dpi),
             "--limit" => number(&mut options.limit),
+            "--under" => number(&mut options.goal),
             _ => true,
         };
         if !known {
@@ -61,7 +62,8 @@ fn command_line(args: Vec<String>) -> ExitCode {
             return ExitCode::from(2);
         }
         match a.as_str() {
-            "--quality" | "--size" | "--fps" | "--kbps" | "--dpi" | "--limit" => {}
+            "--quality" | "--size" | "--fps" | "--kbps" | "--dpi" | "--limit" | "--under" => {}
+            "--compress" => compress = true,
             "--range" => {
                 let range = args.next();
                 let ends = range.as_deref().and_then(|r| r.split_once('-'));
@@ -79,15 +81,20 @@ fn command_line(args: Vec<String>) -> ExitCode {
             _ => files.push(PathBuf::from(a)),
         }
     }
-    let Some(to) = to.filter(|_| !files.is_empty()) else {
+    // One of the two, not both.
+    if files.is_empty() || to.is_some() == compress {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
-    };
+    }
+    if compress && options.quality == 0 && options.goal == 0 {
+        options.quality = settings.num(settings::Num::Quality) as u32;
+    }
     let failed = AtomicBool::new(false);
     let plan = engine::Plan { to, options, settings };
     engine::run_batch(&files, &plan, &AtomicBool::new(false), &|event| {
         let engine::Event::Done(i, result) = event else { return };
         match result {
+            Ok(o) if o.files.is_empty() => println!("{}\n  {}", files[i].display(), o.note.unwrap_or_default()),
             Ok(o) => {
                 let names: Vec<String> = o.files.iter().map(|f| f.display().to_string()).collect();
                 println!("{}{}", names.join("\n"), o.note.map(|n| format!("\n  {n}")).unwrap_or_default());

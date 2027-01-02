@@ -181,6 +181,7 @@ fn tile(c: &mut Canvas, s: &State, hits: &mut Hits, i: usize, r: Rect) {
     }
     let (icon, color) = match s.marks.get(i) {
         Some(Mark::Done) => (glyph::CHECK, GREEN),
+        Some(Mark::Kept) => (glyph::LESS, WHITE),
         Some(Mark::Failed) => (glyph::WARNING, WARM),
         _ => (' ', WHITE),
     };
@@ -194,7 +195,11 @@ fn tile(c: &mut Canvas, s: &State, hits: &mut Hits, i: usize, r: Rect) {
     let ink = c.t.ink(if hover || i == s.selected { TEXT } else { DIM + 0.16 });
     c.text(&name, rect(r.x - 2.0, r.y + r.h + 3.0, r.w + 4.0, 18.0), Regular, 12.0, Center, ink);
     let mut about = file_size(s.sizes.get(i).copied().unwrap_or(0));
-    if let Some(f) = facts {
+    if s.compress() && s.made.get(i).is_some_and(Option::is_some) {
+        about += &format!(" to {}", file_size(s.new_sizes[i]));
+    } else if s.marks.get(i) == Some(&Mark::Kept) {
+        about += ", already small";
+    } else if let Some(f) = facts {
         if f.seconds > 0.0 {
             about += &format!(", {}", clock(f.seconds));
         } else if f.pages > 0 {
