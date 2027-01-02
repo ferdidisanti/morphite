@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.11.1
+
+### Fixes
+
+- In Convert, a quality below Highest shows "Lossy" with its number. Before, WebP and other formats said "Lossless (100)" at any quality.
+- WebP is encoded as in 0.10.0. The lossless comparison and the quality 95 for resized pictures of 0.11.0 are gone.
+- Result of Compress shows the Audio line of a video. The sound is copied, so it stays the same.
+
+### Changes
+
+- Result is the first toggle in the details sidebar. Details is one click away.
+
+### Update from 0.11.0
+
+Your settings and your recent list stay. Close Morphite, then run the installer or replace the old `morphite.exe`.
+
+Not tested yet: real HEIC and camera RAW photos (only sample files with the same structure), PSD files from Photoshop, RAR and password-protected files.
+
 ## 0.11.0
 
 ### New: quality and file size in the bar of Convert
