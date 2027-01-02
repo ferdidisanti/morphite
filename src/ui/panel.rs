@@ -61,7 +61,7 @@ fn sharpest(s: &State, i: usize, large: bool) -> Option<&Pixels> {
 }
 
 /// What the preview shows: the selected file, or the file that Merge makes.
-fn preview_name(s: &State) -> String {
+pub fn preview_name(s: &State) -> String {
     let path = if s.merge() { s.made.first().cloned().flatten() } else { s.files.get(s.selected).cloned() };
     match (path, s.target) {
         (Some(p), _) => p.file_name().unwrap_or_default().to_string_lossy().into_owned(),
@@ -86,8 +86,8 @@ pub fn document(c: &mut Canvas, s: &mut State, hits: &mut Hits, view: Rect, larg
     let Some(d) = s.draft.as_ref().filter(|d| !d.sizes.is_empty()) else { return };
     let inner = if large { view.inset(20.0, 0.0) } else { rect(view.x + 10.0, view.y, view.w - 24.0, view.h) };
     // At 100% every page fits into the large preview, and the next one shows its edge.
-    // The bar covers the lower edge of the large one.
-    let pad = if large { editor::BAR - PAGE_GAP } else { 0.0 };
+    // The bar at the bottom covers the lower edge of the large one.
+    let pad = if large && s.editor.top.is_none() { editor::BAR - PAGE_GAP } else { 0.0 };
     let (highest, zoom) = match large {
         true if s.editor.fit_wide => (f32::MAX, s.lens.zoom),
         true => ((view.h - pad - PAGE_GAP) * 0.97, s.lens.zoom),
@@ -918,6 +918,8 @@ pub fn large_preview(c: &mut Canvas, s: &mut State, hits: &mut Hits) {
     if s.merge() && s.in_pages() && s.draft.as_ref().is_some_and(|d| d.problem.is_none() && d.pages > 0) {
         editor::editor(c, s, hits);
         let side = s.editor.side.w;
+        // The bar at the top has the color of the panels, not of the background.
+        let ink = if s.editor.top.is_some() { c.t.ink } else { ink };
         let (old, mut left) = (c.t.ink, side + 16.0);
         if s.draft.as_ref().is_some_and(|d| d.pages > 1) {
             if side == 0.0 {
@@ -927,8 +929,14 @@ pub fn large_preview(c: &mut Canvas, s: &mut State, hits: &mut Hits) {
             layout_button(c, hits, rect(8.0, 8.0, 36.0, 28.0), false, side > 0.0, Hit::Do(Do::Pages));
         }
         c.t.ink = old;
-        // At the right are the buttons.
-        let end = if s.editor.options.w > 0.0 { s.editor.options.x - 52.0 } else { c.w - 230.0 };
+        // At the right are the tools or the buttons.
+        let end = if let Some(x) = s.editor.top {
+            x - 12.0
+        } else if s.editor.options.w > 0.0 {
+            s.editor.options.x - 52.0
+        } else {
+            c.w - 230.0
+        };
         return c.text(&preview_name(s), rect(left, 8.0, (end - left).max(0.0), 28.0), Medium, 14.0, Left, ink.alpha(TEXT));
     }
     c.text(&preview_name(s), rect(20.0, 8.0, c.w - 240.0, 28.0), Medium, 14.0, Left, ink.alpha(TEXT));
