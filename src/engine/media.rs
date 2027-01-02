@@ -1220,6 +1220,11 @@ struct Clip {
 }
 
 impl Clip {
+    /// The seconds in which the effect of the picture shows.
+    fn looks(&self, item: &Item) -> (f64, f64) {
+        item.touch.look.range(self.head, self.len - self.head - self.tail)
+    }
+
     /// A whole file of this length, without a change.
     fn of(len: f64) -> Clip {
         Clip { start: 0.0, len, cut: false, gain: 0.0, speed: 1.0, loud: 1.0, rise: 0.0, fall: 0.0, head: 0.0, tail: 0.0, wait: 0.0, last: f64::INFINITY }
@@ -1776,7 +1781,9 @@ impl Reel {
                 let (clip, p) = (&clips[*i], &self.probes[&items[*i].path]);
                 let second = (clip.start + (own - clip.wait).max(0.0) * clip.speed).min(clip.last);
                 let second = if items[*i].touch.back { (p.seconds - second - 1.0 / own_rate(p) - earlier).max(0.0) } else { (second - earlier).max(clip.start) };
-                (&items[*i], second, sizes[*i], *own)
+                let (a, b) = clip.looks(&items[*i]);
+                let on = items[*i].touch.look.kind > 0 && (a..b).contains(&(own + 1e-3));
+                (&items[*i], second, sizes[*i], *own, on)
             };
             // Inside a transition two clips show. The share of the second one says how far it is.
             let join = shares.last().filter(|_| shares.len() > 1).and_then(|l| Some((items[l.0 - 1].join?, l.2)));
@@ -1793,19 +1800,19 @@ impl Reel {
 }
 
 /// One frame of a clip inside the frame of the merge, or of two clips and the part of their transition that is over.
-/// Each clip has its second in the file, its size, and its second in the new video.
-fn merged_frame(clips: &[(&Item, f64, (u32, u32), f64)], join: Option<(Join, f64)>, frame: (u32, u32), fill: Fill, limit: u32) -> Option<image::DynamicImage> {
+/// Each clip has its second in the file, its size, its own second, and if its effect shows.
+fn merged_frame(clips: &[(&Item, f64, (u32, u32), f64, bool)], join: Option<(Join, f64)>, frame: (u32, u32), fill: Fill, limit: u32) -> Option<image::DynamicImage> {
     let k = (limit as f64 / frame.0.max(frame.1) as f64).min(1.0);
     let small = |v: u32| ((v as f64 * k).round() as u32).max(2);
     let mut cmd = process::command(process::ffmpeg()?);
     cmd.args(["-v", "error"]);
     let mut graph = String::new();
-    for (i, (item, second, size, own)) in clips.iter().enumerate() {
+    for (i, (item, second, size, own, on)) in clips.iter().enumerate() {
         cmd.args(["-ss", &format!("{second:.3}")]).args(input(&item.path));
         let filled = fill_frame(&format!("t{i}"), &format!("s{i}"), *size, frame, fill, &item.touch);
-        graph += &format!("[{i}:v:0]{}null[t{i}];{filled}[s{i}]scale={}:{}:flags=lanczos[{}{i}];", look_filter(item), small(frame.0), small(frame.1), if item.touch.look.kind > 0 { "w" } else { "o" });
-        if item.touch.look.kind > 0 {
-            graph += &format!("[w{i}]format=yuv444p[z{i}];{}", looked(&format!("z{i}"), &format!("o{i}"), &item.touch, (small(frame.0), small(frame.1)), *own, "yuv444p"));
+        graph += &format!("[{i}:v:0]{}null[t{i}];{filled}[s{i}]scale={}:{}:flags=lanczos[{}{i}];", look_filter(item), small(frame.0), small(frame.1), if *on { "w" } else { "o" });
+        if *on {
+            graph += &format!("[w{i}]format=yuv444p[z{i}];{}", looked(&format!("z{i}"), &format!("o{i}"), &item.touch, (small(frame.0), small(frame.1)), *own, (f64::NEG_INFINITY, f64::INFINITY), "yuv444p"));
         }
     }
     match join {
@@ -2087,6 +2094,7 @@ fn blocks(items: &[Item], clips: &[Clip], over: &[f64]) -> Vec<Block> {
         if let Some(b) = all.last_mut()
             && let before = &items[i - 1]
             && over[i - 1] <= 0.0
+            && [&before.touch, &item.touch].iter().all(|t| t.effect.whole() && t.look.whole())
             && (&before.path, before.turn, plain(&before.touch)) == (&item.path, item.turn, plain(&item.touch))
             && (before.touch.fall, item.touch.rise, item.touch.back) == (0, 0, false)
             && let Some(last) = b.picks.last_mut()
@@ -2224,7 +2232,7 @@ fn clip_sound((from, to): (&str, &str), clip: &Clip, touch: &Touch, picks: &[(f6
     }
     let quiet = quiet_start(clip.wait - skip);
     let swell = comma(shifted(true, skip, &clip.swell().join(",")));
-    graph + &format!(",{}{quiet},apad,atrim=duration={len:.3}{swell}[{to}];", tape::changed(touch, clip, 48000, "stereo", skip))
+    graph + &format!(",{}{quiet},apad,atrim=duration={len:.3}{swell}[{to}];", tape::changed(touch, clip, 48000, "stereo", skip, to))
 }
 
 /// The filters behind the fade for clips whose sound an effect can make too loud.
@@ -2233,8 +2241,9 @@ fn soften(items: &[Item]) -> &'static str {
 }
 
 /// A picture with its effect, from the label `from` to `to`.
-fn looked(from: &str, to: &str, touch: &Touch, size: (u32, u32), at: f64, pixels: &str) -> String {
-    let look = effects::look(touch.look, size, at, to).map_or("null".into(), |l| format!("{l},setsar=1,settb=AVTB,format={pixels}"));
+/// The effect lasts from one second to another one of the clip, which starts `at` seconds late.
+fn looked(from: &str, to: &str, touch: &Touch, size: (u32, u32), at: f64, range: (f64, f64), pixels: &str) -> String {
+    let look = effects::look_part(touch.look, size, at, range, pixels, to).unwrap_or("null".into());
     format!("[{from}]{look}[{to}];")
 }
 
@@ -2317,7 +2326,7 @@ fn merged_film(items: &[Item], s: &Settings, from: f64, seconds: f64, limit: u32
         let len = clip.len - skip;
         let still = still_start(clip.wait - skip);
         graph += &format!("[s{k}]{}fps={fps}:start_time=0,tpad={still}stop=-1:stop_mode=clone,trim=duration={len:.3},setpts=PTS-STARTPTS,settb=AVTB,format=yuv420p[w{k}];", clip.slow());
-        graph += &looked(&format!("w{k}"), &format!("v{k}"), &item.touch, size, *skip, "yuv420p");
+        graph += &looked(&format!("w{k}"), &format!("v{k}"), &item.touch, size, *skip, clip.looks(item), "yuv420p");
     }
     graph += &joined("v");
     graph += &format!("[v]null{}[o]", comma(shifted(false, from, &ends("fade"))));
@@ -2478,7 +2487,7 @@ pub fn merge_video(job: &Job, items: &[Item]) -> Res<Option<String>> {
         graph += &format!("[{count}:v:0]{head}{}{}null[t{k}];", clip.skim(&fps), look_filter(item));
         graph += &fill_frame(&format!("t{k}"), &format!("s{k}"), sizes[i], (w, h), Fill::new(s), &item.touch);
         graph += &format!("[s{k}]{}fps={fps}:start_time=0,{exact}settb=AVTB,format={pixels}[w{k}];", clip.slow());
-        graph += &looked(&format!("w{k}"), &format!("v{k}"), &item.touch, (w, h), 0.0, pixels);
+        graph += &looked(&format!("w{k}"), &format!("v{k}"), &item.touch, (w, h), 0.0, clip.looks(item), pixels);
         if any_audio && audio(p).is_some() {
             if let Some(part) = back {
                 // The pictures come through a pipe, so the sound has an input of its own.

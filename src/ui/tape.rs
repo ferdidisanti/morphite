@@ -72,6 +72,10 @@ impl State {
             for (n, (from, to)) in parts.into_iter().enumerate() {
                 let round = |t: f64| if t.is_finite() { (t * 1000.0).round() / 1000.0 } else { t };
                 let mut one = Cut { from: round(from), to: round(to), ..cut.clone() };
+                // Each part keeps what the effects do in its time.
+                let own = |t: f64| (if cut.touch.back { track.to - t } else { t - track.from }) / track.speed;
+                let (a, b) = if cut.touch.back { (own(to), own(from)) } else { (own(from), own(to)) };
+                film::keep_effects(&mut one.touch, a.max(0.0), if n == last { f64::INFINITY } else { b });
                 if n > 0 {
                     one.touch.rise = 0;
                 }
@@ -129,6 +133,7 @@ fn effect_rows(s: &State) -> Vec<Row> {
     if !tunes.is_empty() {
         rows.push(Row::Pad);
         rows.extend(tunes.iter().enumerate().map(|(i, t)| Row::Slider(t.name, Dial::Tune(i))));
+        rows.extend(film::effect_times(false));
     }
     rows.push(Row::Slider("Pitch in semitones", Dial::Pitch));
     rows
@@ -522,6 +527,7 @@ pub fn clip(c: &mut Canvas, s: &mut State, cuts: &[Cut], clips: &[(Track, Rect)]
     } else {
         c.fill(rect(r.x, middle - 0.5, r.w, 1.0), 0.0, c.t.ink(0.3));
     }
+    film::effect_line(c, t.effect, track.len, r, r.y + NAME - 1.5);
     let mut words = vec![film::file_name(cut), panel::precise(track.len + 1e-6)];
     if t.speed != 100 {
         words.push(format!("{}x", t.speed as f64 / 100.0));

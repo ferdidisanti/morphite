@@ -118,6 +118,9 @@ pub struct Chosen {
     /// Its place in the list. The first one changes nothing.
     pub kind: usize,
     pub tune: [i32; 3],
+    /// When it starts, in milliseconds of the clip as it plays, and how long it lasts. 0 lasts to the end.
+    pub from: i32,
+    pub long: i32,
 }
 
 impl Chosen {
@@ -125,7 +128,38 @@ impl Chosen {
         let kind = kind.min(list.len() - 1);
         let mut tune = [0; 3];
         list[kind].tunes.iter().zip(&mut tune).for_each(|(t, v)| *v = t.usual);
-        Chosen { kind, tune }
+        Chosen { kind, tune, from: 0, long: 0 }
+    }
+
+    /// True if it covers the whole clip.
+    pub fn whole(&self) -> bool {
+        self.from <= 0 && self.long <= 0
+    }
+
+    /// Its start and its end in seconds of a clip of this length.
+    pub fn span(&self, len: f64) -> (f64, f64) {
+        let from = (self.from.max(0) as f64 / 1000.0).min(len);
+        (from, if self.long > 0 { (from + self.long as f64 / 1000.0).min(len) } else { len })
+    }
+
+    /// The same for the filters, after `head` seconds that a transition adds before the clip. Where it touches
+    /// an end of the clip, it covers the transition too.
+    pub fn range(&self, head: f64, len: f64) -> (f64, f64) {
+        let (a, b) = self.span(len);
+        (if self.from <= 0 { f64::NEG_INFINITY } else { head + a }, if b >= len - 0.01 { f64::INFINITY } else { head + b })
+    }
+
+    /// What is left of it in the part of the clip between two milliseconds.
+    pub fn piece(self, a: i32, b: i32) -> Chosen {
+        if self.kind == 0 || self.whole() {
+            return self;
+        }
+        let end = if self.long > 0 { self.from.saturating_add(self.long) } else { i32::MAX };
+        let (from, to) = (self.from.max(a), end.min(b));
+        if to <= from {
+            return Chosen::default();
+        }
+        Chosen { from: from - a, long: if to == b { 0 } else { to - from }, ..self }
     }
 
     pub fn named(list: &[Effect], name: &str) -> Option<Chosen> {
@@ -135,6 +169,16 @@ impl Chosen {
 
     /// Sets an option by its name. Returns false if the effect does not have it.
     pub fn set(&mut self, list: &[Effect], key: &str, value: f64) -> bool {
+        let millis = (value * 1000.0).round().clamp(0.0, 1e9) as i32;
+        match key {
+            "from" if self.kind > 0 => self.from = millis,
+            "length" if self.kind > 0 => self.long = millis,
+            _ => return self.set_tune(list, key, value),
+        }
+        true
+    }
+
+    fn set_tune(&mut self, list: &[Effect], key: &str, value: f64) -> bool {
         let Some(i) = list[self.kind].tunes.iter().position(|t| t.key() == key) else { return false };
         let one = &list[self.kind].tunes[i];
         self.tune[i] = ((value * one.scale() as f64).round() as i32).clamp(one.low, one.high);
@@ -149,7 +193,39 @@ impl Chosen {
     }
 }
 
-/// The filters for an effect of a sound, each with a comma behind it. The sound starts `at` seconds late.
+/// The filters for an effect of a sound that lasts from one second to another one, each with a comma behind it.
+/// The sound starts `at` seconds late. `tag` makes the names inside the graph unique.
+pub fn sound_part(effect: Chosen, rate: u32, at: f64, (from, to): (f64, f64), tag: &str) -> String {
+    let made = sound(effect, rate, at);
+    let (a, b) = (from - at, to - at);
+    if made.is_empty() || b <= 0.0 {
+        return String::new();
+    }
+    if a <= 0.0 && b.is_infinite() {
+        return made;
+    }
+    // The sound fades from the plain one to the changed one and back, so that nothing clicks. The effect gets
+    // the faded sound, so an echo dies away behind the end.
+    const SOFT: f64 = 0.01;
+    let fade = |way: &str, st: f64| format!("afade=t={way}:st={st:.4}:d={SOFT}");
+    let (mut ways, mut wet) = (vec![], vec![]);
+    if a > 0.0 {
+        ways.push(fade("out", a));
+        wet.push(fade("in", a));
+    }
+    if b.is_finite() {
+        ways.push(fade("in", b));
+        wet.push(fade("out", b));
+    }
+    let n = ways.len() + 1;
+    ways.push(format!("{},{}", wet.join(","), made.trim_end_matches(',')));
+    let names = |k: &str| (0..n).map(|i| format!("[{tag}{k}{i}]")).collect::<String>();
+    let parts: String = ways.iter().enumerate().map(|(i, w)| format!("[{tag}y{i}]{w}[{tag}z{i}];")).collect();
+    let sides = if wide(effect) { "aformat=channel_layouts=stereo," } else { "" };
+    format!("{sides}asplit={n}{};{parts}{}amix=inputs={n}:normalize=0:duration=first,", names("y"), names("z"))
+}
+
+/// The filters for an effect of a whole sound.
 pub fn sound(effect: Chosen, rate: u32, at: f64) -> String {
     let Some(kind) = EFFECTS.get(effect.kind) else { return String::new() };
     let [a, b, c] = effect.tune.map(|v| v as f64);
@@ -255,6 +331,22 @@ pub fn look(effect: Chosen, (w, h): (u32, u32), at: f64, tag: &str) -> Option<St
     (!made.is_empty()).then(|| made.to_string())
 }
 
+/// The same for an effect that lasts from one second to another one. `pixels` is the format of the picture.
+pub fn look_part(effect: Chosen, size: (u32, u32), at: f64, (from, to): (f64, f64), pixels: &str, tag: &str) -> Option<String> {
+    let made = look(effect, size, at, tag)?;
+    let made = format!("{made},setsar=1,settb=AVTB,format={pixels}");
+    // A picture that starts right at an end belongs to what comes next.
+    let (a, b) = (from - at - 1e-3, to - at - 1e-3);
+    if b <= 0.0 {
+        return None;
+    }
+    if a <= 0.0 && b.is_infinite() {
+        return Some(made);
+    }
+    let end = if b.is_finite() { format!("*lt(t,{b:.4})") } else { String::new() };
+    Some(format!("split[{tag}p][{tag}q];[{tag}q]{made}[{tag}r];[{tag}p][{tag}r]blend=all_opacity=0:enable='gte(t,{a:.4}){end}',settb=AVTB,format={pixels}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -277,6 +369,22 @@ mod tests {
         assert_eq!(Chosen::read(LOOKS, "vhs,delay=2"), None);
         // One round of 2.5 seconds.
         assert_eq!(Chosen::read(EFFECTS, "rotate,one-round=2.5").unwrap().tune[0], 25);
+    }
+
+    #[test]
+    fn an_effect_can_cover_a_part() {
+        let one = Chosen::read(LOOKS, "vhs,from=2,length=3").unwrap();
+        assert_eq!((one.from, one.long, one.span(10.0), one.span(4.0)), (2000, 3000, (2.0, 5.0), (2.0, 4.0)));
+        assert_eq!((one.range(0.5, 10.0), one.range(0.5, 5.0)), ((2.5, 5.5), (2.5, f64::INFINITY)));
+        // A split in its middle leaves a part on both sides, and one outside of it only on one.
+        let part = |a, b| Some(one.piece(a, b)).filter(|p| p.kind > 0).map(|p| (p.from, p.long));
+        assert_eq!((part(0, 4000), part(4000, i32::MAX)), (Some((2000, 0)), Some((0, 1000))));
+        assert_eq!((part(0, 1000), part(1000, i32::MAX), part(6000, i32::MAX)), (None, Some((1000, 3000)), None));
+        assert_eq!(Chosen::of(LOOKS, 1).piece(10, 20), Chosen::of(LOOKS, 1));
+        let echo = Chosen::named(EFFECTS, "echo").unwrap();
+        let filters = |from, to| sound_part(echo, 48000, 1.0, (from, to), "x");
+        assert_eq!((filters(0.5, f64::INFINITY), filters(0.2, 0.9)), (sound(echo, 48000, 0.0), String::new()));
+        assert!(filters(2.0, 3.0).starts_with("asplit=3") && filters(0.0, 3.0).starts_with("asplit=2"));
     }
 
     #[test]
