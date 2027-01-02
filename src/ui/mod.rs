@@ -135,8 +135,6 @@ struct Ui {
     /// The result of this file could not play, so the file plays alone.
     only_file: Option<PathBuf>,
     play_id: usize,
-    /// The preview plays again after the mouse lets its slider go.
-    resume: bool,
     /// What the preview of the merge shows or waits for, and its number. Older numbers than `draft_from` are for other files.
     drafted: Option<Wish>,
     draft_id: usize,
@@ -290,7 +288,6 @@ pub fn run(mode: Mode) -> Result<()> {
             player: None,
             only_file: None,
             play_id: 0,
-            resume: false,
             drafted: None,
             draft_id: 0,
             draft_from: 0,
@@ -983,6 +980,10 @@ impl Ui {
     }
 
     fn show_large(&mut self, on: bool) {
+        // What plays belongs to the view where the user started it.
+        if on != self.state.large {
+            self.stop_player();
+        }
         let s = &mut self.state;
         if on && !s.large && s.scrolls() {
             // The large preview starts at the current page of the document.
@@ -1724,8 +1725,10 @@ impl Ui {
         let unit = edit.text.chars().find(|c| c.is_ascii_alphabetic()).map(|c| c.to_ascii_lowercase());
         let digits: String = edit.text.chars().filter(|c| !c.is_ascii_alphabetic()).collect();
         let Some(value) = parse_number(&digits).filter(|_| !edit.fresh) else { return };
-        // The preview goes on from the new place.
-        let plays = edit.knob == Knob::Place && self.stop_player();
+        // The preview stops at the new place.
+        if edit.knob == Knob::Place {
+            self.stop_player();
+        }
         let s = &mut self.state;
         let whole = value.round().clamp(0.0, 1e6);
         let (first, last) = s.range_ends();
@@ -1775,9 +1778,6 @@ impl Ui {
             Knob::Dial(Dial::Speed) if value <= 30.0 => s.set_dial(Dial::Speed, value as f32 * 100.0),
             Knob::Dial(d) => s.set_dial(d, value as f32),
             Knob::Split | Knob::Pan | Knob::Ink | Knob::Pages | Knob::Options | Knob::Edge(_) | Knob::Name | Knob::Part | Knob::Preset(_) | Knob::Paper | Knob::Track | Knob::TrackZoom => {}
-        }
-        if plays {
-            self.play();
         }
     }
 
@@ -1934,14 +1934,8 @@ impl Ui {
                 self.save_settings();
                 self.number_changed(Num::MergePaper);
             }
-            Knob::Place if std::mem::take(&mut self.resume) => self.play(),
             Knob::Ink => self.state.drop_ink(),
-            Knob::Track => {
-                let plays = std::mem::take(&mut self.resume);
-                if self.state.release_film() && plays {
-                    self.play();
-                }
-            }
+            Knob::Track => self.state.release_film(),
             // A click next to the pages or the video goes back to the files.
             Knob::Pan if std::mem::take(&mut self.state.editor.blank) => self.show_large(false),
             Knob::Dial(_) => self.state.end_dial(),
@@ -2061,11 +2055,11 @@ impl Ui {
         let hit = if knob == Knob::Pan { Hit::Look } else { Hit::Slide(knob) };
         let (x, y) = self.point(lparam);
         self.drag = self.areas[0].iter().rev().find(|a| a.1 == hit && a.0.contains(x, y)).map(|a| (knob, a.0));
-        if knob == Knob::Place {
-            self.resume = self.stop_player();
+        // The user looks for another moment, so the video stops there.
+        if matches!(knob, Knob::Place | Knob::Track) {
+            self.stop_player();
         }
         if knob == Knob::Track {
-            self.resume = self.stop_player();
             self.state.press_film(x, y);
             redraw(self.main);
             return;
@@ -3332,6 +3326,26 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                     }
                 });
             }
+            // Two fingers on a touchpad, or a wheel that tilts, move things to the side.
+            WM_MOUSEHWHEEL => {
+                let delta = (wparam.0 >> 16) as i16 as f32 / 120.0;
+                with(|ui| {
+                    let mut p = POINT { x: lparam.0 as i16 as i32, y: (lparam.0 >> 16) as i16 as i32 };
+                    let _ = ScreenToClient(hwnd, &mut p);
+                    let (x, y) = (p.x as f32 / scale(hwnd), p.y as f32 / scale(hwnd));
+                    let s = &mut ui.state;
+                    if !s.large || s.menu.is_some() || s.page.is_some() || ui.drag.is_some() {
+                        return;
+                    }
+                    if s.film() && s.editor.film.area.contains(x, y) {
+                        s.scroll_film(delta * 90.0);
+                    } else if s.scrolls() && !s.editor.side.contains(x, y) && !s.editor.options.contains(x, y) {
+                        s.lens.center.0 += delta * 90.0 / s.scroll.wide.max(1.0);
+                    }
+                    ui.redraw();
+                });
+                return LRESULT(0);
+            }
             WM_MOUSEWHEEL => {
                 let delta = (wparam.0 >> 16) as i16 as f32 / 120.0;
                 with(|ui| {
@@ -3570,7 +3584,7 @@ extern "system" fn popup_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
                 finish(owner(), with(click));
                 return LRESULT(0);
             }
-            WM_MOUSEWHEEL => return SendMessageW(owner(), msg, Some(wparam), Some(lparam)),
+            WM_MOUSEWHEEL | WM_MOUSEHWHEEL => return SendMessageW(owner(), msg, Some(wparam), Some(lparam)),
             _ => {}
         }
         DefWindowProcW(hwnd, msg, wparam, lparam)
