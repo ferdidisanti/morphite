@@ -15,7 +15,7 @@ use windows::core::{HSTRING, Result, w};
 use windows_numerics::{Matrix3x2, Vector2};
 
 /// Red, green, blue and alpha, each 0 to 1.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Color(pub f32, pub f32, pub f32, pub f32);
 
 impl Color {

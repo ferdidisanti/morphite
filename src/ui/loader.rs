@@ -1,8 +1,9 @@
 //! Reads thumbnails and facts on a few threads, so that the window never waits. The threads end with their work.
 
 use super::gfx::Backdrop;
+use crate::engine::differ::{self, Diff};
 use crate::engine::preview::{self, Facts};
-use crate::formats::{Cat, detect};
+use crate::formats::{Cat, Family, detect};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -23,6 +24,8 @@ pub enum Want {
     Tape(PathBuf),
     /// A small picture for the timeline: its number and its place in milliseconds.
     Still(PathBuf, u32, u32),
+    /// How two files differ, each at its page or second.
+    Diff(PathBuf, f64, PathBuf, f64),
 }
 
 pub enum Got {
@@ -33,6 +36,7 @@ pub enum Got {
     Wave(Vec<f32>),
     Tape(crate::engine::media::tape::Wave),
     Still(Option<Backdrop>),
+    Diff(Option<Diff>),
 }
 
 /// The same picture in two sizes. A large picture in a small place looks rough.
@@ -87,6 +91,7 @@ impl Loader {
                         Want::Wave(_) | Want::WaveAfter(_) => Got::Wave(vec![]),
                         Want::Tape(_) => Got::Tape(Arc::default()),
                         Want::Still(..) => Got::Still(None),
+                        Want::Diff(..) => Got::Diff(None),
                     });
                     send(want, got);
                 }
@@ -124,6 +129,11 @@ fn load(want: &Want) -> Got {
         Want::Full(path, place, _) => Got::Full(preview::picture(path, FULL, *place)),
         Want::Wave(path) | Want::WaveAfter(path) => Got::Wave(crate::engine::media::loudness(path).unwrap_or_default()),
         Want::Tape(path) => Got::Tape(crate::engine::media::tape::wave(path).unwrap_or_default()),
+        Want::Diff(a, at, b, then) => {
+            // A page has no pixels of its own.
+            let limit = if detect(a).is_some_and(|f| f.family == Family::Pdf) { LARGE } else { FULL };
+            Got::Diff(differ::files((a, *at), (b, *then), limit))
+        }
         Want::Still(path, _, place) => Got::Still(crate::engine::media::still(path, *place as f64 / 1000.0, super::film::STILL).map(preview::pixels)),
     }
 }
