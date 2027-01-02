@@ -11,7 +11,16 @@ use crate::engine::options::Control;
 use crate::settings::{Num, Paint, Tool};
 use std::f32::consts::{PI, TAU};
 
-pub const TOOLS: [Tool; 6] = [Tool::Convert, Tool::Compress, Tool::Compare, Tool::Gif, Tool::Ascii, Tool::Pdf];
+pub const TOOLS: [Tool; 7] = [Tool::Convert, Tool::Compress, Tool::Compare, Tool::Pdf, Tool::Gif, Tool::Ascii, Tool::Photo];
+
+/// The group of a tool in the sidebar: the ones that take files as they are, the makers, and the editors.
+pub fn tool_group(tool: Tool) -> usize {
+    match tool {
+        Tool::Convert | Tool::Compress | Tool::Compare => 0,
+        Tool::Pdf | Tool::Gif | Tool::Ascii => 1,
+        Tool::Photo => 2,
+    }
+}
 
 pub fn tool_name(tool: Tool) -> &'static str {
     match tool {
@@ -20,6 +29,7 @@ pub fn tool_name(tool: Tool) -> &'static str {
         Tool::Compare => "Compare",
         Tool::Gif => "GIF Maker",
         Tool::Ascii => "ASCII Maker",
+        Tool::Photo => "Image Editor",
         Tool::Pdf => "PDF Maker",
     }
 }
@@ -32,6 +42,7 @@ pub fn tool_about(tool: Tool) -> &'static str {
         Tool::Compare => "See what differs",
         Tool::Gif => "Films and pictures in motion",
         Tool::Ascii => "Pictures made of letters",
+        Tool::Photo => "Crop, light and colors",
         Tool::Pdf => "Join and draw on pages",
     }
 }
@@ -43,6 +54,7 @@ pub fn tool_color(s: &State, tool: Tool) -> Color {
         Tool::Compare => Paint::Compare,
         Tool::Gif => Paint::Gif,
         Tool::Ascii => Paint::Ascii,
+        Tool::Photo => Paint::Photo,
         Tool::Pdf => Paint::Pdf,
     }))
 }
@@ -100,6 +112,15 @@ fn sign(c: &Canvas, r: Rect, tool: Tool, ink: Color, tile: Color, u: f32, open: 
             c.fill(at(4.4 - d * 0.4, 8.4 + d * 0.3, 12.8, 11.2), 2.4 * u, full);
             let (x, y) = (r.x + (10.4 - d * 0.4) * u, r.y + (14.0 + d * 0.3) * u);
             c.solid(x, y, &[(-1.8 * u, -2.7 * u), (2.8 * u, 0.0), (-1.8 * u, 2.7 * u)], tile);
+        }
+        // Two sliders with their handles.
+        Tool::Photo => {
+            for (y, from, to) in [(8.6, 9.0, 15.0), (15.4, 15.0, 9.0)] {
+                let x = from + (to - from) * open;
+                c.fill(at(4.4, y - 0.95, 15.2, 1.9), 0.95 * u, half);
+                c.circle(r.x + x * u, r.y + y * u, 3.7 * u, tile);
+                c.circle(r.x + x * u, r.y + y * u, 2.8 * u, full);
+            }
         }
         // A grid of dots that grow towards one corner.
         Tool::Ascii => {
@@ -313,6 +334,25 @@ pub fn hero(c: &mut Canvas, s: &State, x: f32, y: f32, open: f32) {
             c.unclip();
             c.fill(rect(at - 1.0, r.y - 4.0, 2.0, r.h + 8.0), 1.0, WHITE.alpha(0.9));
         }
+        Tool::Photo => {
+            // A picture in a frame. Outside of the frame it has no colors.
+            let r = rect(x - 104.0, y - 60.0, 208.0, 120.0);
+            let (old_top, old_low) = grey_sky(c);
+            scene(c, r, 12.0, old_top, old_low);
+            let f = r.inset(26.0 - open * 10.0, 16.0 - open * 6.0);
+            c.clip(f);
+            scene(c, r, 12.0, top, low);
+            c.unclip();
+            for i in 1..3 {
+                let k = i as f32 / 3.0;
+                c.fill(rect(f.x + f.w * k - 0.5, f.y, 1.0, f.h), 0.0, WHITE.alpha(0.35));
+                c.fill(rect(f.x, f.y + f.h * k - 0.5, f.w, 1.0), 0.0, WHITE.alpha(0.35));
+            }
+            c.stroke(f, 0.0, WHITE.alpha(0.8));
+            for (x, y, dx, dy) in [(f.x, f.y, 1.0, 1.0), (f.x + f.w, f.y, -1.0, 1.0), (f.x, f.y + f.h, 1.0, -1.0), (f.x + f.w, f.y + f.h, -1.0, -1.0)] {
+                c.lines(&[(x + dx * 16.0, y), (x, y), (x, y + dy * 16.0)], 3.5, WHITE);
+            }
+        }
         Tool::Compare => {
             let r = rect(x - 92.0, y - 54.0, 184.0, 108.0);
             let at = x + 20.0 - open * 44.0;
@@ -386,9 +426,9 @@ pub fn look_of(knob: Knob) -> Look {
             Num::GifWidth | Num::GifFps | Num::GifStrength => Look::Rise,
             Num::AsciiColumns => Look::Pixels,
             Num::GifEach | Num::StillLength => Look::Block,
-            Num::AsciiBright => Look::Light,
-            Num::AsciiContrast => Look::Contrast,
-            Num::AsciiBoost => Look::Vivid,
+            Num::AsciiBright | Num::PhotoExposure => Look::Light,
+            Num::AsciiContrast | Num::PhotoContrast => Look::Contrast,
+            Num::AsciiBoost | Num::PhotoSaturation => Look::Vivid,
             // The tools with many options have plain lines.
             _ if num as usize >= Num::GifShape as usize => Look::Soft,
             _ => Look::Rise,
@@ -445,7 +485,12 @@ pub fn drawn(c: &Canvas, hits: &mut Hits, s: &State, r: Rect, look: Look, part: 
     let part = part.clamp(0.0, 1.0);
     let part = if held.is_some() { part } else { c.ease((knob, "part"), part) };
     if look == Look::Soft {
-        return soft(c, r, track.x + track.w * part, warm);
+        // A number that goes both ways has its zero inside of the line.
+        let zero = match knob {
+            Knob::Num(num) if super::studio::owns(num) && num.range().min < 0 => Some(num.range()),
+            _ => None,
+        };
+        return soft(c, r, track.x + track.w * part, zero.map(|z| track.x + track.w * -z.min as f32 / (z.max - z.min) as f32), warm);
     }
     c.fill(r, small_radius(c), c.t.ink(0.045 + 0.025 * warm));
     let at = track.x + track.w * part;
@@ -555,13 +600,16 @@ pub fn drawn(c: &Canvas, hits: &mut Hits, s: &State, r: Rect, look: Look, part: 
     c.fill(rect(at - grip, r.y + 3.0, grip * 2.0, r.h - 6.0), grip, if look == Look::Light { WHITE } else { c.t.ink.alpha(1.0) });
 }
 
-/// A line with a handle at `at` and a small space on both sides of it.
-fn soft(c: &Canvas, r: Rect, at: f32, warm: f32) {
+/// A line with a handle at `at` and a small space on both sides of it. The color starts at `zero`, or at the left end.
+fn soft(c: &Canvas, r: Rect, at: f32, zero: Option<f32>, warm: f32) {
     let mid = r.y + r.h / 2.0;
     let line = rect(r.x, mid - 4.0, r.w, 8.0);
     let half = 5.0 + 0.5 * warm;
     let gap = half + 3.0;
-    for (from, to, color) in [(r.x, at - gap, c.t.accent.alpha(1.0)), (at + gap, r.x + r.w, c.t.ink(0.13 + 0.05 * warm))] {
+    let (on, off) = (c.t.accent.alpha(1.0), c.t.ink(0.13 + 0.05 * warm));
+    let left = zero.map_or(r.x, |z| z.min(at - gap));
+    let right = zero.map_or(at + gap, |z| z.max(at + gap));
+    for (from, to, color) in [(r.x, left, off), (left, at - gap, on), (at + gap, right, on), (right, r.x + r.w, off)] {
         if to - from > 0.5 {
             // The line is round at its own ends and straight next to the handle.
             c.clip(rect(from, line.y, to - from, line.h));

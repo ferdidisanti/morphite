@@ -29,9 +29,10 @@ pub enum Action {
     ToolConvert,
     ToolCompress,
     ToolCompare,
+    ToolPdf,
     ToolGif,
     ToolAscii,
-    ToolPdf,
+    ToolPhoto,
 }
 
 /// A key with the keys that are held down at the same time.
@@ -72,7 +73,7 @@ const DIGIT_1: u16 = 0x31;
 const PLUS: u16 = 0xBB;
 const MINUS: u16 = 0xBD;
 
-pub const ACTIONS: [Entry; 26] = [
+pub const ACTIONS: [Entry; 27] = [
     entry(Action::ChooseFiles, "key_files", "Choose files", ctrl(b'O' as u16)),
     entry(Action::ChooseTarget, "key_target", "Choose the target format", ctrl(b'K' as u16)),
     entry(Action::Convert, "key_convert", "Start", plain(0x0D)),
@@ -96,9 +97,10 @@ pub const ACTIONS: [Entry; 26] = [
     entry(Action::ToolConvert, "key_tool_convert", "Open Convert", alt(DIGIT_1)),
     entry(Action::ToolCompress, "key_tool_compress", "Open Compress", alt(DIGIT_1 + 1)),
     entry(Action::ToolCompare, "key_tool_compare", "Open Compare", alt(DIGIT_1 + 2)),
-    entry(Action::ToolGif, "key_tool_gif", "Open GIF Maker", alt(DIGIT_1 + 3)),
-    entry(Action::ToolAscii, "key_tool_ascii", "Open ASCII Maker", alt(DIGIT_1 + 4)),
-    entry(Action::ToolPdf, "key_tool_pdf", "Open PDF Maker", alt(DIGIT_1 + 5)),
+    entry(Action::ToolPdf, "key_tool_pdf", "Open PDF Maker", alt(DIGIT_1 + 3)),
+    entry(Action::ToolGif, "key_tool_gif", "Open GIF Maker", alt(DIGIT_1 + 4)),
+    entry(Action::ToolAscii, "key_tool_ascii", "Open ASCII Maker", alt(DIGIT_1 + 5)),
+    entry(Action::ToolPhoto, "key_tool_photo", "Open Image Editor", alt(DIGIT_1 + 6)),
 ];
 
 impl Combo {
@@ -265,7 +267,7 @@ mod tests {
         assert_eq!(k.find(ctrl(0x35)), Some((Action::PickRow, 4)));
         assert!(k.set(Action::PickRow, plain(0x35)).is_err());
         assert_eq!(k.set(Action::New, ctrl(0x37)), Ok(Some("Pick one of the first nine rows")));
-        assert_eq!(k.set(Action::PickRow, Combo { alt: true, ..plain(0x32) }), Ok(Some("Open PDF Maker")));
+        assert_eq!(k.set(Action::PickRow, Combo { alt: true, ..plain(0x32) }), Ok(Some("Open Image Editor")));
         assert_eq!(k.get(Action::ToolCompress), Combo::NONE);
         assert_eq!(k.name(Action::PickRow), "Alt+1 to 9");
     }

@@ -2,7 +2,7 @@
 
 <h1 align="center">Morphite</h1>
 
-<p align="center"><b>Offline file converter and compressor for Windows, with a GIF maker, an ASCII art maker and a PDF editor</b></p>
+<p align="center"><b>Offline file converter and compressor for Windows, with an image editor, a GIF maker, an ASCII art maker and a PDF editor</b></p>
 
 <p align="center">
 <a href="https://github.com/ferdidisanti/morphite/releases/latest"><img src="https://img.shields.io/github/v/release/ferdidisanti/morphite?label=download&color=7c5cff" alt="Download the latest release"></a>
@@ -11,7 +11,7 @@
 <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-14b8a6" alt="MIT license"></a>
 </p>
 
-Your files, your PC, nobody else's server. Morphite converts, compresses and compares images, videos, audio, PDFs and documents on Windows 11. It also makes GIFs, ASCII art and PDFs. It works without internet and uploads nothing.
+Your files, your PC, nobody else's server. Morphite converts, compresses and compares images, videos, audio, PDFs and documents on Windows 11. It also makes PDFs, GIFs and ASCII art, and edits pictures. It works without internet and uploads nothing.
 
 It is one 10 MB program, free and open source, with no account, no ads and no watermark.
 
@@ -48,6 +48,14 @@ Two pictures, videos, PDFs or sounds next to each other. Drag the line across th
 
 ![Compare with a landscape as JPG and as AVIF, the line between them and the color of a point](assets/compare.png)
 
+### PDF Maker
+
+PDFs, pictures and documents become one PDF. Drag the files into the order that you want. In the editor you draw, write and highlight on the pages, turn them, color the paper, add page numbers and put up to 16 pages on a sheet.
+
+![PDF Maker with a PDF and three pictures, and the preview of the new PDF](assets/pdf.png)
+
+![The PDF editor with numbered steps, a highlighted line, an arrow and a note](assets/pdf-editor.png)
+
 ### GIF Maker
 
 A video or a picture becomes a GIF, and the preview shows the real result while you change it. Every one of the 70 effects appears on your own file, such as VHS, rain, glow, watercolor and broken glass. Trim, crop, speed up or play it both ways, write a caption with emoji, add subtitles, or remove a green screen. You can also put several effects into one GIF.
@@ -60,13 +68,11 @@ Pictures and videos drawn with letters, dots, tiles or particles. It has 14 styl
 
 ![ASCII Maker with a landscape made of letters and the row of ready looks](assets/ascii.png)
 
-### PDF Maker
+### Image Editor
 
-PDFs, pictures and documents become one PDF. Drag the files into the order that you want. In the editor you draw, write and highlight on the pages, turn them, color the paper, add page numbers and put up to 16 pages on a sheet.
+Crop, turn and straighten a picture, and change its light, colors and detail. The row below the preview shows 16 filters on your own picture. Each file has its own changes with undo and redo, and one click gives the light and colors to all files. A picture that you only crop or turn keeps its exact pixels in a PNG. The original always stays as it is.
 
-![PDF Maker with a PDF and three pictures, and the preview of the new PDF](assets/pdf.png)
-
-![The PDF editor with numbered steps, a highlighted line, an arrow and a note](assets/pdf-editor.png)
+![Image Editor with a frame on a landscape, the Golden filter and the sliders for light](assets/image-editor.png)
 
 If a file can stay lossless, it does. If it cannot, Morphite tells you before you start.
 
@@ -92,6 +98,8 @@ The [guide](docs/guide.md) explains every option, the shortcuts and the command 
 **Do videos lose quality when I change MKV to MP4?** Not if MP4 can hold the streams. Then Morphite copies them, which takes a few seconds.
 
 **How do I turn a video into a GIF without uploading it?** Drop it on GIF Maker, pick the part and the width, and click the button. The video stays on your PC.
+
+**Can I crop and edit photos offline?** Yes. Drop them on Image Editor. It works on your PC and saves a new file next to the original.
 
 **Can I use it in scripts?** Yes. `morphite --to webp --quality 80 photo.png` converts a file without opening the window. The guide lists [all options](docs/guide.md#pages-presets-and-the-command-line).
 
@@ -122,10 +130,10 @@ The installer is the same file as the program. It installs when its name contain
 ## Code
 
 - `src/formats.rs`: the format list and the rules for what converts to what
-- `src/engine/`: one file per group of formats, `studio.rs` for GIF Maker and ASCII Maker, `letters.rs` for their letters and captions, `merge.rs` for PDF Maker, `pages.rs` for its pages, `ink.rs` for the drawings on them, `draft.rs` for the preview of the new PDF, `options.rs` for the options, `preview.rs` for thumbnails, file details and the expected size, `parts.rs` for downloads and `setup.rs` for the installer
-- `pixels/`: a package with the parts that read, change and write pixels (JPG, WebP, PNG, GIF, the effects and the ASCII styles), built for speed
+- `src/engine/`: one file per group of formats, `studio.rs` for GIF Maker and ASCII Maker, `photo.rs` for Image Editor, `letters.rs` for their letters and captions, `merge.rs` for PDF Maker, `pages.rs` for its pages, `ink.rs` for the drawings on them, `draft.rs` for the preview of the new PDF, `options.rs` for the options, `preview.rs` for thumbnails, file details and the expected size, `parts.rs` for downloads and `setup.rs` for the installer
+- `pixels/`: a package with the parts that read, change and write pixels (JPG, WebP, PNG, GIF, the effects, the ASCII styles and the changes of Image Editor), built for speed
 - `app/`: the package file of the code in `src/`, built for size
-- `src/ui/`: the window, drawn with Direct2D on the CPU. `home.rs` is the middle of the window, `art.rs` has the drawings and the sliders, `gallery.rs` is the file view, `panel.rs` is the details sidebar and the large preview, `side.rs` has the options of Convert and Compress, `studio.rs` is the screen of GIF Maker and ASCII Maker, `editor.rs` is the PDF editor and `compare.rs` is Compare
+- `src/ui/`: the window, drawn with Direct2D on the CPU. `home.rs` is the middle of the window, `art.rs` has the drawings and the sliders, `gallery.rs` is the file view, `panel.rs` is the details sidebar and the large preview, `side.rs` has the options of Convert and Compress, `studio.rs` is the screen of GIF Maker, ASCII Maker and Image Editor, `photo.rs` has the frame, the history and the options of Image Editor, `editor.rs` is the PDF editor and `compare.rs` is Compare
 - `src/keys.rs`: the shortcuts
 
 ## Credits

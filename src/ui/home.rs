@@ -386,7 +386,7 @@ fn order(s: &State) -> (String, Hit) {
     match (s.tool, s.target) {
         // Several effects need at least one.
         (Tool::Gif, _) if s.running.is_none() && !s.can_start() => ("Choose an effect first".into(), Hit::Modal),
-        (Tool::Gif | Tool::Ascii, _) => (s.studio_verb(), Hit::Start),
+        (Tool::Gif | Tool::Ascii | Tool::Photo, _) => (s.studio_verb(), Hit::Start),
         (Tool::Compress, _) => (format!("Compress {files}"), Hit::Start),
         (_, None) => ("Choose the new format".into(), Hit::Target),
         (Tool::Pdf, _) if s.can_start() => match n {
@@ -528,6 +528,7 @@ fn words(s: &State, hits: &Hits) -> Words {
             Tool::Compress => "Compressing".into(),
             Tool::Pdf => "Making the PDF".into(),
             Tool::Gif | Tool::Ascii => "Drawing the pictures".into(),
+            Tool::Photo => "Saving the pictures".into(),
             _ => "Converting".into(),
         }),
         Status::Idle => {}
@@ -588,6 +589,7 @@ fn start(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
         Tool::Compress => ("Drop files to make them smaller".into(), "Pictures, videos, sounds and PDFs. They keep their format"),
         Tool::Gif => ("Drop videos or pictures to make GIFs".into(), "With 70 effects, text, subtitles, clear backgrounds and a live preview"),
         Tool::Ascii => ("Drop videos or pictures to draw them with letters".into(), "Letters, dots, tiles or particles, with 20 ready looks and a live preview"),
+        Tool::Photo => ("Drop pictures to edit them".into(), "Crop, turn, change light and colors, and put on a filter. The original stays as it is"),
         Tool::Pdf => ("Drop files to make one PDF".into(), "PDFs, pictures and documents. Then put them in order, draw and write on the pages"),
         Tool::Compare => ("Drop two files to compare them".into(), "Pictures, videos, PDFs or sounds, next to each other"),
     };

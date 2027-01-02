@@ -66,6 +66,37 @@ pub fn convert(job: &Job) -> Res<Option<String>> {
     Ok(note)
 }
 
+/// Reads the first picture of a file, changes it, and writes it with its color profile and its EXIF block.
+/// Returns true if the file has more pictures.
+pub fn edit(job: &Job, change: impl FnOnce(DynamicImage) -> DynamicImage) -> Res<bool> {
+    let kind = sniff(job.src);
+    let mut change = Some(change);
+    let mut one = |_: usize, _: usize, pic: &mut Pic| -> Res<()> {
+        let Some(change) = change.take() else { return Ok(()) };
+        if pic.exif.is_none() && crate::formats::detect(job.src).is_some_and(|f| matches!(f.id, "heic" | "avif")) {
+            pic.exif = meta::heif_exif(job.src).map(|mut block| {
+                let _ = Orientation::remove_from_exif_chunk(&mut block);
+                block
+            });
+        }
+        if job.settings.on(crate::settings::Flag::Strip) {
+            pic.exif = None;
+        }
+        (job.progress)(0.2);
+        pic.img = change(match_light(std::mem::take(&mut pic.img), false));
+        job.check()?;
+        (job.progress)(0.6);
+        save_fitted(job, pic, &job.out()).map(|_| ())
+    };
+    if is_animated(job.src, kind) {
+        // The other pictures do not have to be decoded.
+        let first = frames(job.src, kind)?.next().ok_or("The file has no pictures")?.map_err(err("Cannot read the image"))?;
+        one(0, 1, &mut Pic::new(drop_opaque_alpha(first.into_buffer().into())))?;
+        return Ok(true);
+    }
+    Ok(each_picture(job, job.src, kind, false, &mut one)? > 1)
+}
+
 /// Pads page numbers so that files sort in order.
 pub fn number(n: usize, total: usize) -> String {
     format!("{n:0width$}", width = total.to_string().len())

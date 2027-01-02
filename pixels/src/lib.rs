@@ -15,6 +15,7 @@ pub mod lzw;
 pub mod pack;
 pub mod paint;
 pub mod palette;
+pub mod photo;
 pub mod pngview;
 pub mod resize;
 pub mod webp;
