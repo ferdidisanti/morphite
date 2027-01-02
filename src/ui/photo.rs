@@ -288,6 +288,20 @@ impl State {
         self.crops() && self.lens.zoom > 1.0 && self.crop_grip(at).is_none_or(|side| side == (0, 0) && full)
     }
 
+    /// True if the wheel changes the size of the frame at this place.
+    pub fn on_crop(&self, (x, y): (f32, f32)) -> bool {
+        self.crops() && self.lens.view.contains(x, y) && self.frame().contains(x, y)
+    }
+
+    /// Makes the frame larger or smaller around its middle. At an edge of the picture it grows to the other side.
+    pub fn size_crop(&mut self, by: f32) {
+        let [x, y, w, h] = self.photos.crop.0;
+        let by = by.max(LEAST / w.min(h)).min(1.0 / w.max(h));
+        let place = |from: f32, old: f32, new: f32| (from + (old - new) / 2.0).clamp(0.0, (1.0 - new).max(0.0));
+        let (nw, nh) = ((w * by).min(1.0), (h * by).min(1.0));
+        self.photos.crop = Crop([place(x, w, nw), place(y, h, nh), nw, nh]);
+    }
+
     /// The mouse holds the frame and is at this place.
     pub fn drag_crop(&mut self, at: (f32, f32)) {
         let p = self.lens.place;
@@ -440,6 +454,25 @@ mod tests {
         s.set_tool(Tool::Photo);
         s.select(1);
         assert_eq!(s.settings.num(Num::PhotoTurn), 1);
+    }
+
+    #[test]
+    fn the_wheel_sizes_the_frame_around_its_middle() {
+        let mut s = with(&["a.png"]);
+        let near = |a: [f32; 4], b: [f32; 4]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-4);
+        s.photos.crop = Crop([0.4, 0.3, 0.2, 0.4]);
+        s.size_crop(1.5);
+        assert!(near(s.photos.crop.0, [0.35, 0.2, 0.3, 0.6]));
+        s.size_crop(1.0 / 1.5);
+        assert!(near(s.photos.crop.0, [0.4, 0.3, 0.2, 0.4]));
+        // The shape stays, and the frame stays in the picture.
+        s.size_crop(100.0);
+        assert!(near(s.photos.crop.0, [0.25, 0.0, 0.5, 1.0]));
+        s.size_crop(0.0001);
+        assert!(near(s.photos.crop.0, [0.49, 0.48, 0.02, 0.04]));
+        s.photos.crop = Crop([0.0, 0.0, 0.5, 0.5]);
+        s.size_crop(2.0);
+        assert!(near(s.photos.crop.0, [0.0, 0.0, 1.0, 1.0]));
     }
 
     #[test]

@@ -71,7 +71,9 @@ pub const GREEN: Color = Color(0.45, 0.83, 0.62, 1.0);
 pub const BLACK: Color = Color(0.0, 0.0, 0.0, 1.0);
 pub const WHITE: Color = Color(1.0, 1.0, 1.0, 1.0);
 
-pub const TITLE_HEIGHT: f32 = 44.0;
+pub const TITLE_HEIGHT: f32 = 36.0;
+/// The top of the buttons and the words in the title bar, which are 28 high.
+pub const TITLE_TOP: f32 = (TITLE_HEIGHT - 28.0) / 2.0;
 pub const MENU_SIZE: (f32, f32) = (600.0, 424.0);
 pub const FONT_MENU_SIZE: (f32, f32) = (300.0, 380.0);
 pub const FOLDER_MENU_SIZE: (f32, f32) = (176.0, 4.0 * FOLDER_ROW + 12.0);
@@ -401,7 +403,7 @@ pub fn main_window(c: &mut Canvas, s: &mut State, maximized: bool, hits: &mut Hi
     if s.large && s.page.is_none() {
         let mut end = x;
         if !s.compare() {
-            layout_button(c, hits, rect(x - 44.0, 8.0, 36.0, 28.0), true, s.editor.options.w > 0.0, Hit::Do(Do::Options));
+            layout_button(c, hits, rect(x - 44.0, TITLE_TOP, 36.0, 28.0), true, s.editor.options.w > 0.0, Hit::Do(Do::Options));
             end -= 40.0;
         }
         // The options have the buttons of the window. This one belongs to the document.
@@ -413,10 +415,10 @@ pub fn main_window(c: &mut Canvas, s: &mut State, maximized: bool, hits: &mut Hi
         }
         // The others have the button that goes back to the files.
         if s.compare() {
-            icon_button(c, hits, rect(end - 44.0, 8.0, 36.0, 28.0), glyph::REMOVE, 12.0, Hit::Large(false));
+            icon_button(c, hits, rect(end - 44.0, TITLE_TOP, 36.0, 28.0), glyph::REMOVE, 12.0, Hit::Large(false));
         }
     } else if s.page.is_none() {
-        layout_button(c, hits, rect(x - 44.0, 8.0, 36.0, 28.0), true, details, Hit::Toggle(Flag::Panel));
+        layout_button(c, hits, rect(x - 44.0, TITLE_TOP, 36.0, 28.0), true, details, Hit::Toggle(Flag::Panel));
     }
     c.t.ink = ink;
     tip(c, s, hits);
@@ -718,10 +720,10 @@ fn sidebar(c: &mut Canvas, s: &mut State, hits: &mut Hits, width: f32) {
         if c.t.borders {
             c.fill(rect(width - 1.0, 0.0, 1.0, c.h), 0.0, c.t.ink(0.09));
         }
-        c.text("Morphite", rect(52.0, 8.0, width - 60.0, 28.0), Medium, 14.5, Left, c.t.ink(TEXT));
-        tool_lists(c, s, hits, 56.0, width);
+        c.text("Morphite", rect(52.0, TITLE_TOP, width - 60.0, 28.0), Medium, 14.5, Left, c.t.ink(TEXT));
+        tool_lists(c, s, hits, TITLE_HEIGHT + 12.0, width);
     }
-    layout_button(c, hits, rect(8.0, 8.0, 34.0, 28.0), false, width > 0.0, Hit::Toggle(Flag::Sidebar));
+    layout_button(c, hits, rect(8.0, TITLE_TOP, 34.0, 28.0), false, width > 0.0, Hit::Toggle(Flag::Sidebar));
     let y = c.h - 42.0;
     if width > 0.0 {
         icon_button(c, hits, rect(width - 42.0, y, 34.0, 30.0), glyph::FOLDER, 15.0, Hit::OpenFolder);
@@ -733,7 +735,7 @@ fn sidebar(c: &mut Canvas, s: &mut State, hits: &mut Hits, width: f32) {
         c.text("Settings", rect(r.x + 36.0, r.y, r.w - 38.0, r.h), Regular, 13.0, Left, ink);
     } else {
         // Without the sidebar, the button is next to the one that brings it back.
-        icon_button(c, hits, rect(44.0, 8.0, 32.0, 28.0), glyph::SETTINGS, 14.0, Hit::Settings(0));
+        icon_button(c, hits, rect(44.0, TITLE_TOP, 32.0, 28.0), glyph::SETTINGS, 14.0, Hit::Settings(0));
     }
 }
 

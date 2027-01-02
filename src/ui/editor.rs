@@ -1770,7 +1770,7 @@ pub const ZOOM: f32 = 104.0;
 /// The same with the button that shows the whole picture.
 pub const ZOOM_FIT: f32 = ZOOM + 46.0;
 /// The height of the bar below a large preview.
-pub const LOW: f32 = 44.0;
+pub const LOW: f32 = 36.0;
 
 /// The document with everything around it.
 pub fn editor(c: &mut Canvas, s: &mut State, hits: &mut Hits) {
@@ -1837,7 +1837,7 @@ pub fn editor(c: &mut Canvas, s: &mut State, hits: &mut Hits) {
     if let Some(x) = s.editor.top {
         c.fill(rect(left, 0.0, c.w - left - right, TITLE_HEIGHT), 0.0, panel_color(c));
         c.fill(rect(0.0, TITLE_HEIGHT - 1.0, c.w, 1.0), 0.0, c.t.ink(0.13));
-        return tool_row(c, s, hits, &tools, x, 5.0);
+        return tool_row(c, s, hits, &tools, x, (TITLE_HEIGHT - BUTTON) / 2.0);
     }
     // Without room at the top the bar is at the bottom, and it has no button to move it.
     let parts = BarParts::new(c, s, c.w - right - left - 26.0, !s.settings.on(Flag::EditorTop), low > 0.0);
@@ -1878,13 +1878,13 @@ pub const EXPORT: f32 = 104.0;
 
 /// The button that goes back to the files.
 pub fn back(c: &mut Canvas, hits: &mut Hits) {
-    let r = rect(8.0, 8.0, BACK, 28.0);
+    let r = rect(8.0, TITLE_TOP, BACK, 28.0);
     let hover = hits.add(r, Hit::Large(false));
     let warm = c.ease_on("back", hover);
     c.fill(r, round(r), c.t.ink(0.07 + 0.08 * warm));
     let ink = c.t.ink(DIM + (TEXT - DIM) * warm);
     let x = r.x + (r.w - 5.0) / 2.0 - 1.0 - 2.0 * warm;
-    c.lines(&[(x + 5.0, 17.0), (x, 22.0), (x + 5.0, 27.0)], 1.6, ink);
+    c.lines(&[(x + 5.0, r.y + 9.0), (x, r.y + 14.0), (x + 5.0, r.y + 19.0)], 1.6, ink);
 }
 
 fn plate(c: &Canvas, hits: &mut Hits, r: Rect) {
@@ -1985,7 +1985,7 @@ pub fn low_bar(c: &Canvas, hits: &mut Hits, r: Rect) {
 /// The bar for the preview of Convert, Compress and Compare: the other files, the place in a video or a document, and the zoom.
 pub fn short_bar(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect, moves: bool) {
     low_bar(c, hits, r);
-    let y = r.y + 5.0;
+    let y = r.y + 1.0;
     let (mut x, mut end) = (r.x + 10.0, r.x + r.w - 10.0);
     // Compare has both files on screen.
     if s.files.len() > 1 && !s.compare() && end - x > 240.0 {
@@ -2690,7 +2690,7 @@ pub fn panel_title(c: &mut Canvas, all: Rect, title: &str) {
     let room = all.w - 190.0;
     let title = if c.measure(title, Medium, 14.0) > room { title.trim_end_matches(" editor").trim_end_matches(" Editor").trim_end_matches(" Maker") } else { title };
     let size = 14.0 * (room / c.measure(title, Medium, 14.0)).min(1.0);
-    c.text(title, rect(all.x + 16.0, 8.0, 130.0, 28.0), Medium, size, Left, c.t.ink(TEXT));
+    c.text(title, rect(all.x + 16.0, TITLE_TOP, 130.0, 28.0), Medium, size, Left, c.t.ink(TEXT));
 }
 
 /// The tabs of the options, 40 high.

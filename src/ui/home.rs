@@ -21,31 +21,31 @@ pub fn strip(c: &mut Canvas, s: &State, hits: &mut Hits, area: Rect) {
         for tool in shown_tools(s) {
             let on = tool == s.tool;
             if on {
-                art::badge(c, rect(x + 3.0, 10.0, 24.0, 24.0), tool, c.t.accent, 0.0);
+                art::badge(c, rect(x + 3.0, TITLE_TOP + 2.0, 24.0, 24.0), tool, c.t.accent, 0.0);
                 let name = art::tool_name(tool);
                 let w = c.measure(name, Medium, 14.5) + 4.0;
-                c.text(name, rect(x + 35.0, 8.0, w, 28.0), Medium, 14.5, Left, c.t.ink(TEXT));
+                c.text(name, rect(x + 35.0, TITLE_TOP, w, 28.0), Medium, 14.5, Left, c.t.ink(TEXT));
                 x += 35.0 + w + 8.0;
                 continue;
             }
-            let r = rect(x, 7.0, 30.0, 30.0);
+            let r = rect(x, TITLE_TOP - 1.0, 30.0, 30.0);
             let open = hits.add(r, Hit::Tool(tool));
             let open = c.ease_on(("strip", tool), open);
             c.fill(r, small_radius(c), c.t.ink(0.10 * open));
             let color = art::tool_color(s, tool).mix(c.t.base, 0.45 * (1.0 - open));
-            art::badge(c, rect(x + 5.0, 12.0, 20.0, 20.0), tool, color, open);
+            art::badge(c, rect(x + 5.0, TITLE_TOP + 4.0, 20.0, 20.0), tool, color, open);
             x += 36.0;
         }
         return;
     }
-    art::badge(c, rect(x, 10.0, 24.0, 24.0), s.tool, c.t.accent, 0.0);
+    art::badge(c, rect(x, TITLE_TOP + 2.0, 24.0, 24.0), s.tool, c.t.accent, 0.0);
     let name = art::tool_name(s.tool);
     let w = c.measure(name, Medium, 14.5) + 4.0;
-    c.text(name, rect(x + 33.0, 8.0, w, 28.0), Medium, 14.5, Left, c.t.ink(TEXT));
+    c.text(name, rect(x + 33.0, TITLE_TOP, w, 28.0), Medium, 14.5, Left, c.t.ink(TEXT));
     let from = x + 33.0 + w + 8.0;
     let about = art::tool_about(s.tool);
     if from + c.measure(about, Regular, 12.5) < end {
-        c.text(about, rect(from, 9.0, end - from, 28.0), Regular, 12.5, Left, c.t.ink(FAINT + 0.06));
+        c.text(about, rect(from, TITLE_TOP + 1.0, end - from, 28.0), Regular, 12.5, Left, c.t.ink(FAINT + 0.06));
     }
 }
 
@@ -134,8 +134,8 @@ pub fn foot(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, w: f32) -> f32 {
     let small = w < 560.0;
     // The button keeps its width while its text changes.
     let mut go_w = (c.measure(&go_text, Medium, 13.0) + if part.is_some() { 28.0 } else { 60.0 }).clamp(if done || small { 132.0 } else { 150.0 }, 300.0);
-    // The button left of it empties the list, or starts over after a job.
-    let again = if done { 96.0 } else if s.running.is_none() { list_width(c, "Clear") } else { 0.0 };
+    // The button left of it empties the list.
+    let again = if s.running.is_none() { list_width(c, "Clear") } else { 0.0 };
     let mut words = words(s, hits);
     let mut said = words.0.as_ref().map_or(0.0, |t| c.measure(&t.0, Medium, 12.5) + if done { 28.0 } else { 0.0 });
     if let Some(time) = words.1.as_ref().filter(|_| done) {
@@ -183,13 +183,7 @@ pub fn foot(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, w: f32) -> f32 {
         go_w = row_w - if again > 0.0 { again + 6.0 } else { 0.0 };
     }
     let go = rect(foot.x + foot.w - go_w, line, go_w, GO);
-    if done {
-        // A second button, for the next files.
-        let r = rect(go.x - again - 6.0, line, again, GO);
-        let hover = hits.add(r, Hit::New);
-        c.fill(r, round(r), c.t.ink(if hover { 0.16 } else { 0.08 }));
-        c.text("Start over", r, Medium, 12.5, Center, c.t.ink(TEXT));
-    } else if again > 0.0 {
+    if again > 0.0 {
         let hit = if s.files.is_empty() { Hit::Modal } else { Hit::ClearFiles };
         list_button(c, hits, go.x - again - 6.0, line + (GO - 30.0) / 2.0, glyph::DELETE, "Clear", hit);
     }
@@ -335,7 +329,7 @@ fn folder_chips(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, name
     }
 }
 
-/// The row below the files: what is in the list, the button for more files and the large preview, all at the right.
+/// The row below the files: what is in the list at the left, and at the right the button for more files and the large preview.
 /// A narrow row leaves out the size of the files.
 fn list_row(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect) {
     let count = s.files.len();
@@ -352,10 +346,10 @@ fn list_row(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect) {
         right -= 6.0;
         right -= list_width(c, "Upload");
         list_button(c, hits, right, r.y, glyph::UPLOAD, "Upload", Hit::AddFiles);
-        right -= 14.0;
+        right -= 12.0;
     }
-    if right - r.x >= wide {
-        c.text(&text, rect(right - wide, r.y, wide, r.h), Regular, 12.5, Left, c.t.ink(DIM));
+    if right - r.x - 2.0 >= wide {
+        c.text(&text, rect(r.x + 2.0, r.y, wide, r.h), Regular, 12.5, Left, c.t.ink(DIM));
     }
 }
 
@@ -443,15 +437,7 @@ pub fn export(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect) {
         c.text(&time, rect(r.x + 14.0, r.y + 26.0, r.w - 28.0, 20.0), Regular, 12.0, Center, c.t.ink(DIM));
     }
     let (text, hit, part) = now(s);
-    let mut go = rect(r.x + 14.0, r.y + r.h - 54.0, r.w - 28.0, 42.0);
-    if hit == Hit::Reveal && !s.merge() {
-        // The next files. An editor may still hold work, so it has no such button.
-        let r = rect(go.x, go.y, 92.0, go.h);
-        let hover = hits.add(r, Hit::New);
-        c.fill(r, round(r), c.t.ink(if hover { 0.16 } else { 0.08 }));
-        c.text("Start over", r, Medium, 13.0, Center, c.t.ink(TEXT));
-        (go.x, go.w) = (go.x + 98.0, go.w - 98.0);
-    }
+    let go = rect(r.x + 14.0, r.y + r.h - 54.0, r.w - 28.0, 42.0);
     if hit == Hit::AddFiles && !s.files.is_empty() {
         // One file as it is would only become a copy.
         c.fill(go, round(go), c.t.ink(0.06));

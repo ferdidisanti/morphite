@@ -158,7 +158,7 @@ impl Default for Film {
 
 /// The shortest clip and the shortest drawing in seconds.
 const LEAST: f64 = 0.2;
-const HEAD: f32 = 42.0;
+const HEAD: f32 = 36.0;
 const RULER: f32 = 26.0;
 const LANE: f32 = 25.0;
 const CLIP: f32 = 96.0;
@@ -1839,12 +1839,12 @@ fn stills(seconds: f64) -> u32 {
 pub const STILL: u32 = 96;
 
 /// The height of the bar below the picture.
-pub const PLAYER: f32 = 42.0;
+pub const PLAYER: f32 = 36.0;
 
 /// The bar below the picture: the time, the button that plays, the sound and the zoom of the picture.
 pub fn player(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect) {
     let tape = s.tape();
-    let y = r.y + 6.0;
+    let y = r.y + 3.0;
     // A click next to a button must not close the preview.
     hits.add(r, Hit::Modal);
     let end = s.tracks().map_or(0.0, |t| t.1);
@@ -2582,7 +2582,7 @@ pub fn action_icon(c: &mut Canvas, what: Do, r: Rect, ink: Color) {
 
 /// The tools of the timeline. The left ones change the clips, and the right ones change the view.
 fn head(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect) {
-    let y = r.y + 6.0;
+    let y = r.y + 3.0;
     let small = r.w < 560.0;
     let w = if small { 28.0 } else { 33.0 };
     let idle = s.running.is_none();
