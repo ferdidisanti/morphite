@@ -6,23 +6,7 @@ Your files, your PC, nobody else's server. Morphite converts, compresses, merges
 
 It is one 10 MB program, free and open source, with no account, no ads and no watermark.
 
-![The Convert tool with eight pictures and a before and after preview](assets/screenshot.png)
-
-## What it does
-
-- **Convert:** images, video, audio, documents, tables and archives. HEIC to JPG, MKV to MP4, Word to PDF: 65 formats in all. A slider on the preview compares before and after.
-- **Compress:** smaller files in the same format. Pick a quality, or type a limit such as 8 MB.
-- **Merge:** PDFs, pictures and documents become one PDF. Videos become one video, and songs one track.
-- **Edit videos:** a timeline where you split, trim, speed up and mirror clips, change their sound and colors, and drag one of 15 transitions between them.
-- **Edit PDFs:** draw, write, highlight, turn pages, color the paper, number the pages and put up to 16 on a sheet.
-
-![The video editor with three clips and transitions on the timeline](assets/editor.png)
-
-If a file can stay lossless, it does. If it cannot, Morphite tells you before you start.
-
-The [guide](docs/guide.md) explains every option, all formats, the shortcuts and the command line.
-
-## Install
+## Installation
 
 Get the [latest release](https://github.com/ferdidisanti/morphite/releases/latest):
 
@@ -32,6 +16,50 @@ Get the [latest release](https://github.com/ferdidisanti/morphite/releases/lates
 Windows may show a SmartScreen warning, because the program is not signed. Click "More info", then "Run anyway".
 
 Video and audio need FFmpeg, and Office files need LibreOffice or Microsoft Office. Morphite uses the ones on your PC, or downloads FFmpeg and LibreOffice when you click Install.
+
+## What it does
+
+### Convert
+
+Images, video, audio, documents, tables and archives: 65 formats in all. HEIC to JPG, MKV to MP4, Word to PDF. A slider on the preview compares before and after.
+
+![Convert with eight pictures, the quality slider and the before and after preview](assets/convert.png)
+
+### Compress
+
+Smaller files in the same format. Pick a quality, or type a limit such as 8 MB. You see the new size before you start.
+
+![Compress with eight pictures that get 54% smaller](assets/compress.png)
+
+### Merge
+
+PDFs, pictures and documents become one PDF. Videos become one video, and audios become one audio. Drag the files into the order that you want.
+
+![Merge with a PDF and three pictures, and the preview of the new PDF](assets/merge.png)
+
+Merge has two editors. Click the preview to open them.
+
+<details>
+<summary><b>Video editor</b></summary>
+
+A timeline where you split, trim, speed up and mirror clips, and change their sound and colors. Drag one of 15 transitions between two clips, and put text and drawings on top.
+
+![The video editor with three clips and two transitions on the timeline](assets/video-editor.png)
+
+</details>
+
+<details>
+<summary><b>PDF editor</b></summary>
+
+Draw, write and highlight on the pages. Turn them, color the paper, add page numbers and put up to 16 pages on a sheet.
+
+![The PDF editor with numbered steps, a highlighted line, an arrow and a note](assets/pdf-editor.png)
+
+</details>
+
+If a file can stay lossless, it does. If it cannot, Morphite tells you before you start.
+
+The [guide](docs/guide.md) explains every option, all formats, the shortcuts and the command line.
 
 ## Privacy
 
