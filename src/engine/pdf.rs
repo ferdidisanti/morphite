@@ -55,7 +55,7 @@ pub fn render_pages(job: &Job, pdf: &Path) -> Res<Option<String>> {
             std::fs::write(&out, png).map_err(err("Cannot write the image"))?;
         } else {
             let img = ::image::load_from_memory(&png).map_err(err("Cannot draw the page"))?;
-            image::save_fitted(job, &mut Pic::new(img.to_rgb8().into()), &out)?;
+            let _ = image::save_fitted(job, &mut Pic::new(img.to_rgb8().into()), &out)?;
         }
         (job.progress)((done + 1) as f32 / count as f32);
     }

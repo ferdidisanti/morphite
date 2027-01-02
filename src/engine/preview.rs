@@ -121,6 +121,8 @@ pub struct Guess {
     pub how: Option<String>,
     /// The expected size of the first file alone.
     pub first: u64,
+    /// The quality that a size limit leads to for the first file, such as "62".
+    pub reached: Option<String>,
 }
 
 /// Converts a few samples in the temporary folder and computes the size of the whole result from them.
@@ -130,9 +132,13 @@ pub fn guess(files: &[PathBuf], plan: &Plan, look: u32, cancel: &AtomicBool) -> 
     let all: u64 = sizes.iter().sum();
     // Large batches are estimated from three files.
     let step = files.len().div_ceil(3).max(1);
-    let (mut seen, mut made, mut after, mut how, mut first) = (0u64, 0f64, None, None, 0u64);
+    let (mut seen, mut made, mut after, mut how, mut first, mut reached) = (0u64, 0f64, None, None, 0u64, None);
     for (i, file) in files.iter().enumerate().step_by(step) {
-        let (bytes, picture) = sample(file, plan, if i == 0 { look } else { 0 }, cancel, &mut how)?;
+        let mut note = None;
+        let (bytes, picture) = sample(file, plan, if i == 0 { look } else { 0 }, cancel, &mut how, &mut note)?;
+        if i == 0 {
+            reached = note.as_deref().and_then(super::reached);
+        }
         seen += sizes[i];
         made += bytes;
         if i == 0 {
@@ -146,15 +152,32 @@ pub fn guess(files: &[PathBuf], plan: &Plan, look: u32, cancel: &AtomicBool) -> 
     if limit > 0.0 && detect(&files[0]).is_some_and(|f| f.family != Family::Pdf) {
         bytes = bytes.min(limit * files.len() as f64);
     }
-    Some(Guess { bytes: bytes as u64, after, how, first })
+    Some(Guess { bytes: bytes as u64, after, how, first, reached })
+}
+
+/// The first frame of a video part as it will look. The options hold the part, a second or so.
+pub fn video_frame(file: &Path, plan: &Plan, look: u32, cancel: &AtomicBool) -> Option<Guess> {
+    let work = make_work_dir(&std::env::temp_dir()).ok()?;
+    let mut plan = plan.clone();
+    plan.settings.out_dir = Some(work.0.clone());
+    let made = convert(file, &plan, cancel, &|_| {}).ok()?.files;
+    let after = picture(made.first()?, look, 0.0);
+    Some(Guess { bytes: 0, after, how: None, first: 0, reached: None })
 }
 
 fn media_or_pages(file: &Path, from: Fmt) -> Option<f64> {
     if from.family == Family::Pdf { pdf::size(file).map(|f| f.0 as f64) } else { media::length(file) }
 }
 
-/// The size of one converted file, and how it looks. Sets `how` once, for video and sound.
-fn sample(file: &Path, plan: &Plan, look: u32, cancel: &AtomicBool, how: &mut Option<String>) -> Option<(f64, Option<Pixels>)> {
+/// The size of one converted file, and how it looks. Sets `how` once, for video and sound, and `last` to the note.
+fn sample(
+    file: &Path,
+    plan: &Plan,
+    look: u32,
+    cancel: &AtomicBool,
+    how: &mut Option<String>,
+    last: &mut Option<String>,
+) -> Option<(f64, Option<Pixels>)> {
     let from = detect(file)?;
     let size = file.metadata().ok()?.len() as f64;
     if plan.to == Some(from) {
@@ -166,6 +189,7 @@ fn sample(file: &Path, plan: &Plan, look: u32, cancel: &AtomicBool, how: &mut Op
     plan.settings.out_dir = Some(work.0.clone());
     let mut run = |plan: &Plan| -> Option<(f64, Vec<PathBuf>)> {
         let super::Outcome { files: made, note } = convert(file, plan, cancel, &|_| {}).ok()?;
+        last.clone_from(&note);
         if made.is_empty() {
             return Some((size, made));
         }
