@@ -10,7 +10,7 @@ use crate::engine::ink::{self, Ink};
 use crate::engine::media;
 use crate::engine::preview::clock;
 use crate::engine::merge::{Item, Kind, LOUDEST, QUIET, SILENT, SPEEDS, Touch};
-use crate::settings::Flag;
+use crate::settings::{Flag, Num};
 use std::path::PathBuf;
 
 /// A part of a video in the timeline. The same file can have several.
@@ -87,6 +87,8 @@ pub struct Film {
     /// The open tab of the options for a clip, and the one for a drawing.
     pub tab: usize,
     pub ink_tab: usize,
+    /// The open tab of the options for the whole video.
+    pub whole_tab: usize,
     /// The timeline without its buttons, from the last paint.
     pub area: Rect,
     /// 1 shows the whole video. `left` is the second at the left end.
@@ -97,7 +99,7 @@ pub struct Film {
 
 impl Default for Film {
     fn default() -> Self {
-        Film { cuts: vec![], clip: None, long: 5.0, fade: 0.0, always: false, tab: 0, ink_tab: 0, area: Rect::default(), zoom: 1.0, left: 0.0, haul: None }
+        Film { cuts: vec![], clip: None, long: 5.0, fade: 0.0, always: false, tab: 0, ink_tab: 0, whole_tab: 0, area: Rect::default(), zoom: 1.0, left: 0.0, haul: None }
     }
 }
 
@@ -513,7 +515,7 @@ impl State {
 
     /// Runs a button of the video editor. Returns false if it is not one.
     pub fn act_film(&mut self, what: Do) -> bool {
-        let tabs_of_clip = tabs(self).0.len() == 4;
+        let open = tabs(self).0;
         match what {
             Do::Split => self.split(),
             Do::CutLeft => self.cut_side(false),
@@ -528,7 +530,12 @@ impl State {
             }
             Do::Tab(i) => {
                 let film = &mut self.editor.film;
-                *if tabs_of_clip { &mut film.tab } else { &mut film.ink_tab } = i;
+                let tab = match open {
+                    CLIP_TABS => &mut film.tab,
+                    WHOLE_TABS => &mut film.whole_tab,
+                    _ => &mut film.ink_tab,
+                };
+                *tab = i;
                 self.editor.options_at = 0.0;
             }
             Do::WholeFilm => (self.editor.film.zoom, self.editor.film.left) = (1.0, 0.0),
@@ -1167,12 +1174,16 @@ pub fn player(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect) {
     }
 }
 
-/// The tabs of the options for the chosen clip or drawing, and which one is open.
+const CLIP_TABS: &[&str] = &["Video", "Audio", "Speed", "Adjust"];
+const WHOLE_TABS: &[&str] = &["Info", "Sound", "Transitions"];
+
+/// The tabs of the options for the chosen clip or drawing or for the whole video, and which one is open.
 pub fn tabs(s: &State) -> (&'static [&'static str], usize) {
     let e = &s.editor;
     match (e.target(), e.tool) {
         (Some(_), _) | (_, InkTool::Draw(_)) => (&["Style", "Time"], e.film.ink_tab),
-        (None, InkTool::Select) if e.film.clip.is_some_and(|i| i < s.cuts().len()) => (&["Video", "Audio", "Speed", "Adjust"], e.film.tab),
+        (None, InkTool::Select) if e.film.clip.is_some_and(|i| i < s.cuts().len()) => (CLIP_TABS, e.film.tab),
+        (None, InkTool::Select) => (WHOLE_TABS, e.film.whole_tab),
         _ => (&[], 0),
     }
 }
@@ -1195,9 +1206,21 @@ pub fn clip_tab(s: &State) -> Vec<Row> {
         _ => vec![slider("Brightness", Dial::Light), slider("Contrast", Dial::Contrast), slider("Color strength", Dial::Vivid)],
     };
     rows.push(Row::Acts);
-    if s.editor.film.tab == 1 {
-        rows.push(Row::Switch("Level all clips", "Every clip plays equally loud.", Flag::MergeLevel));
+    rows
+}
+
+/// The options of the whole video in the tabs next to its facts.
+pub fn whole_tab(s: &State) -> Vec<Row> {
+    let mute = Row::Switch("Remove the sound", "The new video has no sound.", Flag::MergeMute);
+    if s.editor.film.whole_tab == 1 {
+        let level = Row::Switch("Same loudness", "All clips play equally loud.", Flag::MergeLevel);
+        return if s.settings.on(Flag::MergeMute) { vec![mute] } else { vec![level, mute] };
     }
+    let mut rows = vec![Row::Pick("Between videos", Num::MergeJoin, &["Cut", "Crossfade", "Black"])];
+    if s.settings.num(Num::MergeJoin) > 0 {
+        rows.push(Row::Number("Fade length", Num::MergeCross));
+    }
+    rows.push(Row::Number("Fade in and out", Num::MergeFade));
     rows
 }
 
@@ -1211,7 +1234,7 @@ pub fn facts(s: &State) -> Vec<Row> {
         rows.push(Row::Fact("Size", format!("{w} x {h}")));
         rows.push(Row::Fact("Frame rate", format!("{} fps", (fps * 100.0).round() / 100.0)));
     }
-    rows.push(Row::Note("Click a clip to change its picture, its sound and its speed."));
+    rows.push(Row::Note("Click a clip to change its picture, its sound and its speed. Esc comes back here."));
     rows
 }
 
@@ -1568,7 +1591,7 @@ mod tests {
     use super::*;
     use crate::engine::VIDEO_TEST;
     use crate::engine::preview::Facts;
-    use crate::settings::{Num, Settings, Tool};
+    use crate::settings::{Settings, Tool};
 
     /// a.mp4 with 8 seconds and b.mp4 with 6 seconds. A second is 10 pixels wide.
     fn open() -> State {
@@ -1618,6 +1641,21 @@ mod tests {
         }
         s.undo_ink(true);
         assert_eq!(names(&s), "aab");
+    }
+
+    #[test]
+    fn the_whole_video_has_its_own_tabs() {
+        let mut s = open();
+        s.act_film(Do::Tab(2));
+        assert_eq!((tabs(&s), whole_tab(&s).len()), ((WHOLE_TABS, 2), 2));
+        s.settings.set_num(Num::MergeJoin, 1);
+        assert_eq!(whole_tab(&s).len(), 3);
+        // A clip keeps its own open tab.
+        s.editor.film.clip = Some(0);
+        s.act_film(Do::Tab(1));
+        assert_eq!(tabs(&s), (CLIP_TABS, 1));
+        s.editor.film.clip = None;
+        assert_eq!(tabs(&s), (WHOLE_TABS, 2));
     }
 
     #[test]

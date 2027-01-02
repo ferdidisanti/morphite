@@ -416,23 +416,31 @@ pub fn slider(c: &Canvas, hits: &mut Hits, s: &State, track: Rect, parts: &[f32]
         parts[s.held_end as usize] = detent(part, steps);
     }
     let two = parts[1] >= 0.0;
-    c.fill(track, 2.0, c.t.ink(0.16));
+    c.fill(rect(track.x - KNOB, track.y, track.w + KNOB * 2.0, 4.0), 2.0, c.t.ink(0.16));
     let at = |p: f32| track.x + track.w * p.clamp(0.0, 1.0);
-    let (from, to) = if two { (at(parts[0]), at(parts[1])) } else { (track.x, at(parts[0])) };
+    let (from, to) = if two { (at(parts[0]), at(parts[1])) } else { (track.x - KNOB, at(parts[0])) };
     c.fill(rect(from, track.y, (to - from).max(0.0), 4.0), 2.0, c.t.accent);
     if stops {
         for i in 0..=steps {
             let x = at(i as f32 / steps as f32);
             let here = (x - to).abs() < 1.0 || two && (x - from).abs() < 1.0;
+            // The ends of the track show the first and the last place.
+            if !here && (i == 0 || i == steps) {
+                continue;
+            }
             let passed = x >= from && x <= to;
             let color = if here { c.t.ink(TEXT) } else if passed { c.t.accent } else { c.t.ink(0.26) };
             c.fill(rect(x - 0.75, track.y + 12.0, 1.5, if here { 6.0 } else { 4.0 }), 0.75, color);
         }
     }
     for p in parts.iter().filter(|p| **p >= 0.0) {
-        c.circle(at(*p), track.y + 2.0, if hover || held.is_some() { 8.0 } else { 7.0 }, c.t.ink.alpha(1.0));
+        c.circle(at(*p), track.y + 2.0, if hover || held.is_some() { KNOB + 1.0 } else { KNOB }, c.t.ink.alpha(1.0));
     }
 }
+
+/// The radius of the knob. The track goes this far beyond the first and the last place, so that it starts and ends
+/// where the texts and the other options do.
+const KNOB: f32 = 7.0;
 
 /// The width of a number that the user can type.
 pub fn number_width(c: &mut Canvas, s: &State, text: &str, knob: Knob, end: bool) -> f32 {

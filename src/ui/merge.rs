@@ -11,8 +11,8 @@ use crate::engine::pages::PAPERS;
 use crate::formats::{Family, detect};
 use crate::settings::{Flag, Num, Paint, Settings};
 
-/// White, sepia and black, for the paper of a PDF and for the bars of a video. The user mixes the others.
-pub const PAPER_COLORS: &[u32] = &[0xFFFFFF, 0xF4ECD8, 0x000000];
+/// Black, sepia and white, for the paper of a PDF and for the bars of a video. The user mixes the others.
+pub const PAPER_COLORS: &[u32] = &[0x000000, 0xF4ECD8, 0xFFFFFF];
 
 /// A choice, a slider or a switch among the options.
 enum Row {
@@ -29,13 +29,20 @@ enum Row {
     Color(&'static str, Paint, &'static [u32]),
     /// The pages on a sheet. The files decide the most.
     Sheet(&'static str, Num),
-    /// The place of the page numbers, on a drawing of a page.
-    Spots(&'static str, Num),
     /// The orientation of the pages, as cards with a drawing.
     Cards(&'static str, Num, &'static [&'static str]),
 }
 
-/// The options that change something for this kind of merge.
+/// The options that are only in the editor.
+fn in_editor(kind: Kind) -> (&'static [Num], &'static [Flag]) {
+    match kind {
+        Kind::Pages => (&[Num::MergeNumbers], &[]),
+        Kind::Video => (&[Num::MergeJoin, Num::MergeCross, Num::MergeFade], &[Flag::MergeLevel, Flag::MergeMute]),
+        Kind::Audio => (&[], &[]),
+    }
+}
+
+/// The options in the panel that change something for this kind of merge.
 fn rows(s: &State, kind: Kind) -> Vec<Row> {
     sections(s, kind).into_iter().flat_map(|g| g.2).collect()
 }
@@ -44,7 +51,6 @@ fn rows(s: &State, kind: Kind) -> Vec<Row> {
 fn sections(s: &State, kind: Kind) -> Vec<(Group, &'static str, Vec<Row>)> {
     use Row::*;
     let num = |n| s.settings.num(n);
-    let chapters = |name| Switch(name, Flag::MergeChapters);
     match kind {
         Kind::Pages => {
             let pages = vec![
@@ -53,7 +59,7 @@ fn sections(s: &State, kind: Kind) -> Vec<(Group, &'static str, Vec<Row>)> {
                 Slide("Margin", Num::MergeMargin),
                 Color("Page color", Paint::Page, PAPER_COLORS),
             ];
-            let layout = vec![Sheet("Pages on a sheet", Num::MergeSheet), Spots("Page numbers", Num::MergeNumbers)];
+            let layout = vec![Sheet("Pages on a sheet", Num::MergeSheet)];
             vec![(Group::Pages, "Pages", pages), (Group::Layout, "Layout", layout), (Group::File, "File", vec![])]
         }
         Kind::Video => {
@@ -68,21 +74,7 @@ fn sections(s: &State, kind: Kind) -> Vec<(Group, &'static str, Vec<Row>)> {
             if num(Num::MergeFill) == 0 {
                 picture.insert(3, Color("Color of the bars", Paint::Bars, PAPER_COLORS));
             }
-            let mut between = vec![Pick("Between videos", Num::MergeJoin, &["Cut", "Crossfade", "Black"])];
-            if num(Num::MergeJoin) > 0 {
-                between.push(Slide("Fade length", Num::MergeCross));
-            }
-            between.push(Slide("Fade in and out", Num::MergeFade));
-            let mut sound = vec![Switch("Remove the sound", Flag::MergeMute)];
-            if !s.settings.on(Flag::MergeMute) {
-                sound.insert(0, Switch("Same loudness", Flag::MergeLevel));
-            }
-            vec![
-                (Group::Picture, "Picture", picture),
-                (Group::Sound, "Sound", sound),
-                (Group::Transitions, "Transitions", between),
-                (Group::File, "File", vec![chapters("Chapter for each video")]),
-            ]
+            vec![(Group::Picture, "Picture", picture), (Group::File, "File", vec![Switch("Chapter for each video", Flag::MergeChapters)])]
         }
         Kind::Audio => {
             let is = |list: &[&str]| s.target.is_some_and(|t| list.contains(&t.id));
@@ -100,14 +92,14 @@ fn sections(s: &State, kind: Kind) -> Vec<(Group, &'static str, Vec<Row>)> {
             }
             between.push(Slide("Fade in and out", Num::MergeFade));
             // WAV, AIFF and AAC have no chapters.
-            let file = if is(&["wav", "aiff", "aac"]) { vec![] } else { vec![chapters("Chapter for each file")] };
+            let file = if is(&["wav", "aiff", "aac"]) { vec![] } else { vec![Switch("Chapter for each file", Flag::SoundChapters)] };
             vec![(Group::Sound, "Sound", sound), (Group::Transitions, "Transitions", between), (Group::File, "File", file)]
         }
     }
 }
 
 /// What a closed section says about its options.
-fn inside(s: &State, kind: Kind, group: Group, list: &[Row]) -> String {
+fn inside(s: &State, group: Group, list: &[Row]) -> String {
     let mut words: Vec<String> = vec![];
     for row in list {
         match row {
@@ -122,11 +114,9 @@ fn inside(s: &State, kind: Kind, group: Group, list: &[Row]) -> String {
             Row::Paper(_, num) => words.push(paper_name(s.settings.num(*num)).into()),
             Row::Slide(_, Num::MergeFade) if s.settings.num(Num::MergeFade) > 0 => words.push("fade in and out".into()),
             Row::Sheet(..) if s.sheet() > 1 => words.push(format!("{} on a sheet", s.sheet())),
-            Row::Spots(_, num) if s.settings.num(*num) > 0 => words.push("numbers".into()),
-            Row::Slide(..) | Row::Sheet(..) | Row::Spots(..) | Row::Color(..) => {}
+            Row::Slide(..) | Row::Sheet(..) | Row::Color(..) => {}
             Row::Switch(name, flag) if s.settings.on(*flag) => words.push(match flag {
-                Flag::MergeChapters => "Chapters".into(),
-                Flag::MergeMute => "Removed".into(),
+                Flag::MergeChapters | Flag::SoundChapters => "Chapters".into(),
                 _ => name.to_string(),
             }),
             Row::Switch(..) => {}
@@ -135,31 +125,35 @@ fn inside(s: &State, kind: Kind, group: Group, list: &[Row]) -> String {
     if group == Group::File && s.settings.on(Flag::Strip) {
         words.push("metadata removed".into());
     }
-    if words.is_empty() && kind == Kind::Video && group == Group::Sound {
-        words.push("As it is".into());
-    }
     words.join(", ")
 }
 
-/// True if an option on screen has another value than at first.
+/// True if an option of the panel or of the editor has another value than at first.
 pub fn changed(s: &State, kind: Kind) -> bool {
     let first = Settings::default();
+    let (nums, flags) = in_editor(kind);
+    if nums.iter().any(|n| s.settings.num(*n) != first.num(*n)) || flags.iter().any(|f| s.settings.on(*f) != first.on(*f)) {
+        return true;
+    }
     rows(s, kind).iter().any(|row| match row {
-        Row::Pick(_, num, _) | Row::Cards(_, num, _) | Row::Stops(_, num, _) | Row::Shape(_, num) | Row::Slide(_, num) | Row::Sheet(_, num) | Row::Spots(_, num) | Row::Paper(_, num) => s.settings.num(*num) != first.num(*num),
+        Row::Pick(_, num, _) | Row::Cards(_, num, _) | Row::Stops(_, num, _) | Row::Shape(_, num) | Row::Slide(_, num) | Row::Sheet(_, num) | Row::Paper(_, num) => s.settings.num(*num) != first.num(*num),
         Row::Color(_, paint, _) => s.settings.paint(*paint) != first.paint(*paint),
         Row::Switch(_, flag) => s.settings.on(*flag) != first.on(*flag),
     })
 }
 
-/// Sets the options on screen back to their first values. The other kinds of merge keep theirs.
+/// Sets the options of the panel and of the editor back to their first values. The other kinds of merge keep theirs.
 pub fn reset(s: &mut State) {
     let Some(kind) = s.merge_kind() else { return };
     let first = Settings::default();
+    let (nums, flags) = in_editor(kind);
+    nums.iter().for_each(|n| s.settings.set_num(*n, first.num(*n)));
+    flags.iter().for_each(|f| s.settings.set_flag(*f, first.on(*f)));
     // An option can hide others, and they come back into view with it.
     while changed(s, kind) {
         for row in rows(s, kind) {
             match row {
-                Row::Pick(_, num, _) | Row::Cards(_, num, _) | Row::Stops(_, num, _) | Row::Shape(_, num) | Row::Slide(_, num) | Row::Sheet(_, num) | Row::Spots(_, num) | Row::Paper(_, num) => s.settings.set_num(num, first.num(num)),
+                Row::Pick(_, num, _) | Row::Cards(_, num, _) | Row::Stops(_, num, _) | Row::Shape(_, num) | Row::Slide(_, num) | Row::Sheet(_, num) | Row::Paper(_, num) => s.settings.set_num(num, first.num(num)),
                 Row::Color(_, paint, _) => s.settings.set_paint(paint, first.paint(paint)),
                 Row::Switch(_, flag) => s.settings.set_flag(flag, first.on(flag)),
             }
@@ -290,10 +284,16 @@ fn cards(c: &mut Canvas, hits: &mut Hits, x: f32, y: f32, w: f32, num: Num, now:
     HIGH
 }
 
+/// The places of the page numbers, in the order of `Num::MergeNumbers`.
+pub const PLACES: [&str; 9] = ["Off", "Bottom left", "Bottom middle", "Bottom right", "Top left", "Top middle", "Top right", "Left side", "Right side"];
+
+/// The height of the drawing for the page numbers.
+pub const SPOTS: f32 = 128.0;
+
 /// A drawing of a page with the eight places for its number. A click on the chosen one takes the numbers away.
-/// Returns the height.
-fn spots(c: &mut Canvas, hits: &mut Hits, x: f32, y: f32, w: f32, num: Num, now: i32) -> f32 {
-    let page = rect(x + 1.0, y, 100.0, 128.0);
+pub fn spots(c: &mut Canvas, hits: &mut Hits, x: f32, y: f32, w: f32, now: i32) {
+    let num = Num::MergeNumbers;
+    let page = rect(x + 1.0, y, 100.0, SPOTS);
     c.fill(page, 4.0, c.t.ink(0.05));
     c.stroke(page, 4.0, c.t.ink(0.3));
     for i in 0..5 {
@@ -322,8 +322,7 @@ fn spots(c: &mut Canvas, hits: &mut Hits, x: f32, y: f32, w: f32, num: Num, now:
     }
     let at = page.x + page.w + 16.0;
     let room = x + w - at;
-    let name = ["Off", "Bottom left", "Bottom middle", "Bottom right", "Top left", "Top middle", "Top right", "Left side", "Right side"][now.clamp(0, 8) as usize];
-    c.text(name, rect(at, y, room, 22.0), Regular, 12.5, Left, c.t.ink(TEXT));
+    c.text(PLACES[now.clamp(0, 8) as usize], rect(at, y, room, 22.0), Regular, 12.5, Left, c.t.ink(TEXT));
     let about = if now == 0 { "Click a dot to put the number there." } else { "Click another dot to move it." };
     let h = c.paragraph_height(about, room, 11.5);
     c.paragraph(about, rect(at, y + 24.0, room, h + 4.0), 11.5, c.t.ink(FAINT + 0.06));
@@ -331,7 +330,6 @@ fn spots(c: &mut Canvas, hits: &mut Hits, x: f32, y: f32, w: f32, num: Num, now:
         let wide = c.measure("Turn off", Regular, 12.5) + 26.0;
         button(c, hits, at + wide, y + h + 36.0, "Turn off", Hit::Set(num, 0));
     }
-    page.h
 }
 
 /// A card for each shape. Returns the height.
@@ -380,7 +378,7 @@ pub fn options(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, mut y: f32, w
         y += 44.0;
     }
     for (group, title, list) in sections(s, kind) {
-        if !panel::head(c, s, hits, x, &mut y, w, group, title, &inside(s, kind, group, &list)) {
+        if !panel::head(c, s, hits, x, &mut y, w, group, title, &inside(s, group, &list)) {
             continue;
         }
         for one in list {
@@ -389,6 +387,11 @@ pub fn options(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, mut y: f32, w
         y = if group == Group::File { file(c, hits, y) } else { y + 4.0 };
     }
     y
+}
+
+/// The value of a slider in words.
+pub fn shown(num: Num, value: i32) -> String {
+    if num == Num::MergeFade && value == 0 { "Off".into() } else { num.range().show(value) }
 }
 
 /// Draws one option. Returns the end.
@@ -446,7 +449,7 @@ fn row(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, mut y: f32, w: f32, r
             label(c, name, y);
             let range = num.range();
             let value = s.settings.num(num);
-            let text = if num == Num::MergeFade && value == 0 { "Off".into() } else { range.show(value) };
+            let text = shown(num, value);
             panel::number(c, hits, s, x + w, y - 1.0, &text, Knob::Num(num), false);
             let part = (value - range.min) as f32 / (range.max - range.min) as f32;
             let steps = if range.step > 1 { range.steps() } else { 0 };
@@ -489,10 +492,6 @@ fn row(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, mut y: f32, w: f32, r
             let part = stops.iter().position(|n| *n == now).unwrap_or(last) as f32 / last as f32;
             panel::slider(c, hits, s, rect(x + 8.0, y + 32.0, w - 16.0, 4.0), &[part], last as i32, Knob::Num(num));
             y += 64.0;
-        }
-        Row::Spots(name, num) => {
-            label(c, name, y);
-            y += 26.0 + spots(c, hits, x, y + 26.0, w, num, s.settings.num(num)) + 14.0;
         }
         Row::Switch(name, flag) => {
             c.text(name, rect(x, y, w - 44.0, 26.0), Regular, 12.5, Left, c.t.ink(DIM + 0.15));
