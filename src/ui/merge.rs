@@ -34,9 +34,6 @@ fn rows(s: &State, kind: Kind) -> Vec<Row> {
             list.push(Slide("Margin", Num::MergeMargin));
             list.push(Sheet("Pages on a sheet", Num::MergeSheet));
             list.push(Spots("Page numbers", Num::MergeNumbers));
-            list.push(Switch("Bookmark for each file", Flag::MergeBookmarks, "PDF readers list the files at the side. A click jumps to a file."));
-            list.push(Switch("Contents page", Flag::MergeContents, "Adds a first page with the name and the page number of each file."));
-            list.push(Switch("New sheet for each file", Flag::MergeEven, "For two-sided printing. Adds an empty page where a file would start on the back of another one."));
         }
         Kind::Video => {
             list.push(Pick("Size", Num::MergeFrame, &["First", "Largest", "720p", "1080p", "4K"]));

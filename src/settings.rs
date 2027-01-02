@@ -40,12 +40,6 @@ pub enum Flag {
     Merge,
     /// Hides the recent files of Merge in the sidebar.
     FoldMerge,
-    /// Merge: a bookmark for each file.
-    MergeBookmarks,
-    /// Merge: a page with the list of files.
-    MergeContents,
-    /// Merge: every file starts on the front of a sheet.
-    MergeEven,
     /// Merge: a chapter for each video or sound.
     MergeChapters,
     /// Merge: makes all files equally loud.
@@ -66,7 +60,7 @@ pub enum Tool {
     Merge,
 }
 
-const FLAGS: [(&str, bool); 27] = [
+const FLAGS: [(&str, bool); 24] = [
     ("quiet", false),
     ("strip_metadata", false),
     ("lossless_only", false),
@@ -87,9 +81,6 @@ const FLAGS: [(&str, bool); 27] = [
     ("fold_compress", false),
     ("merge", true),
     ("fold_merge", false),
-    ("merge_bookmarks", true),
-    ("merge_contents", false),
-    ("merge_even", false),
     ("merge_chapters", true),
     ("merge_level", false),
     ("merge_mute", false),
@@ -236,7 +227,7 @@ const NUMS: [Range; 40] = [
     range("video_codec", 0, 3, 0, ""),
     range("side_by", 0, 1, 0, ""),
     range("convert_by", 0, 1, 0, ""),
-    range("merge_paper", 0, 6, 0, ""),
+    range("merge_paper", 0, 6, 2, ""),
     range("merge_turn", 0, 2, 0, ""),
     range("merge_margin", 0, 50, 0, " mm"),
     range("merge_per_sheet", 1, 16, 1, ""),
@@ -416,6 +407,10 @@ impl Settings {
                     _ => PAINTS[i].1,
                 };
             }
+        }
+        // Until 0.18.0 the pages kept their size at first, and the file had this line. A4 is the first choice now.
+        if text.contains("merge_bookmarks=") && s.num(Num::MergePaper) == 0 {
+            s.set_num(Num::MergePaper, 2);
         }
         // Version 0.1.0 had one folder and no list.
         if let Some(dir) = s.out_dir.clone() {
