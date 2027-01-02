@@ -350,7 +350,8 @@ pub fn main_window(c: &mut Canvas, s: &mut State, maximized: bool, hits: &mut Hi
     s.panel_area = Rect::default();
     if details {
         let covered = if note_h > 0.0 { note_h + 20.0 } else { 0.0 };
-        panel::details_panel(c, s, hits, rect(right, 0.0, panel_w, c.h), covered);
+        let area = rect(right, 0.0, panel_w, c.h);
+        if s.studio() { super::studio::options(c, s, hits, area, covered) } else { panel::details_panel(c, s, hits, area, covered) }
     }
     if note_h > 0.0 {
         let w = panel_w.max(288.0) - 20.0;
@@ -371,10 +372,10 @@ pub fn main_window(c: &mut Canvas, s: &mut State, maximized: bool, hits: &mut Hi
         c.hide(false);
     }
     if s.large && s.page.is_none() {
-        panel::large_preview(c, s, hits);
+        if s.studio() { super::studio::large(c, s, hits) } else { panel::large_preview(c, s, hits) }
     }
     super::gallery::held_tile(c, s);
-    if details || s.looks() || s.compare() {
+    if (details || s.looks() || s.compare()) && !s.studio() {
         panel::want_pictures(s);
     }
 
@@ -392,7 +393,7 @@ pub fn main_window(c: &mut Canvas, s: &mut State, maximized: bool, hits: &mut Hi
     let x = window_buttons(c, hits, &[(glyph::CLOSE, Hit::Close), (size, Hit::Maximize), (glyph::MINIMIZE, Hit::Minimize)]);
     if s.large && s.page.is_none() {
         let mut end = x;
-        if !s.compare() {
+        if !s.compare() && !s.studio() {
             layout_button(c, hits, rect(x - 44.0, 8.0, 36.0, 28.0), true, s.editor.options.w > 0.0, Hit::Do(Do::Options));
             end -= 40.0;
         }
@@ -435,16 +436,18 @@ pub fn tip_text(s: &State, hit: Hit) -> Option<String> {
         _ if s.page.is_some() || s.setup.is_some() => return None,
         Hit::Settings(_) => ("Settings", Some(Action::Settings)),
         Hit::OpenFolder => ("Open the folder of new files", None),
-        Hit::Toggle(Flag::MergeMute) if s.settings.on(Flag::MergeMute) => ("Give the video its sound back", None),
-        Hit::Toggle(Flag::MergeMute) => ("Mute the whole video", None),
         Hit::Toggle(Flag::Sidebar) if s.side_w > 0.0 => ("Hide the sidebar", Some(Action::Sidebar)),
         Hit::Toggle(Flag::Sidebar) => ("Show the sidebar", Some(Action::Sidebar)),
+        Hit::Toggle(Flag::Panel) if s.studio() => (if s.details_shown { "Hide the options" } else { "Show the options" }, Some(Action::Details)),
         Hit::Toggle(Flag::Panel) if s.details_shown => ("Hide the details", Some(Action::Details)),
         Hit::Toggle(Flag::Panel) => ("Show the details", Some(Action::Details)),
         Hit::AddFiles if !s.files.is_empty() => ("Add more files to the list", Some(Action::ChooseFiles)),
         Hit::ClearFiles => ("Empty the list. The files stay on your PC", None),
-        Hit::Options if s.merge() => ("Cut, draw and change the files", None),
+        Hit::Options if s.pdf() => ("Draw and write on the pages, and change all options", None),
         Hit::Options => ("See before and after, and change all options", None),
+        Hit::DropLines => ("Take the subtitles away", None),
+        Hit::Step(-1) => ("Previous file", Some(Action::Previous)),
+        Hit::Step(_) => ("Next file", Some(Action::Next)),
         Hit::AddFolder => ("Add a folder for new files", None),
         Hit::Forget(_) | Hit::RemoveFile(_) => ("Take off the list", None),
         Hit::Start if s.can_start() => (tool_verb(s.tool), Some(Action::Convert)),
@@ -454,7 +457,7 @@ pub fn tip_text(s: &State, hit: Hit) -> Option<String> {
         Hit::LookMenu(_) if s.look_menu => ("Close", None),
         Hit::LookMenu(_) => ("Preview settings", None),
         Hit::Large(false) => ("Close the preview", None),
-        Hit::Play if s.playing.is_some() => ("Stop", Some(Action::Play)),
+        Hit::Play if s.playing.is_some() || s.studio() && s.studio.playing => ("Stop", Some(Action::Play)),
         Hit::Play => ("Play", Some(Action::Play)),
         Hit::Mute if s.volume() == 0 => ("Turn the sound on", None),
         Hit::Mute => ("Mute", None),
@@ -588,7 +591,7 @@ pub fn setup_window(c: &mut Canvas, s: &State, hits: &mut Hits) {
     background(c, s, rect(0.0, 0.0, c.w, c.h));
     let (x, w) = (24.0, c.w - 48.0);
     let (title, about) = match (&setup.phase, setup.uninstall) {
-        (Phase::Choose, false) => ("Install Morphite", "It converts, compresses, merges and edits files on this PC."),
+        (Phase::Choose, false) => ("Install Morphite", "It converts, compresses, compares and joins files on this PC."),
         (Phase::Choose, true) => ("Uninstall Morphite", "Choose what to delete. This cannot be undone."),
         (Phase::Working(..), false) => ("Installing Morphite", "Programs are downloaded from their makers and checked."),
         (Phase::Working(..), true) => ("Uninstalling Morphite", ""),
@@ -725,6 +728,8 @@ fn sidebar(c: &mut Canvas, s: &mut State, hits: &mut Hits, width: f32) {
 
 /// The height of a tool in the sidebar.
 const TOOL_ROW: f32 = 54.0;
+/// The height of the line between two groups of tools.
+const SPLIT: f32 = 13.0;
 
 /// Each tool with the files it made last. A list can fold away, and each file can leave it.
 fn tool_lists(c: &mut Canvas, s: &mut State, hits: &mut Hits, top: f32, width: f32) {
@@ -733,14 +738,22 @@ fn tool_lists(c: &mut Canvas, s: &mut State, hits: &mut Hits, top: f32, width: f
     let count = |s: &State, tool: Tool| s.recent.iter().filter(|r| r.tool == tool).count();
     // A list stays folded until it has a file.
     let open = |s: &State, tool: Tool, flag: Option<Flag>| flag.is_some_and(|f| !s.settings.on(f)) && count(s, tool) > 0;
-    let content: f32 = tools.iter().map(|t| TOOL_ROW + 4.0 + if open(s, t.0, t.1) { count(s, t.0) as f32 * 30.0 + 8.0 } else { 0.0 }).sum();
+    // A line stands between the tools that take files as they are and the makers.
+    let makes = |t: Tool| matches!(t, Tool::Gif | Tool::Ascii | Tool::Pdf);
+    let line = tools.iter().position(|t| makes(t.0)).filter(|i| *i > 0);
+    let rows: f32 = tools.iter().map(|t| TOOL_ROW + 4.0 + if open(s, t.0, t.1) { count(s, t.0) as f32 * 30.0 + 8.0 } else { 0.0 }).sum();
+    let content = rows + if line.is_some() { SPLIT } else { 0.0 };
     let list = rect(0.0, top, width, (c.h - 52.0 - top).max(0.0));
     s.side_room = (content - list.h).max(0.0);
     s.side_scroll = s.side_scroll.clamp(0.0, s.side_room);
     c.clip(list);
     hits.range = Some((list.y, list.y + list.h));
     let mut y = top - s.side_scroll;
-    for &(tool, flag) in tools {
+    for (i, &(tool, flag)) in tools.iter().enumerate() {
+        if line == Some(i) {
+            c.fill(rect(16.0, (y + SPLIT / 2.0 - 2.5).round(), width - 32.0, 1.0), 0.0, c.t.ink(0.09));
+            y += SPLIT;
+        }
         let chosen = s.tool == tool;
         let over = matches!(hits.hover, Hit::Tool(t) | Hit::Fold(t) | Hit::ClearTool(t) if t == tool);
         let r = rect(8.0, y, width - 16.0, TOOL_ROW);
@@ -848,7 +861,7 @@ pub fn status_line(c: &mut Canvas, s: &State, hits: &mut Hits, status: Rect) {
                     _ => s.settings.folders.get(i - 1).map(|f| f.display().to_string()).unwrap_or_default(),
                 };
                 c.text(&text, status, Regular, 12.5, Center, c.t.ink(FAINT));
-            } else if s.merge() && s.files.len() > 1 {
+            } else if s.pdf() && s.files.len() > 1 {
                 c.text("Drag the files to change their order", status, Regular, 12.5, Center, c.t.ink(FAINT));
             }
         }
@@ -1190,15 +1203,17 @@ pub fn tool_verb(tool: Tool) -> &'static str {
 }
 
 /// The page that shows FFmpeg and LibreOffice.
-pub const PROGRAMS: usize = 5;
-const SHORTCUTS: usize = 6;
-const ABOUT: usize = 7;
-pub const PAGES: [(char, &str); 8] = [
+pub const PROGRAMS: usize = 7;
+const SHORTCUTS: usize = 8;
+const ABOUT: usize = 9;
+pub const PAGES: [(char, &str); 10] = [
     ('\u{E9E9}', "General"),
     ('\u{E790}', "Appearance"),
     (glyph::CONVERT, "Convert"),
     (glyph::COMPRESS, "Compress"),
-    (glyph::MERGE, "Merge"),
+    ('\u{E714}', "GIF Maker"),
+    ('\u{E8D2}', "ASCII Maker"),
+    (glyph::MERGE, "PDF Maker"),
     (glyph::DOWNLOAD, "Programs"),
     (glyph::KEYBOARD, "Shortcuts"),
     (glyph::INFO, "About"),
@@ -1221,14 +1236,16 @@ fn page_rows(s: &State, page: usize) -> Vec<(&'static str, Vec<Row>)> {
                 row("Details panel", "Preview, hidden info, expected size and file details", Toggle(Flag::Panel)),
                 row("Show Convert", "The tool that changes the format", Toggle(Flag::Convert)),
                 row("Show Compress", "The tool that makes files smaller", Toggle(Flag::Compress)),
-                row("Show Merge", "The tool that joins files into one", Toggle(Flag::Merge)),
                 row("Show Compare", "The tool that shows two files next to each other", Toggle(Flag::Compare)),
+                row("Show GIF Maker", "The tool that makes GIFs from videos and pictures", Toggle(Flag::Gif)),
+                row("Show ASCII Maker", "The tool that draws pictures with letters", Toggle(Flag::Ascii)),
+                row("Show PDF Maker", "The tool that makes one PDF from many files", Toggle(Flag::Pdf)),
                 row("Sidebar width", "Or drag its edge. A double-click resets it", Slider(Num::SideWidth)),
                 row("Details width", "Or drag its edge. A double-click resets it", Slider(Num::PanelWidth)),
             ]),
             ("When files are ready", vec![
                 row("Open the folder", "Show the new file in Explorer", Toggle(Flag::OpenWhenDone)),
-                row("Play a sound", "When Convert, Compress or Merge ends", Toggle(Flag::Sound)),
+                row("Play a sound", "When the work of a tool ends", Toggle(Flag::Sound)),
             ]),
             ("Privacy", vec![row("Remove metadata", "Location, camera, author and tags", Toggle(Flag::Strip))]),
             ("Speed", vec![row("Use less CPU", "Half of the threads, so other apps stay fast", Toggle(Flag::Quiet))]),
@@ -1292,8 +1309,10 @@ fn page_rows(s: &State, page: usize) -> Vec<(&'static str, Vec<Row>)> {
                 row("Background", "", Themes),
                 row("Convert accent", "The color of Convert", Colors(Paint::Accent, ACCENTS)),
                 row("Compress accent", "The color of Compress", Colors(Paint::Compress, ACCENTS)),
-                row("Merge accent", "The color of Merge", Colors(Paint::Merge, ACCENTS)),
                 row("Compare accent", "The color of Compare", Colors(Paint::Compare, ACCENTS)),
+                row("GIF Maker accent", "The color of GIF Maker", Colors(Paint::Gif, ACCENTS)),
+                row("ASCII Maker accent", "The color of ASCII Maker", Colors(Paint::Ascii, ACCENTS)),
+                row("PDF Maker accent", "The color of PDF Maker", Colors(Paint::Pdf, ACCENTS)),
                 row("Text", "A is automatic", Colors(Paint::Text, INKS)),
             ]),
             ("Background", main),
@@ -1344,8 +1363,22 @@ fn page_rows(s: &State, page: usize) -> Vec<(&'static str, Vec<Row>)> {
             ]),
         ],
         4 => vec![
-            hero(Tool::Merge),
-            ("New files", vec![row("Save merged files to", "Without a name of your own, photo.jpg becomes photo-merged.pdf", Folder(Tool::Merge))]),
+            hero(Tool::Gif),
+            ("New files", vec![
+                row("Format", "MP4 and WebP files are smaller than GIFs", Choice(Num::GifFormat, &["GIF", "MP4", "WebP"])),
+                row("Save GIFs to", "", Folder(Tool::Gif)),
+            ]),
+        ],
+        5 => vec![
+            hero(Tool::Ascii),
+            ("New files", vec![
+                row("Films", "The format for videos and for animated pictures", Choice(Num::AsciiFilm, &["MP4", "GIF", "WebP"])),
+                row("Save ASCII pictures to", "photo.jpg becomes photo-ascii.png", Folder(Tool::Ascii)),
+            ]),
+        ],
+        6 => vec![
+            hero(Tool::Pdf),
+            ("New files", vec![row("Save PDFs to", "Without a name of your own, photo.jpg becomes photo-merged.pdf", Folder(Tool::Pdf))]),
         ],
         PROGRAMS => {
             let e = engines();
@@ -1377,7 +1410,7 @@ fn page_rows(s: &State, page: usize) -> Vec<(&'static str, Vec<Row>)> {
             };
             let keys = |from: Action, to: Action| ACTIONS[from as usize..=to as usize].iter().map(|a| key(a.action)).collect();
             vec![
-                ("Tools", keys(Action::ToolConvert, Action::ToolCompare)),
+                ("Tools", keys(Action::ToolConvert, Action::ToolPdf)),
                 ("Files", keys(Action::ChooseFiles, Action::New)),
                 ("Format menu", keys(Action::PickRow, Action::NextTab)),
                 ("Window", keys(Action::Settings, Action::ZoomReset)),
@@ -1387,7 +1420,7 @@ fn page_rows(s: &State, page: usize) -> Vec<(&'static str, Vec<Row>)> {
             vec![("", vec![
                 row("", "", About),
                 row("License", "Free and open source. Anyone can read and change the code", Text("MIT".into())),
-                row("Design", "Inspired by CapCut (video editor), T3 Code (menus) and Eagle (file view)", Text("".into())),
+                row("Design", "Inspired by T3 Code (menus), Eagle (file view, GIF Maker) and devault.design (ASCII Maker)", Text("".into())),
                 row("Privacy", "It goes online only when you click Install for a program", Text("Works offline".into())),
             ])]
         }
@@ -1460,9 +1493,15 @@ const ALSO: &[(&str, &str)] = &[
     ("Remove metadata", "privacy exif gps"),
     ("Save converted files to", "folder output location destination"),
     ("Compress accent", "colour theme highlight"),
-    ("Merge accent", "colour theme highlight"),
-    ("Show Merge", "hide tool sidebar join combine"),
-    ("Save merged files to", "folder output location destination"),
+    ("PDF Maker accent", "colour theme highlight"),
+    ("GIF Maker accent", "colour theme highlight"),
+    ("ASCII Maker accent", "colour theme highlight"),
+    ("Show GIF Maker", "hide tool sidebar animation effects"),
+    ("Show ASCII Maker", "hide tool sidebar art text dots"),
+    ("Save GIFs to", "folder output location destination"),
+    ("Save ASCII pictures to", "folder output location destination"),
+    ("Show PDF Maker", "hide tool sidebar join combine merge"),
+    ("Save PDFs to", "folder output location destination merge"),
     ("Compression quality", "smaller size"),
     ("JPG", "method lossless optimize jpegtran"),
     ("PNG", "method lossless optimize colors"),
@@ -1692,11 +1731,15 @@ fn setting(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect, item: &Row) 
     let sign = match item.control {
         Control::Toggle(Flag::Convert) => Some(Tool::Convert),
         Control::Toggle(Flag::Compress) => Some(Tool::Compress),
-        Control::Toggle(Flag::Merge) => Some(Tool::Merge),
+        Control::Toggle(Flag::Gif) => Some(Tool::Gif),
+        Control::Toggle(Flag::Ascii) => Some(Tool::Ascii),
+        Control::Toggle(Flag::Pdf) => Some(Tool::Pdf),
         Control::Toggle(Flag::Compare) => Some(Tool::Compare),
         Control::Colors(Paint::Accent, _) => Some(Tool::Convert),
         Control::Colors(Paint::Compress, _) => Some(Tool::Compress),
-        Control::Colors(Paint::Merge, _) => Some(Tool::Merge),
+        Control::Colors(Paint::Gif, _) => Some(Tool::Gif),
+        Control::Colors(Paint::Ascii, _) => Some(Tool::Ascii),
+        Control::Colors(Paint::Pdf, _) => Some(Tool::Pdf),
         Control::Colors(Paint::Compare, _) => Some(Tool::Compare),
         _ => None,
     };
@@ -1724,7 +1767,7 @@ fn setting(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect, item: &Row) 
             let part = (value - range.min) as f32 / (range.max - range.min) as f32;
             let steps = if range.step > 1 { range.steps() } else { 0 };
             let knob = Knob::Num(*num);
-            art::drawn(c, hits, s, track, art::look_of(s, knob), part, steps, knob);
+            art::drawn(c, hits, s, track, art::look_of(knob), part, steps, knob);
             panel::number(c, hits, s, right, y + 3.0, &range.show(value), Knob::Num(*num), false);
             edge = track.x - 8.0;
         }
@@ -1823,7 +1866,7 @@ fn setting(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect, item: &Row) 
 
 /// The tool that a page of the settings is about.
 fn page_tool(page: usize) -> Option<Tool> {
-    [Tool::Convert, Tool::Compress, Tool::Merge].get(page.checked_sub(2)?).copied()
+    [Tool::Convert, Tool::Compress, Tool::Gif, Tool::Ascii, Tool::Pdf].get(page.checked_sub(2)?).copied()
 }
 
 /// A picture of the window. A click on a part shows or hides it. Returns the left edge.
@@ -1847,7 +1890,7 @@ fn window_map(c: &Canvas, s: &State, hits: &mut Hits, r: Rect) -> f32 {
     let side = inside.w * 0.27;
     let (left, right) = (rect(inside.x, inside.y, side, inside.h), rect(inside.x + inside.w - side, inside.y, side, inside.h));
     let shown = part(hits, left, Flag::Sidebar);
-    let step = ((inside.h - 16.0) / 4.0).min(32.0);
+    let step = ((inside.h - 16.0) / art::TOOLS.len() as f32).min(32.0);
     let size = (step - 9.0).min(20.0);
     for (i, tool) in art::TOOLS.into_iter().enumerate() {
         let flag = super::state::tool_flag(tool);
@@ -1901,7 +1944,7 @@ fn themes(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect, title: &str) {
             c.fill(r, 8.0, color);
             c.fill(rect(r.x + 5.0, r.y + 5.0, r.w * 0.26, r.h - 10.0), 4.0, ink.alpha(0.10));
             for (k, tool) in art::TOOLS.into_iter().enumerate() {
-                c.circle(r.x + 5.0 + r.w * 0.13, r.y + 13.0 + k as f32 * (r.h - 26.0) / 3.0, 2.6, art::tool_color(s, tool));
+                c.circle(r.x + 5.0 + r.w * 0.13, r.y + 13.0 + k as f32 * (r.h - 26.0) / (art::TOOLS.len() - 1) as f32, 2.4, art::tool_color(s, tool));
             }
             let x = r.x + r.w * 0.26 + 13.0;
             let room = r.x + r.w - 8.0 - x;
@@ -1927,8 +1970,10 @@ fn tool_top(c: &mut Canvas, s: &State, r: Rect, tool: Tool) {
     let about = match tool {
         Tool::Convert => "Turns a file into another format",
         Tool::Compress => "Makes files smaller and keeps their format",
-        Tool::Merge => "Joins pages into a PDF, and videos or sounds into one file",
         Tool::Compare => "Shows two files next to each other",
+        Tool::Gif => "Makes GIFs from videos and pictures, with effects and text",
+        Tool::Ascii => "Draws videos and pictures with letters, dots or tiles",
+        Tool::Pdf => "Joins PDFs, pictures and documents into one PDF",
     };
     c.text(about, rect(r.x + 68.0, r.y + 47.0, r.w - 68.0, 20.0), Regular, 12.5, Left, c.t.ink(DIM + 0.1));
 }
@@ -1987,7 +2032,7 @@ mod tests {
     fn settings_search() {
         assert!(found("").is_empty() && found("  ").is_empty() && found("qqq").is_empty());
         assert_eq!(found("remove meta"), ["Remove metadata"]);
-        assert_eq!(found("accent"), ["Convert accent", "Compress accent", "Merge accent", "Compare accent"]);
+        assert_eq!(found("accent"), ["Convert accent", "Compress accent", "Compare accent", "GIF Maker accent", "ASCII Maker accent", "PDF Maker accent"]);
         // The words can be in the title, the group, the page or the choices.
         assert!(found("color").contains(&"Background"));
         assert!(found("appearance borders").contains(&"Borders"));

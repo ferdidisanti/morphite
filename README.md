@@ -2,7 +2,7 @@
 
 <h1 align="center">Morphite</h1>
 
-<p align="center"><b>Offline file converter and compressor for Windows, with a PDF editor, a video editor and an audio editor</b></p>
+<p align="center"><b>Offline file converter and compressor for Windows, with a GIF maker, an ASCII art maker and a PDF editor</b></p>
 
 <p align="center">
 <a href="https://github.com/ferdidisanti/morphite/releases/latest"><img src="https://img.shields.io/github/v/release/ferdidisanti/morphite?label=download&color=7c5cff" alt="Download the latest release"></a>
@@ -11,7 +11,7 @@
 <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-14b8a6" alt="MIT license"></a>
 </p>
 
-Your files, your PC, nobody else's server. Morphite converts, compresses, merges, edits and compares images, videos, audio, PDFs and documents on Windows 11. It works without internet and uploads nothing.
+Your files, your PC, nobody else's server. Morphite converts, compresses and compares images, videos, audio, PDFs and documents on Windows 11. It also makes GIFs, ASCII art and PDFs. It works without internet and uploads nothing.
 
 It is one 10 MB program, free and open source, with no account, no ads and no watermark.
 
@@ -42,46 +42,31 @@ Smaller images, videos and sounds in the same format. Pick a quality, or type a 
 
 ![Compress after it made eight pictures 78% smaller in 0.1 seconds](assets/compress.png)
 
-### Merge
-
-PDFs, pictures and documents become one PDF. Videos become one video, and audios become one audio. Drag the files into the order that you want.
-
-![Merge with a PDF and three pictures, and the preview of the new PDF](assets/merge.png)
-
-Merge has three editors, and all its options are in them. A button below the files opens the one that fits them.
-
-<details>
-<summary><b>PDF editor</b></summary>
-
-Draw, write and highlight on the pages. Turn them, color the paper, add page numbers and put up to 16 pages on a sheet.
-
-![The PDF editor with numbered steps, a highlighted line, an arrow and a note](assets/pdf-editor.png)
-
-</details>
-
-<details>
-<summary><b>Video editor</b></summary>
-
-A timeline where you split, trim, mirror and speed up clips, or play them backwards. Change their colors, add one of eight effects such as VHS and glow, and edit their sound with the same tools as in the audio editor. Drag one of 15 transitions between two clips, and put text and drawings on top.
-
-![The video editor with three clips, two transitions and the VHS effect on a part of a clip](assets/video-editor.png)
-
-</details>
-
-<details>
-<summary><b>Audio editor</b></summary>
-
-The same timeline for sounds. Split, trim, fade and reverse them, take out the pauses with one click, and change volume, tone, pitch and speed. It has six transitions, seven effects such as echo and phone that you adjust by dragging, and a live view of the frequencies.
-
-![The audio editor with a tune that fades into an interview, and the controls of the echo](assets/audio-editor.png)
-
-</details>
-
 ### Compare
 
 Two pictures, videos, PDFs or sounds next to each other. Drag the line across the picture and zoom in to see which one looks better. A color picker reads the same point in both files, and a second view shows only what differs. It finds changes that the eye misses, such as the ones between a JPG and an AVIF.
 
 ![Compare with a landscape as JPG and as AVIF, the line between them and the color of a point](assets/compare.png)
+
+### GIF Maker
+
+A video or a picture becomes a GIF, and the preview shows the real result while you change it. Every one of the 70 effects appears on your own file, such as VHS, rain, glow, watercolor and broken glass. Trim, crop, speed up or play it both ways, write a caption with emoji, add subtitles, or remove a green screen. You can also put several effects into one GIF.
+
+![GIF Maker with dunes in the duotone effect and the row of effects on the same video](assets/gif.png)
+
+### ASCII Maker
+
+Pictures and videos drawn with letters, dots, tiles or particles. It has 14 styles and 20 ready looks that you see on your own file, and options for colors, light, edges and effects such as an old curved monitor. Save a PNG, JPG, WebP or text file, or a video in up to 4K with its sound.
+
+![ASCII Maker with a landscape made of letters and the row of ready looks](assets/ascii.png)
+
+### PDF Maker
+
+PDFs, pictures and documents become one PDF. Drag the files into the order that you want. In the editor you draw, write and highlight on the pages, turn them, color the paper, add page numbers and put up to 16 pages on a sheet.
+
+![PDF Maker with a PDF and three pictures, and the preview of the new PDF](assets/pdf.png)
+
+![The PDF editor with numbered steps, a highlighted line, an arrow and a note](assets/pdf-editor.png)
 
 If a file can stay lossless, it does. If it cannot, Morphite tells you before you start.
 
@@ -105,6 +90,8 @@ The [guide](docs/guide.md) explains every option, the shortcuts and the command 
 **How do I get a video under 10 MB?** Open Compress, click "Max file size" and type `10m`. Morphite picks a quality that fits under it.
 
 **Do videos lose quality when I change MKV to MP4?** Not if MP4 can hold the streams. Then Morphite copies them, which takes a few seconds.
+
+**How do I turn a video into a GIF without uploading it?** Drop it on GIF Maker, pick the part and the width, and click the button. The video stays on your PC.
 
 **Can I use it in scripts?** Yes. `morphite --to webp --quality 80 photo.png` converts a file without opening the window. The guide lists [all options](docs/guide.md#pages-presets-and-the-command-line).
 
@@ -135,17 +122,17 @@ The installer is the same file as the program. It installs when its name contain
 ## Code
 
 - `src/formats.rs`: the format list and the rules for what converts to what
-- `src/engine/`: one file per group of formats, `merge.rs` for Merge, `pages.rs` for the pages of a merged PDF, `ink.rs` for the drawings on pages and videos, `draft.rs` for the preview of a merge, `options.rs` for the options, `preview.rs` for thumbnails, file details and the expected size, `parts.rs` for downloads and `setup.rs` for the installer
-- `pixels/`: a package with the parts that read and write pixels (JPG, WebP, PNG and GIF), built for speed
+- `src/engine/`: one file per group of formats, `studio.rs` for GIF Maker and ASCII Maker, `letters.rs` for their letters and captions, `merge.rs` for PDF Maker, `pages.rs` for its pages, `ink.rs` for the drawings on them, `draft.rs` for the preview of the new PDF, `options.rs` for the options, `preview.rs` for thumbnails, file details and the expected size, `parts.rs` for downloads and `setup.rs` for the installer
+- `pixels/`: a package with the parts that read, change and write pixels (JPG, WebP, PNG, GIF, the effects and the ASCII styles), built for speed
 - `app/`: the package file of the code in `src/`, built for size
-- `src/ui/`: the window, drawn with Direct2D on the CPU. `home.rs` is the middle of the window, `art.rs` has the drawings and the sliders, `gallery.rs` is the file view, `panel.rs` is the details sidebar and the large preview, `side.rs` has the options of Convert and Compress, `editor.rs` is the editor of a merge, `compare.rs` is Compare and `film.rs` is the timeline of a video
+- `src/ui/`: the window, drawn with Direct2D on the CPU. `home.rs` is the middle of the window, `art.rs` has the drawings and the sliders, `gallery.rs` is the file view, `panel.rs` is the details sidebar and the large preview, `side.rs` has the options of Convert and Compress, `studio.rs` is the screen of GIF Maker and ASCII Maker, `editor.rs` is the PDF editor and `compare.rs` is Compare
 - `src/keys.rs`: the shortcuts
 
 ## Credits
 
 Morphite learned from apps that do one thing very well:
 
-- [CapCut](https://www.capcut.com) inspired the video editor.
+- [ASCII Art Generator](https://devault.design/ascii-art-generator/) inspired ASCII Maker, and the GIF Studio plugin of Eagle inspired GIF Maker.
 - [T3 Code](https://github.com/pingdotgg/t3code) by Ping inspired the format menus.
 - [Eagle](https://eagle.cool) inspired the file view.
 

@@ -3,12 +3,13 @@
 use super::gfx::{Align::*, Canvas, Font::*, Rect, rect};
 use super::merge::field;
 use super::state::{Hit, Knob, Menu, State};
+use super::studio::{ASCII_FLAGS, ASCII_NUMS, ASCII_PAINTS, GIF_FLAGS, GIF_NUMS, GIF_PAINTS};
 use super::view::*;
-use crate::engine::media::{FRAMES, RATES, SHAPES};
-use crate::engine::merge::Kind;
 use crate::engine::options::{Control, Options, goal_text};
 use crate::formats::by_name;
-use crate::settings::{Flag, Num, Paint, Preset, SECONDS, Settings, Tool};
+use morphite_pixels::ascii::{PALETTES, Style};
+use morphite_pixels::effects::{EFFECTS, FILTERS};
+use crate::settings::{Flag, Num, Paint, Preset, Settings, Tool};
 
 /// What a button of the menu does. The number is the place in `Settings::presets`.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -33,12 +34,14 @@ const EMPTY: f32 = 62.0;
 
 type Values = Vec<(String, String)>;
 
-/// What a preset holds, by its tool and by the kind of the merge.
+/// What a preset holds, by its tool.
 struct Parts {
     controls: &'static [(&'static str, Control)],
     nums: &'static [Num],
     flags: &'static [Flag],
     paints: &'static [Paint],
+    /// All numbers from the first to the last.
+    span: Option<(Num, Num)>,
 }
 
 fn parts(scope: &str) -> Parts {
@@ -55,30 +58,23 @@ fn parts(scope: &str) -> Parts {
             nums: &[Num::ConvertBy, Num::SideBy],
             flags: &[Flag::Strip],
             paints: &[],
+            span: None,
         },
         "compress" => Parts {
             controls: &[("goal", Control::Goal), ("side", Control::Side), ("fps", Control::Fps), ("kbps", Control::Kbps)],
             nums: &[Num::Quality, Num::CompressBy, Num::JpgMethod, Num::PngMethod, Num::WebpMethod, Num::VideoCodec, Num::SideBy],
             flags: &[Flag::Strip],
             paints: &[],
+            span: None,
         },
-        "merge_pages" => Parts {
-            controls: &[],
-            nums: &[Num::MergePaper, Num::MergeTurn, Num::MergeMargin, Num::MergeSheet, Num::MergeNumbers],
-            flags: &[Flag::Strip],
-            paints: &[Paint::Page],
-        },
-        "merge_video" => Parts {
-            controls: &[],
-            nums: &[Num::MergeFrame, Num::MergeShape, Num::MergeFps, Num::MergeFill, Num::MergeQuality, Num::MergeFade],
-            flags: &[Flag::MergeLevel, Flag::MergeMute, Flag::MergeChapters, Flag::Strip],
-            paints: &[Paint::Bars],
-        },
+        "gif" => Parts { controls: &[], nums: &[], flags: GIF_FLAGS, paints: GIF_PAINTS, span: Some(GIF_NUMS) },
+        "ascii" => Parts { controls: &[], nums: &[], flags: ASCII_FLAGS, paints: ASCII_PAINTS, span: Some(ASCII_NUMS) },
         _ => Parts {
             controls: &[],
-            nums: &[Num::MergeSound, Num::MergeSoundJoin, Num::MergeSoundCross, Num::MergeFade],
-            flags: &[Flag::MergeLevel, Flag::MergeTrim, Flag::SoundChapters, Flag::Strip],
-            paints: &[],
+            nums: &[Num::PdfPaper, Num::PdfTurn, Num::PdfMargin, Num::PdfSheet, Num::PdfNumbers],
+            flags: &[Flag::Strip],
+            paints: &[Paint::Page],
+            span: None,
         },
     }
 }
@@ -89,6 +85,11 @@ fn values(scope: &str, to: Option<&str>, options: &Options, set: &Settings) -> V
     let mut all: Values = to.map(|t| ("to".to_string(), t.to_string())).into_iter().collect();
     all.extend(own.controls.iter().map(|c| (c.0.to_string(), options.get(c.1).to_string())));
     all.extend(own.nums.iter().map(|n| (n.range().key.to_string(), set.num(*n).to_string())));
+    all.extend(own.span.into_iter().flat_map(|(a, b)| set.num_values(a, b)).map(|(key, value)| (key.to_string(), value.to_string())));
+    if scope == "ascii" {
+        // The user's own letters can be the ones that divide a preset in the file.
+        all.push(("ascii_letters_hex".into(), set.letters.bytes().map(|b| format!("{b:02x}")).collect()));
+    }
     all.extend(own.flags.iter().map(|f| (f.key().to_string(), (set.on(*f) as u8).to_string())));
     all.extend(own.paints.iter().map(|p| (p.key().to_string(), format!("{:06X}", set.paint(*p)))));
     all
@@ -99,16 +100,14 @@ fn find<'a>(list: &'a Values, key: &str) -> Option<&'a str> {
 }
 
 impl State {
-    /// The tool, and for Merge also the kind of files, that a preset belongs to.
+    /// The tool that a preset belongs to.
     fn preset_scope(&self) -> Option<&'static str> {
         Some(match self.tool {
             Tool::Convert => "convert",
             Tool::Compress => "compress",
-            Tool::Merge => match self.merge_kind()? {
-                Kind::Pages => "merge_pages",
-                Kind::Video => "merge_video",
-                Kind::Audio => "merge_audio",
-            },
+            Tool::Gif => "gif",
+            Tool::Ascii => "ascii",
+            Tool::Pdf => "merge_pages",
             Tool::Compare => return None,
         })
     }
@@ -123,8 +122,8 @@ impl State {
     fn preset_now(&self) -> Option<Preset> {
         let scope = self.preset_scope()?;
         let to = match self.tool {
-            Tool::Compress => None,
-            _ => Some(self.target?.id),
+            Tool::Convert | Tool::Pdf => Some(self.target?.id),
+            _ => None,
         };
         let mut options = self.options;
         // Without a choice of the user, the size comes from the files. The preset keeps that size.
@@ -214,9 +213,7 @@ fn words(p: &Preset) -> Vec<String> {
     let first = values(&p.scope, None, &Options::default(), &Settings::default());
     let get = |key: &str| find(&p.values, key).or(find(&first, key)).unwrap_or("");
     let num = |key: &str| get(key).parse::<i32>().unwrap_or(0);
-    let named = |list: Vec<(i32, &str)>, key: &str| list.into_iter().find(|n| n.0 == num(key)).map_or("", |n| n.1).to_string();
     let by_size = num("convert_by") + num("compress_by") > 0;
-    let seconds = |key: &str| format!("{}{SECONDS}", num(key) as f32 / 10.0);
     let mut all = vec![];
     for (key, value) in &p.values {
         let same = find(&first, key) == Some(value);
@@ -241,21 +238,18 @@ fn words(p: &Preset) -> Vec<String> {
             "merge_margin" => format!("{value} mm margin"),
             "merge_per_sheet" => format!("{value} on a sheet"),
             "merge_numbers" => "page numbers".into(),
+            "gif_effect" => EFFECTS[num(key).clamp(0, 69) as usize].name.into(),
+            "gif_filter" => format!("{} filter", FILTERS[num(key).clamp(0, 8) as usize]),
+            "gif_width" => format!("{value} px wide"),
+            "gif_fps" | "ascii_fps" => format!("{value} fps"),
+            "gif_format" => ["GIF", "MP4", "WebP"][num(key).clamp(0, 2) as usize].into(),
+            "gif_key" => "clear background".into(),
+            "ascii_style" => Style::ALL[num(key).clamp(0, 13) as usize].name().into(),
+            "ascii_columns" => format!("{value} columns"),
+            "ascii_palette" => format!("{} colors", PALETTES[num(key).clamp(0, 7) as usize].0),
+            "ascii_keep" => "on the picture".into(),
+            "ascii_animate" => "animated".into(),
             "merge_page_color" => format!("paper #{value}"),
-            "merge_frame" => named(FRAMES.iter().map(|f| (f.0, f.1)).collect(), key),
-            "merge_shape" => named(SHAPES.iter().map(|f| (f.0, f.1)).collect(), key),
-            "merge_fps" => named(RATES.iter().map(|f| (f.0, f.1)).collect(), key) + " fps",
-            "merge_fill" => ["", "blurred sides", "cropped"][num(key).clamp(0, 2) as usize].into(),
-            "merge_bar_color" if num("merge_fill") == 0 => format!("bars #{value}"),
-            "merge_video_quality" => format!("quality {value}"),
-            "merge_sound" => format!("{} kbps", ["", "256", "192", "128", "96"][num(key).clamp(0, 4) as usize]),
-            "merge_sound_join" => format!("{} {}", seconds("merge_sound_cross"), if num(key) == 1 { "crossfade" } else { "silence" }),
-            "merge_fade" => format!("{} fade", seconds(key)),
-            "merge_level" => "same loudness".into(),
-            "merge_mute" => "no sound".into(),
-            "merge_trim" => "silence cut".into(),
-            "merge_chapters" => "chapters".into(),
-            "merge_sound_chapters" => "no chapters".into(),
             _ => continue,
         };
         all.push(word);
@@ -453,18 +447,18 @@ mod tests {
 
     #[test]
     fn a_merge_keeps_its_paper_and_color() {
-        let mut s = with(Tool::Merge, &["a.pdf", "b.pdf"]);
+        let mut s = with(Tool::Pdf, &["a.pdf", "b.pdf"]);
         s.target = by_name("pdf");
-        s.settings.set_num(Num::MergePaper, 7);
-        s.settings.set_num(Num::MergeMargin, 10);
+        s.settings.set_num(Num::PdfPaper, 7);
+        s.settings.set_num(Num::PdfMargin, 10);
         s.settings.set_paint(Paint::Page, 0xFBF4E4);
         let i = s.save_preset().unwrap();
         assert_eq!(words(&s.settings.presets[i]).join(", "), "PDF, Tabloid, 10 mm margin, paper #FBF4E4");
         s.reset_options();
-        assert_eq!((s.settings.num(Num::MergePaper), s.settings.paint(Paint::Page)), (2, 0xFFFFFF));
+        assert_eq!((s.settings.num(Num::PdfPaper), s.settings.paint(Paint::Page)), (2, 0xFFFFFF));
         s.use_preset(i);
-        assert_eq!((s.settings.num(Num::MergePaper), s.settings.paint(Paint::Page)), (7, 0xFBF4E4));
-        s.settings.set_num(Num::MergePaper, 3);
+        assert_eq!((s.settings.num(Num::PdfPaper), s.settings.paint(Paint::Page)), (7, 0xFBF4E4));
+        s.settings.set_num(Num::PdfPaper, 3);
         s.update_preset(i);
         assert!(s.preset_on(i));
         s.delete_preset(i);
@@ -475,7 +469,7 @@ mod tests {
 
     #[test]
     fn every_scope_reads_what_it_writes() {
-        for scope in ["convert", "compress", "merge_pages", "merge_video", "merge_audio"] {
+        for scope in ["convert", "compress", "merge_pages", "gif", "ascii"] {
             let own = parts(scope);
             for (key, value) in values(scope, None, &Options::default(), &Settings::default()) {
                 let control = own.controls.iter().any(|c| c.0 == key);

@@ -32,6 +32,14 @@ pub fn on_white(pixels: &mut [u8]) {
     }
 }
 
+/// Puts RGBA pixels on black.
+pub fn on_black(pixels: &mut [u8]) {
+    for p in pixels.as_chunks_mut::<4>().0.iter_mut().filter(|p| p[3] < 255) {
+        let a = p[3] as u32;
+        *p = [(p[0] as u32 * a / 255) as u8, (p[1] as u32 * a / 255) as u8, (p[2] as u32 * a / 255) as u8, 255];
+    }
+}
+
 /// The same with 16 bits for each value.
 pub fn on_white_16(pixels: &mut [u16]) {
     for p in pixels.as_chunks_mut::<4>().0 {
