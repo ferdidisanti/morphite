@@ -258,6 +258,8 @@ pub enum Do {
     TurnClip,
     Mirror,
     Flip,
+    /// GIF Maker: the same button while the GIF plays both ways.
+    Both,
     /// For a sound: plays it backwards, takes its pauses out, and gives it an effect.
     Back,
     Pauses,
@@ -609,7 +611,7 @@ impl State {
 
     /// True if a drawing is on this page. On a video it also needs the right time.
     fn is_on(&self, page: usize, put: usize, (file, ink): &(PathBuf, Ink)) -> bool {
-        if self.film() {
+        if self.moving() {
             return self.ink_shows(file, ink);
         }
         self.source_of(page, put).is_some_and(|s| s.0 == *file && s.1 == ink.page)
@@ -1077,7 +1079,7 @@ impl State {
 
     fn copy(&mut self) {
         self.finish_text();
-        let (e, film) = (&self.editor, self.timed());
+        let (e, film) = (&self.editor, self.lined() && self.divides());
         let new = match e.picked.and_then(|i| e.inks.get(i)) {
             Some((file, ink)) => Some(Copied::Ink(file.clone(), ink.clone(), self.tool)),
             None if film => self.clip_now().and_then(|i| self.cuts().get(i).cloned()).map(Copied::Clip),
@@ -1093,6 +1095,7 @@ impl State {
     pub fn can_paste(&self) -> bool {
         self.running.is_none()
             && match &self.editor.copied {
+                Some(Copied::Clip(cut)) if self.gif() => self.divides() && self.files.get(self.selected) == Some(&cut.file),
                 Some(Copied::Clip(cut)) => self.timed() && crate::formats::detect(&cut.file).is_some_and(|f| (f.family == crate::formats::Family::Audio) == self.tape()),
                 // The points of a video, a picture and a page have different places.
                 Some(Copied::Ink(_, _, tool)) => *tool == self.tool && (!self.sketches() || self.edits()),
@@ -1153,7 +1156,7 @@ impl State {
         let same = |s: &State, ink: &Ink| {
             let close = |a: f32, b: f32| (a - b).abs() < 1.0;
             let equal = |o: &[f32; 4]| ink.bounds().iter().zip(o).all(|(a, b)| close(*a, *b));
-            let time = |o: &Ink| !s.film() || o.always || ink.always || (o.from - ink.from).abs() < ink.long.min(o.long);
+            let time = |o: &Ink| !s.moving() || o.always || ink.always || (o.from - ink.from).abs() < ink.long.min(o.long);
             s.editor.inks.iter().any(|(f, o)| *f == file && o.page == ink.page && o.kind == ink.kind && equal(&o.bounds()) && time(o))
         };
         let (x, y) = ink::unturn((12.0 * ink.unit, 12.0 * ink.unit), turn);
@@ -1177,14 +1180,14 @@ impl State {
         self.finish_text();
         match self.editor.picked.and_then(|i| self.editor.inks.get(i)).cloned() {
             Some((file, ink)) => self.add_ink(file, ink),
-            None if self.timed() => self.copy_clip(),
+            None if self.lined() => self.copy_clip(),
             None => {}
         }
     }
 
     /// True if Delete has a drawing or a clip to remove.
     pub fn can_delete(&self) -> bool {
-        self.running.is_none() && (self.editor.target().is_some() || self.joint_now().is_some() || self.timed() && self.can_drop_clip())
+        self.running.is_none() && (self.editor.target().is_some() || self.joint_now().is_some() || self.lined() && self.can_drop_clip())
     }
 
     fn delete(&mut self) {
@@ -1193,7 +1196,7 @@ impl State {
             self.remove_ink();
         } else if self.joint_now().is_some() {
             self.drop_joint();
-        } else if self.timed() {
+        } else if self.lined() {
             self.drop_clip();
         }
     }
@@ -1205,7 +1208,7 @@ impl State {
         }
         self.finish_text();
         self.editor.mouse = (x, y);
-        if self.timed() && self.editor.film.area.contains(x, y) {
+        if self.lined() && self.editor.film.area.contains(x, y) {
             return self.right_film(x, y);
         }
         if self.tape() {
@@ -1220,7 +1223,7 @@ impl State {
         if let Some(i) = hit {
             self.editor.show_style(i);
         }
-        self.editor.spot = Some(if self.film() { self.place() } else { page as f64 });
+        self.editor.spot = Some(if self.moving() { self.place() } else { page as f64 });
         true
     }
 
@@ -1242,7 +1245,7 @@ impl State {
             Some((Do::Double, "Duplicate", "Ctrl+D", true)),
             None,
         ];
-        if self.timed() {
+        if self.lined() {
             let can = self.can_split() && (!clip || self.split_clip() == e.film.clip);
             rows.extend([Some((Do::Split, "Split", "S", can)), Some((Do::CutLeft, "Delete left", "Q", can)), Some((Do::CutRight, "Delete right", "W", can)), None]);
         }
@@ -1337,7 +1340,7 @@ impl State {
                     return Press::Done;
                 }
                 let mut new = self.new_ink(kind, page, put, at);
-                let found = if self.film() { self.time_ink(&mut new).map(|f| (f, 0)) } else { self.source_of(page, put) };
+                let found = if self.moving() { self.time_ink(&mut new).map(|f| (f, 0)) } else { self.source_of(page, put) };
                 let Some((file, own)) = found else { return Press::Done };
                 self.editor.save();
                 self.editor.film.clip = None;
@@ -1682,17 +1685,17 @@ fn nearest(ink: &Ink, x: f32, y: f32) -> usize {
 
 /// Draws what the user drew on a page of the new file. `r` is the whole page on the screen.
 pub fn inks(c: &mut Canvas, s: &State, page: usize, r: Rect) {
-    if s.editor.inks.is_empty() || page > 0 && s.film() {
+    if s.editor.inks.is_empty() || page > 0 && s.moving() {
         return;
     }
-    let film = s.film();
+    let (film, plays) = (s.moving(), s.playing.is_some() || s.gif() && s.studio.playing);
     c.clip(r);
     for i in 0..s.put_count(page) {
         let Some(m) = s.way(page, i, r) else { continue };
         for (at, one) in s.editor.inks.iter().enumerate().filter(|one| s.is_on(page, i, one.1)) {
             let ink = &one.1;
             // The one that the user works on shows also while it would still appear.
-            let share = if !film || s.playing.is_none() && s.editor.target() == Some(at) { 1.0 } else { s.ink_share(&one.0, ink) };
+            let share = if !film || !plays && s.editor.target() == Some(at) { 1.0 } else { s.ink_share(&one.0, ink) };
             for part in ink.parts() {
                 c.outline(&part, m, Color::rgb(part.color).alpha(ink.alpha * share));
             }
@@ -2128,7 +2131,7 @@ impl BarParts {
         let of_w = c.measure(&of, Regular, 12.5);
         let page_w = c.measure(&pages.to_string(), Regular, 12.5).max(12.0) + 18.0 + of_w;
         // Without room the page goes first, then the zoom. Ctrl and the mouse wheel still work.
-        let (undo, turn) = (!timeline, !s.film());
+        let (undo, turn) = (!timeline, !s.film() && !(s.gif() && timeline));
         let fit = turn && !s.sketches();
         let mut w = BUTTON * 5.0 + if undo { LINE + BUTTON * 2.0 } else { 0.0 };
         w += if turn { BUTTON + LINE } else { 0.0 } + if fit || switch { LINE } else { 0.0 } + BUTTON * (fit as u8 + switch as u8) as f32;
@@ -2476,9 +2479,9 @@ fn option_page(s: &State) -> Page {
         return Page { cards: vec![Section::new(Group::Erase, "Eraser", dial_text(s, Dial::Size), rows)], ..Default::default() };
     };
     let one = |group, title, rows| Page { cards: vec![Section::new(group, title, String::new(), rows)], ..Default::default() };
-    if s.film() && e.film.ink_tab == 1 {
+    if s.moving() && e.film.ink_tab == 1 {
         let always = e.target().map_or(e.film.always, |i| e.inks[i].1.always);
-        let mut rows = vec![Row::Pair("Shows", [("For a time", !always, Do::Always(false)), ("Whole video", always, Do::Always(true))])];
+        let mut rows = vec![Row::Pair("Shows", [("For a time", !always, Do::Always(false)), (if s.gif() { "Whole GIF" } else { "Whole video" }, always, Do::Always(true))])];
         if !always {
             rows.push(Row::Slider("Length", Dial::Long));
         }
@@ -2701,7 +2704,7 @@ fn draw_rows(c: &mut Canvas, s: &mut State, hits: &mut Hits, rows: &[Row], x: f3
             Row::Clear => {
                 label(c, "Clear", y);
                 let wide = (w - 8.0) / 2.0;
-                let names = if s.sketches() { ["This picture", ""] } else if s.film() { ["Shown now", "Whole video"] } else { ["This page", "All pages"] };
+                let names = if s.gif() { ["Shown now", "Whole GIF"] } else if s.sketches() { ["This picture", ""] } else if s.film() { ["Shown now", "Whole video"] } else { ["This page", "All pages"] };
                 for (i, (text, all)) in [(names[0], false), (names[1], true)].into_iter().filter(|n| !n.0.is_empty()).enumerate() {
                     let b = rect(x + i as f32 * (wide + 8.0), y + 26.0, wide, cards::BUTTON);
                     cards::act(c, hits, b, text, s.can_clear(all), Hit::Do(Do::Clear(all)));
@@ -2796,17 +2799,18 @@ pub fn panel_title(c: &mut Canvas, all: Rect, title: &str) {
 /// The bar with the drawing tools for a picture or a GIF. At the top it shares the room with the title, and without room there it floats
 /// over the lower end of the picture. `end` is where the room at the top ends, and `low` the lower end of the picture.
 pub fn photo_bar(c: &mut Canvas, s: &mut State, hits: &mut Hits, start: f32, end: f32, low: f32) {
+    let timeline = super::studio::timeline_height(c, s) > 0.0;
     // On a picture the first text is larger than on a page, as on a video.
     s.editor.wear(true);
     let title = c.measure(&panel::preview_name(s), Medium, 14.0) + super::merge::TITLE_MORE + 12.0;
     let least = title.min(150.0);
-    let tools = BarParts::new(c, s, end - start - least, true, false);
+    let tools = BarParts::new(c, s, end - start - least, true, timeline);
     let room = c.w - s.editor.options.w;
     s.editor.top = (s.settings.on(Flag::EditorTop) && tools.w + least <= end - start).then(|| ((room - tools.w) / 2.0).max(start + title).min(end - tools.w).round());
     if let Some(x) = s.editor.top {
         return tool_row(c, s, hits, &tools, x, (TITLE_HEIGHT - BUTTON) / 2.0);
     }
-    let parts = BarParts::new(c, s, room - 26.0, !s.settings.on(Flag::EditorTop), false);
+    let parts = BarParts::new(c, s, room - 26.0, !s.settings.on(Flag::EditorTop), timeline);
     let r = rect(((room - parts.w) / 2.0).round() - 5.0, low - HIGH - 6.0, parts.w + 10.0, HIGH);
     plate(c, hits, r);
     tool_row(c, s, hits, &parts, r.x + 5.0, r.y + 5.0);
@@ -2935,6 +2939,9 @@ pub fn tip(s: &State, what: Do) -> Option<String> {
         Do::CutRight => "Delete right  (W)",
         Do::Double => "Duplicate  (Ctrl+D)",
         Do::Delete => "Delete  (Delete)",
+        Do::Back if s.gif() && s.settings.num(Num::GifMotion) == 0 => "Play backwards",
+        Do::Back if s.gif() => "Play both ways",
+        Do::Both => "Play forward",
         Do::Back if s.can_reverse() => "Play backwards",
         Do::Back => "Only clips of up to 10 minutes can play backwards",
         Do::Pauses => "Take out the pauses",
@@ -2948,6 +2955,7 @@ pub fn tip(s: &State, what: Do) -> Option<String> {
         Do::Snap if s.settings.on(Flag::EditorSnap) => "Snapping: on  (N)",
         Do::Snap => "Snapping: off  (N)",
         Do::WholeFilm if s.tape() => "Show the whole sound  (Shift+Z)",
+        Do::WholeFilm if s.gif() => "Show the whole GIF  (Shift+Z)",
         Do::WholeFilm => "Show the whole video  (Shift+Z)",
         Do::DropJoin => "Leave a plain cut here",
         Do::AllJoins => "Put this transition between all clips",
@@ -2955,8 +2963,8 @@ pub fn tip(s: &State, what: Do) -> Option<String> {
         Do::MixOwn => "Add another color",
         Do::Longer(true) => "Zoom in  (Ctrl and mouse wheel)",
         Do::Longer(false) => "Zoom out  (Ctrl and mouse wheel)",
-        Do::Pages if s.timed() && s.settings.on(Flag::EditorPages) => "Hide the timeline",
-        Do::Pages if s.timed() => "Show the timeline",
+        Do::Pages if s.lined() && s.settings.on(Flag::EditorPages) => "Hide the timeline",
+        Do::Pages if s.lined() => "Show the timeline",
         Do::Fit if s.film() => "Fit to the window",
         Do::Fit if s.editor.fit_wide => "Fit to the page",
         Do::Fit => "Fit to the width",

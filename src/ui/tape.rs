@@ -573,7 +573,7 @@ pub fn clip(c: &mut Canvas, s: &mut State, cuts: &[Cut], clips: &[(Track, Rect)]
     } else {
         c.fill(rect(r.x, middle - 0.5, r.w, 1.0), 0.0, c.t.ink(0.3));
     }
-    film::label(c, cut, &t, track.len, r, view);
+    film::label(c, cut, &t, track.len, if t.back { "Backwards" } else { "" }, r, view);
 }
 
 /// The place of a transition in the timeline, with the way that both volumes go.

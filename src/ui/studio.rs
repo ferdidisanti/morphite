@@ -26,6 +26,8 @@ pub struct Studio {
     pub original: bool,
     /// The place that the user went to last, from 0 to 1. The number changes each time.
     pub seek: (u32, f64),
+    /// The same place, until the file plays again.
+    pub wait: Option<f64>,
     /// The group of effects in the options. 0 shows all.
     pub kind: usize,
     pub shown: Option<Shown>,
@@ -48,6 +50,7 @@ impl Default for Studio {
             playing: true,
             original: false,
             seek: (0, 0.0),
+            wait: None,
             kind: 0,
             shown: None,
             problem: None,
@@ -68,7 +71,12 @@ impl Studio {
         self.go_to(0.0);
     }
 
+    pub fn play(&mut self, on: bool) {
+        (self.playing, self.wait) = (on, None);
+    }
+
     pub fn go_to(&mut self, place: f64) {
+        self.wait = Some(place);
         self.seek = (self.seek.0.wrapping_add(1), place);
     }
 }
@@ -171,7 +179,8 @@ impl State {
 
     pub fn studio_order(&self) -> Order {
         Order {
-            range: self.options.range.filter(|_| self.files.len() == 1),
+            range: self.options.range.filter(|_| self.files.len() == 1 && !self.gif()),
+            parts: if self.gif() { self.gif_parts() } else { vec![] },
             crop: self.photos.crop.0,
             whole: self.crops(),
             ..Order::new(self.tool, self.settings.clone())
@@ -189,7 +198,7 @@ impl State {
         match self.held {
             Some((Knob::Place, part)) => f64::from(part),
             _ if self.studio.playing => self.stage().map_or(0.0, |s| s.place),
-            _ => self.stage().map_or(self.studio.seek.1, |s| s.place),
+            _ => self.studio.wait.or(self.stage().map(|s| s.place)).unwrap_or(self.studio.seek.1),
         }
     }
 
@@ -381,9 +390,18 @@ pub fn typed(num: Num, value: i32) -> String {
     }
 }
 
+/// The height of the timeline of GIF Maker. A very low window keeps its room for the picture.
+pub fn timeline_height(c: &Canvas, s: &State) -> f32 {
+    if s.gif() && s.studio.problem.is_none() && s.settings.on(Flag::EditorPages) && c.h >= 420.0 { s.film_height() } else { 0.0 }
+}
+
 /// The editor without its options: the preview, and one row below it.
 pub fn editor(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
-    let low = super::editor::LOW;
+    let high = timeline_height(c, s);
+    if high > 0.0 {
+        super::film::timeline(c, s, hits, rect(area.x, area.y + area.h - high, area.w, high));
+    }
+    let (low, area) = (super::editor::LOW, rect(area.x, area.y, area.w, area.h - high));
     view(c, s, hits, rect(area.x + EDGE, area.y + EDGE, area.w - 2.0 * EDGE, (area.h - low - 2.0 * EDGE).max(40.0)));
     let bar = rect(area.x, area.y + area.h - low, area.w, low);
     super::editor::low_bar(c, hits, bar);
@@ -499,6 +517,9 @@ fn player(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect) {
     if steps > 0.0 && end - x > steps {
         x += super::editor::steps(c, s, hits, x, r.y) + 10.0;
     }
+    if timeline_height(c, s) > 0.0 {
+        return times(c, s, hits, rect(x, r.y, end - x, r.h), r.x + r.w / 2.0);
+    }
     let Some(seconds) = films.filter(|_| end - x > 130.0) else { return };
     let b = rect(x, r.y + 5.0, 40.0, LOW_BUTTON);
     let hover = hits.add(b, Hit::Play);
@@ -508,7 +529,7 @@ fn player(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect) {
     c.icon(if s.studio.playing { PAUSE } else { glyph::PLAY }, b, 15.0, c.t.ink(if hover { 1.0 } else { TEXT }));
     x += 46.0;
     let part = s.studio_place();
-    if s.files.len() == 1 && s.moves() && s.studio_length() > 0.1 && end - x > 210.0 {
+    if s.tool == Tool::Ascii && s.files.len() == 1 && s.moves() && s.studio_length() > 0.1 && end - x > 210.0 {
         if end - x > 330.0 {
             let now = clock(part * seconds);
             // The widest time keeps its room, so the film stays in its place.
@@ -522,6 +543,38 @@ fn player(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect) {
     let w = c.measure(&text, Regular, 12.5) + 8.0;
     c.text(&text, rect(end - w, r.y, w, r.h), Regular, 12.5, Right, c.t.ink(DIM));
     panel::slider(c, hits, s, rect(x + 8.0, r.y + 15.0, (end - w - 22.0 - x).max(20.0), 4.0), &[part as f32], 0, Knob::Place);
+}
+
+/// Above a timeline: the moment, the length, and the button that plays, in the middle of the window if it has room there.
+fn times(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect, middle: f32) {
+    use super::editor::LOW_BUTTON;
+    let end = s.tracks().map_or(0.0, |t| t.1);
+    let now = precise(s.place());
+    let mut x = r.x + 4.0 + panel::number_width(c, s, &now, Knob::Place, false).max(54.0);
+    number(c, hits, s, x, r.y + 5.0, &now, Knob::Place, false);
+    if r.w > 170.0 {
+        c.text("/", rect(x + 6.0, r.y, 8.0, r.h), Regular, 12.5, Left, c.t.ink(DIM));
+        let all = precise(end);
+        if s.divides() {
+            c.text(&all, rect(x + 18.0, r.y, 60.0, r.h), Regular, 12.5, Left, c.t.ink(DIM));
+            x += 78.0;
+        } else {
+            // The length of a picture is a choice, so it is a field.
+            let knob = Knob::Num(Num::StillLength);
+            let w = panel::number_width(c, s, &all, knob, false);
+            x += 14.0 + w;
+            number(c, hits, s, x, r.y + 5.0, &all, knob, false);
+        }
+    }
+    let b = rect((middle - 20.0).max(x + 8.0), r.y + 5.0, 40.0, LOW_BUTTON);
+    if b.x + b.w > r.x + r.w {
+        return;
+    }
+    let hover = hits.add(b, Hit::Play);
+    if hover {
+        c.fill(b, small_radius(c), c.t.ink(0.10));
+    }
+    c.icon(if s.studio.playing { PAUSE } else { glyph::PLAY }, b, 15.0, c.t.ink(if hover { 1.0 } else { TEXT }));
 }
 
 /// The whole film in small pictures. The mouse pulls the ends of the part that the new file gets, and a click between them goes there.
@@ -666,13 +719,10 @@ fn gif_page(s: &State, tab: usize) -> (Vec<Row>, Vec<Section>) {
         0 => rows.extend([Kinds, Slide("Strength", Num::GifStrength), Samples]),
         1 => rows.extend([Slide("Strength", Num::GifFilterPart), Samples]),
         2 => {
-            let mut motion = if s.moves() {
-                vec![Slide("Speed", Num::GifSpeed), Cards("Direction", Num::GifMotion, &["Forward", "Backward", "Both ways"])]
-            } else {
-                vec![Slide("Length", Num::StillLength)]
-            };
+            // The timeline has the direction, and the length of a picture.
+            let mut motion = if s.moves() { vec![Slide("Speed", Num::GifSpeed)] } else { vec![] };
             motion.push(Slide("Frames per second", Num::GifFps));
-            let inside = if s.moves() { Num::GifSpeed } else { Num::StillLength };
+            let inside = if s.moves() { Num::GifSpeed } else { Num::GifFps };
             more.push((Group::Motion, "Motion", shown(inside, num(inside)), motion));
             const SHAPES: &[&str] = &["Original", "Square", "Portrait", "Landscape"];
             let mut frame = vec![Cards("Shape", Num::GifShape, SHAPES)];
@@ -899,7 +949,13 @@ pub fn options(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect) {
     let draws = s.draws();
     // While the options are for a drawing, a click on any tab goes back to it.
     let now = if draws { usize::MAX } else { now };
-    cards::tabs(c, hits, area, names, now, Hit::StudioTab);
+    let own = if draws && s.gif() { super::film::tabs(s) } else { (&[][..], 0) };
+    if own.0.is_empty() {
+        cards::tabs(c, hits, area, names, now, Hit::StudioTab);
+    } else {
+        // A drawing in a GIF has a time too.
+        cards::tabs(c, hits, area, own.0, own.1, |i| Hit::Do(super::editor::Do::Tab(i)));
+    }
     (area.y, area.h) = (area.y + cards::TABS, area.h - cards::TABS);
     let at = s.editor.options_at;
     let (x, w) = (area.x + 16.0, area.w - 32.0);
@@ -1192,7 +1248,8 @@ mod tests {
                     }
                 }
             }
-            let samples = [Num::GifEffect, Num::GifFilter, Num::PhotoFilter].map(|n| n as usize);
+            // The timeline has the direction of a GIF and the length of a picture.
+            let samples = [Num::GifEffect, Num::GifFilter, Num::PhotoFilter, Num::GifMotion, Num::StillLength].map(|n| n as usize);
             let lost: Vec<_> = (a as usize..=b as usize).filter(|n| !found.contains(n) && !samples.contains(n)).collect();
             assert!(lost.is_empty(), "{tool:?} {lost:?}, the first is {}", a as usize);
         }

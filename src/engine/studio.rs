@@ -1,6 +1,7 @@
 //! GIF Maker, ASCII Maker and the preview of Image Editor. FFmpeg decodes the video, Morphite draws every picture, and the preview uses the same code.
 
 use super::files::{self, Pic};
+use super::ink::{self, Ink};
 use super::letters;
 use super::options::Options;
 use super::{CANCELLED, Event, Job, Outcome, Res, end_pools, engines, err, image, make_work_dir, media, merge, paint, photo, place, pool, process};
@@ -35,6 +36,8 @@ pub struct Order {
     pub settings: Settings,
     /// The first and the last second.
     pub range: Option<(f64, f64)>,
+    /// GIF Maker: the seconds of the file that stay, in their new order. Empty is the whole file.
+    pub parts: Vec<(f64, f64)>,
     /// Image Editor: the part that stays, and if the preview shows all of the picture while the user chooses it.
     pub crop: [f32; 4],
     pub whole: bool,
@@ -44,7 +47,7 @@ pub struct Order {
 
 impl Order {
     pub fn new(tool: Tool, settings: Settings) -> Order {
-        Order { tool, settings, range: None, crop: photo::WHOLE, whole: false, edits: vec![] }
+        Order { tool, settings, range: None, parts: vec![], crop: photo::WHOLE, whole: false, edits: vec![] }
     }
 
     fn num(&self, num: Num) -> i32 {
@@ -55,16 +58,20 @@ impl Order {
         self.tool == Tool::Gif
     }
 
-    /// The quarter turns to the right. Image Editor turns its pictures itself.
-    fn turn(&self) -> i32 {
-        if self.gif() { self.num(Num::PhotoTurn) } else { 0 }
+    /// The quarter turns to the right, and if left and right change after them. Image Editor turns its pictures itself.
+    fn turn(&self) -> (i32, bool) {
+        if self.gif() { (self.num(Num::PhotoTurn), self.num(Num::PhotoMirror) == 1) } else { (0, false) }
     }
 
-    /// The same order for one file, with the turn and the drawings of this file alone.
+    /// The same order for one file, with the changes of this file alone.
     fn only(&self, path: &Path) -> Order {
         let mut order = Order { edits: self.edits.iter().filter(|e| e.0 == path).cloned().collect(), ..self.clone() };
         if let Some((_, edit)) = order.edits.first() {
             edit.put(&mut order.settings);
+            if self.gif() {
+                order.settings.set_num(Num::GifMotion, edit.motion);
+                order.parts = edit.parts.clone();
+            }
         }
         order
     }
@@ -171,17 +178,26 @@ impl Clip {
     }
 }
 
+/// A part of the file.
+#[derive(Clone, PartialEq, Debug)]
+struct Piece {
+    start: f64,
+    end: f64,
+    /// Its first picture, and how many it has.
+    first: usize,
+    count: usize,
+}
+
 /// How a file becomes a row of pictures: which part, how fast, how large, and how many.
 #[derive(Clone, PartialEq, Debug)]
 struct Cut {
-    start: f64,
-    end: f64,
+    pieces: Vec<Piece>,
     speed: f64,
     fps: f64,
     /// The pictures of one way through the part.
     count: usize,
-    /// The quarter turns to the right, before anything else.
-    turn: i32,
+    /// The quarter turns to the right and the mirror, before anything else.
+    turn: (i32, bool),
     /// The part of each turned picture that stays: left, top, width and height.
     crop: [u32; 4],
     /// The size of the decoded pictures, and of the new ones.
@@ -215,7 +231,7 @@ pub fn new_size(order: &Order, (w, h): (u32, u32), moves: bool) -> (usize, usize
 
 /// The size of a file after its quarter turns.
 fn turned(order: &Order, (w, h): (u32, u32)) -> (u32, u32) {
-    if order.turn() % 2 == 1 { (h, w) } else { (w, h) }
+    if order.turn().0 % 2 == 1 { (h, w) } else { (w, h) }
 }
 
 /// The part of a turned picture that stays, from 0 to 1.
@@ -225,8 +241,8 @@ pub fn part(order: &Order, size: (u32, u32)) -> [f32; 4] {
     [x / w.max(1) as f32, y / h.max(1) as f32, cw / w.max(1) as f32, ch / h.max(1) as f32]
 }
 
-/// A picture after some quarter turns to the right.
-fn turn(f: &Frame, turns: i32) -> Frame {
+/// A picture after some quarter turns to the right, and then the mirror.
+fn turn(f: &Frame, (turns, mirror): (i32, bool)) -> Frame {
     let (w, h) = if turns % 2 == 1 { (f.h, f.w) } else { (f.w, f.h) };
     let from = |x: usize, y: usize| match turns {
         1 => (y, f.h - 1 - x),
@@ -234,7 +250,7 @@ fn turn(f: &Frame, turns: i32) -> Frame {
         3 => (f.w - 1 - y, x),
         _ => (x, y),
     };
-    let px = (0..w * h).map(|i| from(i % w, i / w)).map(|(x, y)| f.px[y * f.w + x]).collect();
+    let px = (0..w * h).map(|i| from(if mirror { w - 1 - i % w } else { i % w }, i / w)).map(|(x, y)| f.px[y * f.w + x]).collect();
     Frame { w, h, px }
 }
 
@@ -256,21 +272,34 @@ fn crop(order: &Order, size: (u32, u32)) -> [u32; 4] {
 impl Cut {
     fn new(clip: &Clip, order: &Order, limit: u32) -> Cut {
         let gif = order.gif();
-        let (mut start, mut end, mut speed) = (0.0, order.num(Num::StillLength) as f64 / 10.0, 1.0);
+        let (mut parts, mut speed) = (vec![(0.0, order.num(Num::StillLength) as f64 / 10.0)], 1.0);
         let mut fps = if gif { order.num(Num::GifFps) as f64 / (order.num(Num::GifSkip) + 1) as f64 } else { order.num(Num::AsciiFps) as f64 };
         if clip.moves() {
-            (start, end) = order.range.unwrap_or((0.0, clip.seconds));
-            start = start.clamp(0.0, (clip.seconds - 0.05).max(0.0));
-            end = end.clamp(start + 0.05, clip.seconds.max(start + 0.05));
+            parts = if order.parts.is_empty() { vec![order.range.unwrap_or((0.0, clip.seconds))] } else { order.parts.clone() };
+            for (start, end) in &mut parts {
+                *start = start.clamp(0.0, (clip.seconds - 0.05).max(0.0));
+                *end = end.clamp(*start + 0.05, clip.seconds.max(*start + 0.05));
+            }
             if gif {
                 speed = SPEEDS[order.num(Num::GifSpeed) as usize];
             } else if clip.fps > 0.0 {
                 fps = fps.min(clip.fps);
             }
         }
-        let mut count = (((end - start) / speed * fps).round() as usize).max(1);
+        // The ends of the parts are rounded on the time of the whole result, so that nothing adds up.
+        let (mut pieces, mut time, mut count): (Vec<Piece>, f64, usize) = (vec![], 0.0, 0);
+        for (start, end) in parts {
+            time += (end - start) / speed;
+            let next = ((time * fps).round() as usize).max(1);
+            if next > count {
+                pieces.push(Piece { start, end, first: count, count: next - count });
+                count = next;
+            }
+        }
         if order.tool == Tool::Photo || !gif && !clip.moves() && !order.settings.on(Flag::AsciiAnimate) {
             count = 1;
+            pieces.truncate(1);
+            pieces[0].count = 1;
         }
         let crop = crop(order, clip.size);
         let mut to = new_size(order, clip.size, clip.moves());
@@ -286,18 +315,35 @@ impl Cut {
             let k = (most / to.0.max(to.1) as f64).min(crop[2] as f64 / to.0 as f64).min(1.0);
             from = (((to.0 as f64 * k).round() as usize).max(2), ((to.1 as f64 * k).round() as usize).max(2));
         }
-        Cut { start, end, speed, fps, count, turn: order.turn(), crop, from, to }
+        Cut { pieces, speed, fps, count, turn: order.turn(), crop, from, to }
     }
 
     /// The second of the file that a picture comes from.
     fn second(&self, i: usize) -> f64 {
-        self.start + i as f64 / self.fps * self.speed
+        let p = &self.pieces[self.piece(i)];
+        p.start + (i - p.first) as f64 / self.fps * self.speed
+    }
+
+    fn piece(&self, i: usize) -> usize {
+        self.pieces.iter().rposition(|p| p.first <= i).unwrap_or(0)
+    }
+
+    /// When a drawing shows, in seconds of one way through the parts. It shows again in each copy of its part.
+    fn spans(&self, ink: &Ink) -> Vec<(f64, f64)> {
+        let end = self.count as f64 / self.fps;
+        if ink.always {
+            return vec![(0.0, end)];
+        }
+        let here = self.pieces.iter().filter(|p| ink.from >= p.start - 1e-3 && ink.from < p.end);
+        here.map(|p| p.first as f64 / self.fps + (ink.from - p.start).max(0.0) / self.speed).map(|a| (a, (a + ink.long).min(end))).collect()
     }
 }
 
 /// The decoder of a video. It works ahead on its own thread.
 struct Pipe {
     next: usize,
+    /// The first picture of the next part, which needs a decoder of its own.
+    stop: usize,
     pictures: mpsc::Receiver<Frame>,
     _group: process::Group,
 }
@@ -308,8 +354,8 @@ struct Reel {
     cut: Cut,
     kept: BTreeMap<usize, Arc<Frame>>,
     pipe: Option<Pipe>,
-    /// The file ended before this picture.
-    ends: usize,
+    /// The file ended before these pictures, one for each part.
+    ends: Vec<usize>,
     /// How many pictures it may keep.
     most: usize,
 }
@@ -317,19 +363,20 @@ struct Reel {
 impl Reel {
     fn new(clip: Arc<Clip>, cut: Cut, bytes: usize) -> Reel {
         let most = (bytes / (cut.from.0 * cut.from.1 * 4)).max(70);
-        Reel { ends: cut.count, clip, cut, kept: BTreeMap::new(), pipe: None, most }
+        Reel { ends: cut.pieces.iter().map(|p| p.first + p.count).collect(), clip, cut, kept: BTreeMap::new(), pipe: None, most }
     }
 
     fn open(&self, i: usize) -> Option<Pipe> {
         let c = &self.cut;
-        let at = c.second(i);
+        let (at, piece) = (c.second(i), &c.pieces[c.piece(i)]);
         let ([x, y, w, h], (tw, th)) = (c.crop, c.from);
         let mut cmd: Command = process::command(process::ffmpeg()?);
-        cmd.args(["-hide_banner", "-v", "error", "-nostdin", "-ss", &format!("{at:.4}"), "-t", &format!("{:.4}", c.end - at + 0.2)]);
+        cmd.args(["-hide_banner", "-v", "error", "-nostdin", "-ss", &format!("{at:.4}"), "-t", &format!("{:.4}", piece.end - at + 0.2)]);
         cmd.args(media::input(&self.clip.path));
         // A picture smaller than the new one has soft pixels, except for tiny ones such as pixel art.
-        let turn = ["", "transpose=clock,", "hflip,vflip,", "transpose=cclock,"][c.turn as usize % 4];
-        let filter = format!("{turn}crop={w}:{h}:{x}:{y},setpts=PTS/{},fps={}:start_time=0,scale={tw}:{th}:flags=lanczos,setsar=1", c.speed, c.fps);
+        let turn = ["", "transpose=clock,", "hflip,vflip,", "transpose=cclock,"][c.turn.0 as usize % 4];
+        let mirror = if c.turn.1 { "hflip," } else { "" };
+        let filter = format!("{turn}{mirror}crop={w}:{h}:{x}:{y},setpts=PTS/{},fps={}:start_time=0,scale={tw}:{th}:flags=lanczos,setsar=1", c.speed, c.fps);
         cmd.args(["-map", "0:v:0", "-an", "-vf", &filter, "-fps_mode", "passthrough", "-pix_fmt", "rgba", "-f", "rawvideo", "-"]);
         let (mut child, group) = process::stream(&mut cmd).ok()?;
         let mut out = child.stdout.take()?;
@@ -343,7 +390,7 @@ impl Reel {
                 }
             }
         });
-        Some(Pipe { next: i, pictures, _group: group })
+        Some(Pipe { next: i, stop: piece.first + piece.count, pictures, _group: group })
     }
 
     /// Cuts and scales a picture that is in memory.
@@ -351,7 +398,7 @@ impl Reel {
         let c = &self.cut;
         // The kept picture can be smaller than the one in the file.
         let k = f.w as f64 / self.clip.size.0.max(1) as f64;
-        let made = (c.turn != 0).then(|| turn(f, c.turn));
+        let made = (c.turn != (0, false)).then(|| turn(f, c.turn));
         let f = made.as_ref().unwrap_or(f);
         let [x, y, w, h] = c.crop.map(|v| (v as f64 * k).round() as usize);
         let (w, h) = (w.clamp(1, f.w - x.min(f.w - 1)), h.clamp(1, f.h - y.min(f.h - 1)));
@@ -363,7 +410,9 @@ impl Reel {
     }
 
     fn get(&mut self, i: usize) -> Option<Arc<Frame>> {
-        let mut i = i.min(self.ends.saturating_sub(1));
+        let piece = self.cut.piece(i);
+        let first = self.cut.pieces[piece].first;
+        let mut i = i.min(self.ends[piece].saturating_sub(1)).max(first);
         let one = match &self.clip.source {
             Source::Still(f) => {
                 i = 0;
@@ -383,11 +432,11 @@ impl Reel {
             self.keep(i, made.clone());
             return Some(made);
         }
-        if !self.pipe.as_ref().is_some_and(|p| p.next <= i && i - p.next < 40) {
+        if !self.pipe.as_ref().is_some_and(|p| p.next <= i && i - p.next < 40 && i < p.stop) {
             // On the way back, a whole piece in front of this picture is needed next.
-            let back = self.kept.keys().next().is_some_and(|first| *first == i + 1);
+            let back = self.kept.keys().next().is_some_and(|next| *next == i + 1);
             self.pipe = None;
-            self.pipe = self.open(if back { i.saturating_sub(31) } else { i });
+            self.pipe = self.open(if back { i.saturating_sub(31).max(first) } else { i });
         }
         loop {
             let pipe = self.pipe.as_mut()?;
@@ -404,16 +453,17 @@ impl Reel {
                     // The file is shorter than it says. The last picture stays.
                     let next = pipe.next;
                     self.pipe = None;
-                    if next == 0 {
-                        return None;
+                    if next == first {
+                        // Nothing is left of the file here, so the picture before this part stays.
+                        return self.kept.range(..first).next_back().map(|k| k.1.clone());
                     }
-                    self.ends = next;
+                    self.ends[piece] = next;
                     if let Some(last) = self.kept.get(&(next - 1)) {
                         return Some(last.clone());
                     }
                     i = next - 1;
-                    self.pipe = self.open(i.saturating_sub(5));
-                    if self.pipe.is_none() || i == 0 {
+                    self.pipe = self.open(i.saturating_sub(5).max(first));
+                    if self.pipe.is_none() || i == first {
                         return None;
                     }
                 }
@@ -533,8 +583,45 @@ struct Film {
     /// The effect of a GIF, and the number of pictures.
     effect: usize,
     count: usize,
-    /// The drawings of the user, which lie over each picture.
-    over: Option<Frame>,
+    /// The drawings of the user, which lie over the pictures.
+    over: Vec<Layer>,
+}
+
+/// Drawings that show at the same time.
+struct Layer {
+    /// The part of the picture that they cover, and its left upper corner.
+    f: Frame,
+    at: (usize, usize),
+    spans: Vec<(f64, f64)>,
+    fade: f64,
+}
+
+impl Layer {
+    /// Keeps only the part with pixels.
+    fn new(f: &Frame, spans: Vec<(f64, f64)>, fade: f64) -> Option<Layer> {
+        let full = |row: &usize| f.px[row * f.w..(row + 1) * f.w].iter().any(|p| p[3] > 0);
+        let (top, low) = ((0..f.h).find(full)?, (0..f.h).rfind(full)?);
+        let rows = || f.px[top * f.w..(low + 1) * f.w].chunks(f.w);
+        let left = rows().filter_map(|r| r.iter().position(|p| p[3] > 0)).min()?;
+        let right = rows().filter_map(|r| r.iter().rposition(|p| p[3] > 0)).max()?;
+        let px = rows().flat_map(|r| &r[left..=right]).copied().collect();
+        Some(Layer { f: Frame { w: right + 1 - left, h: low + 1 - top, px }, at: (left, top), spans, fade })
+    }
+
+    fn put_on(&self, f: &mut Frame, t: f64) {
+        let share = self.spans.iter().map(|s| ink::share(self.fade, *s, t)).fold(0.0, f32::max);
+        if share <= 0.0 {
+            return;
+        }
+        let part = |p: [u8; 4]| p.map(|v| v as f32 / 255.0);
+        for (row, over) in self.f.px.chunks(self.f.w).enumerate() {
+            let start = (self.at.1 + row) * f.w + self.at.0;
+            for (own, over) in f.px[start..start + self.f.w].iter_mut().zip(over).filter(|p| p.1[3] > 0) {
+                let [r, g, b, a] = part(*over);
+                *own = photo::blend(part(*own), [r, g, b, a * share]).map(|v| (v * 255.0).round() as u8);
+            }
+        }
+    }
 }
 
 impl Film {
@@ -544,7 +631,7 @@ impl Film {
             2 if order.gif() => (cut.count * 2).saturating_sub(2).max(1),
             _ => cut.count,
         };
-        Film { effect: if order.gif() { order.num(Num::GifEffect) as usize } else { 0 }, order: order.clone(), cut, count, over: None }
+        Film { effect: if order.gif() { order.num(Num::GifEffect) as usize } else { 0 }, order: order.clone(), cut, count, over: vec![] }
     }
 
     /// Paints the drawings of the file once, for all pictures.
@@ -552,9 +639,16 @@ impl Film {
         let inks = self.order.edits.first().map_or(&[][..], |e| &e.1.inks);
         if self.order.gif() && !inks.is_empty() {
             let ((w, h), (tw, th)) = (self.cut.to, turned(&self.order, clip.size));
-            let empty = ::image::RgbaImage::new(w as u32, h as u32);
-            let made = photo::draw(empty.into(), inks, (tw as f32, th as f32), part(&self.order, clip.size))?.into_rgba8();
-            self.over = Some(Frame::from_bytes(w, h, &made));
+            // Neighbors with the same time share one layer. The order of all drawings stays.
+            for some in inks.chunk_by(|a, b| a.fade == b.fade && self.cut.spans(a) == self.cut.spans(b)) {
+                let spans = self.cut.spans(&some[0]);
+                if spans.is_empty() {
+                    continue;
+                }
+                let empty = ::image::RgbaImage::new(w as u32, h as u32);
+                let made = photo::draw(empty.into(), some, (tw as f32, th as f32), part(&self.order, clip.size))?.into_rgba8();
+                self.over.extend(Layer::new(&Frame::from_bytes(w, h, &made), spans, some[0].fade));
+            }
         }
         Ok(self)
     }
@@ -617,12 +711,9 @@ impl Film {
         let letters = |text: &str, w: usize, h: usize| letters::cells(text, w, h, 0);
         let m = Moment { t, long, n: i, fps: self.cut.fps as f32, strength: set.part(Num::GifStrength), back: &back, letters: &letters };
         let mut made = effects::apply(self.effect, &f, &m);
-        if let Some(over) = &self.over {
-            let part = |p: [u8; 4]| p.map(|v| v as f32 / 255.0);
-            for (own, over) in made.px.iter_mut().zip(&over.px).filter(|p| p.1[3] > 0) {
-                *own = photo::blend(part(*own), part(*over)).map(|v| (v * 255.0).round() as u8);
-            }
-        }
+        // They hold on to the picture of the file, so on the way back they show at the same moment.
+        let now = self.source(i) as f64 / self.cut.fps;
+        self.over.iter().for_each(|l| l.put_on(&mut made, now));
         made
     }
 
@@ -736,10 +827,15 @@ fn make_film(job: &Job, clip: &Clip, film: &Film, reel: &mut Reel, out: &Path) -
     let (motion, speed) = (if film.order.gif() { film.order.num(Num::GifMotion) } else { 0 }, film.cut.speed);
     let sound = !webp && clip.sound && film.order.settings.on(Flag::KeepSound) && motion == 0 && speed <= 4.0;
     if sound {
-        cmd.args(["-ss", &format!("{:.4}", film.cut.start), "-t", &format!("{:.4}", film.cut.end - film.cut.start)]).args(media::input(&clip.path));
+        let pieces = &film.cut.pieces;
+        for p in pieces {
+            cmd.args(["-ss", &format!("{:.4}", p.start), "-t", &format!("{:.4}", p.end - p.start)]).args(media::input(&clip.path));
+        }
         // One step of this filter goes down to half the speed.
         let tempo = if speed < 0.5 { "atempo=0.5,atempo=0.5".into() } else { format!("atempo={speed}") };
-        cmd.args(["-map", "0:v:0", "-map", "1:a:0", "-af", &tempo, "-c:a", "aac", "-b:a", "192k"]);
+        let all: String = (1..=pieces.len()).map(|i| format!("[{i}:a:0]")).collect();
+        let sounds = format!("{all}concat=n={}:v=0:a=1,{tempo}[a]", pieces.len());
+        cmd.args(["-filter_complex", &sounds, "-map", "0:v:0", "-map", "[a]", "-c:a", "aac", "-b:a", "192k"]);
     }
     if webp {
         let plays = gif_look(&film.order).plays.to_string();
@@ -1328,7 +1424,7 @@ mod tests {
         let path = picture("drawn");
         let turn = order(Tool::Gif).settings.with(&[(Num::PhotoTurn, 1)], &[]);
         // A thick red line from the middle to the lower right end of the turned picture.
-        let mut ink = Ink { kind: Kind::Line, points: vec![(0.0, 0.0), (280.0, 380.0)], size: 60.0, unit: 1.0, color: 0xFF0000, ..Default::default() };
+        let mut ink = Ink { kind: Kind::Line, points: vec![(0.0, 0.0), (280.0, 380.0)], size: 60.0, unit: 1.0, color: 0xFF0000, always: true, ..Default::default() };
         ink.alpha = 1.0;
         let edit = photo::Edit::of(&turn, photo::WHOLE, vec![ink]);
         for shape in [0, 1] {
@@ -1355,15 +1451,44 @@ mod tests {
     }
 
     #[test]
+    fn parts_follow_each_other_with_their_drawings() {
+        let clip = Clip { path: PathBuf::new(), source: Source::Video, seconds: 10.0, size: (64, 48), fps: 30.0, sound: false };
+        let mut o = order(Tool::Gif);
+        o.settings = o.settings.with(&[(Num::GifFps, 10)], &[]);
+        o.parts = vec![(6.0, f64::INFINITY), (1.0, 2.0), (6.5, 7.0)];
+        let cut = Cut::new(&clip, &o, u32::MAX);
+        assert_eq!((cut.count, cut.pieces.iter().map(|p| (p.first, p.count)).collect::<Vec<_>>()), (55, vec![(0, 40), (40, 10), (50, 5)]));
+        assert_eq!((cut.second(39), cut.second(40), cut.second(50)), (9.9, 1.0, 6.5));
+        // This moment is in the first and in the last part.
+        let ink = Ink { from: 6.6, long: 0.3, ..Default::default() };
+        let near = |a: Vec<(f64, f64)>, b: &[(f64, f64)]| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a.0 - b.0).abs() < 1e-9 && (a.1 - b.1).abs() < 1e-9);
+        assert!(near(cut.spans(&ink), &[(0.6, 0.9), (5.1, 5.4)]));
+        assert!(near(cut.spans(&Ink { from: 3.0, ..ink.clone() }), &[]));
+        assert!(near(cut.spans(&Ink { always: true, ..ink }), &[(0.0, 5.5)]));
+        let mut over = Frame::new(4, 4, [0; 4]);
+        over.px[6] = [255, 0, 0, 255];
+        let l = Layer::new(&over, vec![(1.0, 2.0)], 0.5).unwrap();
+        assert_eq!((l.at, l.f.w, l.f.h), ((2, 1), 1, 1));
+        let red = |t: f64| {
+            let mut f = Frame::new(4, 4, [0, 0, 0, 255]);
+            l.put_on(&mut f, t);
+            f.px[6][0]
+        };
+        assert_eq!([red(0.9), red(1.25), red(1.5), red(2.0)], [0, 128, 255, 0]);
+    }
+
+    #[test]
     fn quarter_turns_go_to_the_right() {
         let mut f = Frame::new(3, 2, [0; 4]);
         f.px[0] = [9; 4];
         let place = |n| {
-            let t = turn(&f, n);
+            let t = turn(&f, (n, false));
             let i = t.px.iter().position(|p| p[0] == 9).unwrap();
             (t.w, t.h, i % t.w, i / t.w)
         };
         assert_eq!([place(0), place(1), place(2), place(3)], [(3, 2, 0, 0), (2, 3, 1, 0), (3, 2, 2, 1), (2, 3, 0, 2)]);
+        // The mirror comes last.
+        assert_eq!(turn(&f, (1, true)).px.iter().position(|p| p[0] == 9), Some(0));
     }
 
     #[test]

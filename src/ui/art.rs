@@ -617,16 +617,6 @@ fn choice(c: &mut Canvas, num: Num, i: usize, r: Rect, ink: Color, accent: Color
         (Num::GifShape, 1) => page(x, y, 24.0, 24.0, accent),
         (Num::GifShape, 2) => page(x, y, 17.0, 30.0, accent),
         (Num::GifShape, _) => page(x, y, 35.0, 20.0, accent),
-        // The way that a film plays.
-        (Num::GifMotion, _) => {
-            for (on, side) in [(i != 1, 1.0), (i != 0, -1.0)] {
-                if on {
-                    let y = y + if i == 2 { -6.0 * side } else { 0.0 };
-                    c.lines(&[(x - 14.0, y), (x + 14.0, y)], 2.0, accent);
-                    c.lines(&[(x + side * 8.5, y - 5.0), (x + side * 14.0, y), (x + side * 8.5, y + 5.0)], 2.0, accent);
-                }
-            }
-        }
         // The orientation of the pages.
         (Num::PdfTurn, 1) => page(x, y, 21.0, 29.0, accent),
         (Num::PdfTurn, 2) => page(x, y, 29.0, 21.0, accent),

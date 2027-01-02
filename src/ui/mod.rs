@@ -1407,7 +1407,7 @@ impl Ui {
             (Roll::Settings, -delta * 90.0)
         } else if s.large && s.editor.side.contains(x, y) {
             (Roll::Thumbs, -delta * 110.0)
-        } else if s.large && s.timed() && s.editor.film.area.contains(x, y) {
+        } else if s.large && s.lined() && s.editor.film.area.contains(x, y) {
             if ctrl {
                 (Roll::FilmZoom(x), delta * 1.25f32.ln())
             } else if self.drag.is_none() {
@@ -2243,6 +2243,10 @@ impl Ui {
                 self.options_changed();
             }
             Knob::Place if pages => s.chosen_place = Some(whole.clamp(1.0, last) - 1.0),
+            Knob::Place if s.gif() => {
+                s.studio.play(false);
+                s.seek(value);
+            }
             Knob::Place => s.chosen_place = Some(value.clamp(first, (last - 0.1).max(0.0))),
             Knob::Zoom => s.zoom_look(s.lens.zoom * value as f32 / s.shown_zoom().max(0.1), None),
             // 2 is twice the speed, and so is 200.
@@ -2471,7 +2475,7 @@ impl Ui {
                 self.state.drop_effect();
             }
             Knob::Pan if std::mem::take(&mut self.state.eye.taps) => self.state.choose_spot(self.pan.0),
-            Knob::Pan if std::mem::take(&mut self.state.studio.taps) => self.state.studio.playing = !self.state.studio.playing,
+            Knob::Pan if std::mem::take(&mut self.state.studio.taps) => self.state.studio.play(!self.state.studio.playing),
             // A click next to the pages or the video goes back to the files.
             Knob::Pan if std::mem::take(&mut self.state.editor.blank) => self.show_large(false),
             Knob::Dial(_) | Knob::Pad | Knob::Tones | Knob::Spot => self.state.end_dial(),
@@ -2568,6 +2572,9 @@ impl Ui {
         if self.state.film() && self.state.edits() {
             self.stop_player();
         }
+        if self.state.edits() && !self.state.editor.film.always && matches!(self.state.editor.tool, InkTool::Draw(_)) {
+            self.hold_gif();
+        }
         let picked = self.state.editor.picked.is_some();
         let press = self.state.press_ink(x, y, shift_down());
         let s = &mut self.state;
@@ -2589,15 +2596,27 @@ impl Ui {
         }
     }
 
+    /// A GIF stops at the picture that it shows, because the next step needs its moment.
+    fn hold_gif(&mut self) {
+        if self.state.gif() && self.state.studio.playing {
+            self.state.studio.play(false);
+            let place = self.state.studio_place();
+            self.state.studio.go_to(place);
+        }
+    }
+
     fn edit_ink(&mut self, what: Do) {
         if matches!(what, Do::Split | Do::CutLeft | Do::CutRight | Do::Cut | Do::Copy | Do::Paste | Do::Double | Do::Delete | Do::DropJoin | Do::Way(_)) {
             self.stop_player();
+            self.hold_gif();
         }
         if self.state.sketches() {
             let step = match what {
                 Do::Undo => Some(PhotoDo::Undo(false)),
                 Do::Redo => Some(PhotoDo::Undo(true)),
                 Do::TurnPage => Some(PhotoDo::Turn(true)),
+                Do::Mirror => Some(PhotoDo::Mirror(false)),
+                Do::Flip => Some(PhotoDo::Mirror(true)),
                 _ => None,
             };
             if let Some(step) = step {
@@ -2654,8 +2673,8 @@ impl Ui {
         if matches!(knob, Knob::Place | Knob::Track | Knob::Join(_)) || knob == Knob::Dial(Dial::Cross) {
             self.stop_player();
         }
-        if matches!(knob, Knob::Place | Knob::Option(Control::Range)) {
-            self.state.studio.playing = false;
+        if matches!(knob, Knob::Place | Knob::Option(Control::Range) | Knob::Track) && self.state.studio() {
+            self.state.studio.play(false);
         }
         match knob {
             Knob::Track => {
@@ -2786,7 +2805,7 @@ impl Ui {
                 self.show_large(true);
             }
             Hit::Play if self.state.studio() && !self.state.large => self.show_large(true),
-            Hit::Play if self.state.studio() => self.state.studio.playing = !self.state.studio.playing,
+            Hit::Play if self.state.studio() => self.state.studio.play(!self.state.studio.playing),
             Hit::Original(on) => self.state.studio.original = on,
             Hit::StudioTab(i) => self.state.open_tab(i),
             Hit::Photo(what) if self.state.running.is_none() => {
@@ -3295,7 +3314,7 @@ impl Ui {
         let s = &mut self.state;
         let ctrl = pressed.ctrl && !pressed.alt;
         let picked = s.editor.picked.is_some();
-        let film = s.timed();
+        let film = s.lined();
         let step = if pressed.shift { 10.0 } else { 1.0 };
         match key {
             VK_Z if ctrl => self.edit_ink(if pressed.shift { Do::Redo } else { Do::Undo }),
@@ -3331,11 +3350,13 @@ impl Ui {
             VK_LEFT | VK_RIGHT if film && !picked && !ctrl && !pressed.alt => {
                 let by = if key == VK_LEFT { -1.0 } else { 1.0 };
                 self.stop_player();
+                self.hold_gif();
                 let s = &mut self.state;
                 if pressed.shift { s.seek(s.place() + by) } else { s.step_frame(by) }
             }
             VK_HOME | VK_END if film && !ctrl => {
                 self.stop_player();
+                self.hold_gif();
                 self.state.seek(if key == VK_HOME { 0.0 } else { f64::MAX });
             }
             // Without a drawing, these keys must not take a file off the list.
@@ -4213,7 +4234,7 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                     if !s.large || s.menu.is_some() || s.page.is_some() || ui.drag.is_some() {
                         return;
                     }
-                    if s.timed() && s.editor.film.area.contains(x, y) {
+                    if s.lined() && s.editor.film.area.contains(x, y) {
                         s.scroll_film(delta * 90.0);
                     } else if s.scrolls() && !s.editor.side.contains(x, y) && !s.editor.options.contains(x, y) {
                         s.lens.center.0 += delta * 90.0 / s.scroll.wide.max(1.0);

@@ -159,9 +159,19 @@ GIF Maker makes a GIF from a video, an animation or a picture. With several file
 
 The bar above the files chooses the format: GIF, MP4 or WebP. MP4 and WebP files are smaller. The bar at the bottom shows the expected size of a GIF before you start.
 
-All options are in the editor. "Preview and options" below the files opens it, and so does a click on the small preview. The middle shows the new GIF while you change it, with its real colors. The bar below it has the button that plays and stops, the zoom, and the switch between Result and Original. For one video, it also shows the whole film in small pictures. Pull its ends to choose the part that the new file gets, or type the times. Click or drag between the ends to go to a moment. A click on the picture plays and stops too. The mouse wheel zooms in and out, dragging moves the larger picture, and "Fit" shows all of it again. A click next to the picture, the arrow or Esc goes back to the files.
+All options are in the editor. "Preview and options" below the files opens it, and so does a click on the small preview. The middle shows the new GIF while you change it, with its real colors. The bar below it has the time, the button that plays and stops, the zoom, and the switch between Result and Original. A click on the picture plays and stops too. The mouse wheel zooms in and out, dragging moves the larger picture, and "Fit" shows all of it again. A click next to the picture, the arrow or Esc goes back to the files.
 
-The bar at the top has the same tools as the one of Image Editor: turn right, Select, Text, Draw, Shapes, Eraser, Undo and Redo. The last button moves the bar to the bottom. Drawings and texts are on every picture of the new GIF, above the effect and the filter. While a tool is on or a drawing is chosen, the side panel shows its color and style. Click a tab, or press Esc, to go back to the options. With several files, each one has its own turn and its own drawings, and Ctrl+Z goes back up to 200 steps for each. "Original" hides the drawings. "Reset all options" leaves them alone.
+The timeline at the bottom works like the one of Video Editor:
+
+- Click or drag on the ruler to go to a moment. A click on the time lets you type it.
+- Split cuts the video at the line. The two buttons next to it delete what is left or right of the line. Delete and Duplicate work on the chosen part.
+- Pull the ends of a part to make it shorter or longer, and drag a part to another place. An MP4 plays its sound in the same order.
+- Turn right, Mirror and Flip change the whole GIF.
+- The direction button has three states. The first click plays the GIF backwards, the second plays it both ways, and the third plays it forward again.
+- A picture that does not move is one part. Pull its end, or type its length, for effects that move. All pictures have the same length.
+- The magnet, "Fit" and the zoom of the timeline are at the right. The button at the top left hides the timeline.
+
+The bar at the top has Select, Text, Draw, Shapes and Eraser. The last button moves the bar to the bottom. Drawings and texts are above the effect and the filter. While a tool is on or a drawing is chosen, the side panel has two tabs for it. Style has the color and the size. Time shows the drawing in the whole GIF or for a time, and makes it fade in and out. Each drawing also has a bar in the timeline. Drag it to another moment, or pull its ends. Click a blank place, or press Esc, to go back to the options. With several files, each one has its own parts, direction, turn and drawings, and Ctrl+Z goes back up to 200 steps for each. "Original" hides the drawings. "Reset all options" leaves them alone.
 
 The panel at the right has four tabs with cards. A double-click on a slider brings its default back. A slider that goes below and above zero, such as Straighten or Contrast, rests at zero while the mouse is close to it.
 
@@ -169,7 +179,7 @@ The panel at the right has four tabs with cards. A double-click on a slider brin
 |---|---|
 | Effects | 69 effects on your own file. A click on one uses it, and a file has one effect at a time. The buttons above them show one group: Color, Retro, Light, Motion, Art or Glitch. Strength sets how much the effect changes. |
 | Filters | Gray, sepia, warm, cool, vivid, cinema, vignette or invert, with a strength. A filter works together with the effect. |
-| Adjust | Motion: a speed from 0.25x to 64x, forward, backward or both ways, and 1 to 60 frames per second. A picture has a length instead, for effects that move. Shape and size: the shape (original, square, portrait 9:16 or landscape 16:9), the part of the picture that a new shape keeps, and a width from 16 to 4096 pixels. Clear background: removes green, blue, magenta or white. Similar colors and Soft edge say how much goes away. An MP4 cannot have a clear background. Repeat: forever, once or 2 to 100 times. |
+| Adjust | Motion: a speed from 0.25x to 64x, and 1 to 60 frames per second. Shape and size: the shape (original, square, portrait 9:16 or landscape 16:9), the part of the picture that a new shape keeps, and a width from 16 to 4096 pixels. Clear background: removes green, blue, magenta or white. Similar colors and Soft edge say how much goes away. An MP4 cannot have a clear background. Repeat: forever, once or 2 to 100 times. |
 | File | The format, the sound of an MP4, and 2 to 256 colors. How colors mix: one set of colors for all pictures, one for each picture or a fixed set, and the pattern that mixes them: Sierra, Floyd-Steinberg, Bayer or none. Make it smaller: leaves out every second frame or two of three, and ignores small changes. |
 
 GIF players count time in hundredths of a second. Morphite spreads the rounding over the frames, so the GIF keeps its length.

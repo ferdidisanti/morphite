@@ -24,6 +24,11 @@ pub struct Edit {
     pub crop: [f32; 4],
     /// What the user drew, in points from the middle of the turned picture.
     pub inks: Vec<Ink>,
+    /// GIF Maker: the seconds of the file that stay, in their new order. Empty is the whole file.
+    pub parts: Vec<(f64, f64)>,
+    /// GIF Maker: forward, backward or both ways, and the length of a picture that does not move.
+    pub motion: i32,
+    pub still: i32,
 }
 
 impl Default for Edit {
@@ -34,7 +39,7 @@ impl Default for Edit {
 
 impl Edit {
     pub fn of(s: &Settings, crop: [f32; 4], inks: Vec<Ink>) -> Edit {
-        Edit { nums: s.some_nums(EACH.0, EACH.1), crop, inks }
+        Edit { nums: s.some_nums(EACH.0, EACH.1), crop, inks, parts: vec![], motion: 0, still: Settings::default().num(Num::StillLength) }
     }
 
     /// True if nothing changed but the drawings.
