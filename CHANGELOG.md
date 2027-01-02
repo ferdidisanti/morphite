@@ -1,5 +1,38 @@
 # Changelog
 
+## 0.48.0
+
+### New
+
+- The result shows how long a conversion, compression or merge took, such as "Done in 1.4 s".
+- You can compare before and after for a picture that becomes a PDF, and for a PDF that becomes pictures, before you convert. Documents, slides and tables that become a PDF still show their result only after the conversion.
+
+### Faster and smaller
+
+- Conversions, compressions and merges use more cores. On the test computer, 30 JPG to WebP take 3.3 s instead of 9.5 s, and a merge of 30 JPG and a PDF takes 0.4 s instead of 0.7 s.
+- PNG, WebP, ZIP and other archives become smaller without losing quality. No PNG or merged file in the tests is larger than in 0.47.1.
+- MPG and OGV files take longer, because Morphite makes them smaller.
+- The expected size comes from the real work for most files, so it is closer to the final size.
+- The program is 9.7 MB instead of 11.2 MB.
+
+### Fixed
+
+- A PDF that becomes pictures has exactly the pixels per inch that you choose. Before, Windows multiplied them by the scale of the display: with a scale of 125%, 300 became 375. The new pictures can have fewer pixels than the ones from 0.47.1.
+- PDF pages are sharp in the previews of every tool, also when you zoom in.
+- Very small pictures stay sharp in the list of files.
+
+### Changed
+
+- "Clear list" is in the left corner below the files. The number of files and "Add files" are next to "Preview and options".
+- The button to go back in the large previews and editors is only an arrow.
+- The quality sliders move in steps of 1.
+
+### Update from 0.47.1
+
+Your settings, your colors, your presets and your recent list stay. Close Morphite, then run the installer or replace the old `morphite.exe`.
+
+Not tested yet: real HEIC and camera RAW photos (only sample files with the same structure), PSD files from Photoshop, RAR and password-protected files.
+
 ## 0.47.1
 
 ### Changed
