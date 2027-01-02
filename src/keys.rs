@@ -22,6 +22,8 @@ pub enum Action {
     ZoomIn,
     ZoomOut,
     ZoomReset,
+    ToolConvert,
+    ToolCompress,
 }
 
 /// A key with the keys that are held down at the same time.
@@ -50,6 +52,10 @@ const fn ctrl(key: u16) -> Combo {
     Combo { ctrl: true, ..plain(key) }
 }
 
+const fn alt(key: u16) -> Combo {
+    Combo { alt: true, ..plain(key) }
+}
+
 const fn entry(action: Action, id: &'static str, title: &'static str, first: Combo) -> Entry {
     Entry { action, id, title, first }
 }
@@ -58,11 +64,11 @@ const DIGIT_1: u16 = 0x31;
 const PLUS: u16 = 0xBB;
 const MINUS: u16 = 0xBD;
 
-pub const ACTIONS: [Entry; 17] = [
+pub const ACTIONS: [Entry; 19] = [
     entry(Action::ChooseFiles, "key_files", "Choose files", ctrl(b'O' as u16)),
     entry(Action::ChooseTarget, "key_target", "Choose the target format", ctrl(b'K' as u16)),
-    entry(Action::Convert, "key_convert", "Convert", plain(0x0D)),
-    entry(Action::Cancel, "key_cancel", "Cancel the conversion", plain(0x1B)),
+    entry(Action::Convert, "key_convert", "Start", plain(0x0D)),
+    entry(Action::Cancel, "key_cancel", "Cancel the work", plain(0x1B)),
     entry(Action::Preview, "key_preview", "Large preview", plain(0x20)),
     entry(Action::Previous, "key_previous", "Select the previous file", plain(0x25)),
     entry(Action::Next, "key_next", "Select the next file", plain(0x27)),
@@ -76,6 +82,8 @@ pub const ACTIONS: [Entry; 17] = [
     entry(Action::ZoomIn, "key_zoom_in", "Zoom in", ctrl(PLUS)),
     entry(Action::ZoomOut, "key_zoom_out", "Zoom out", ctrl(MINUS)),
     entry(Action::ZoomReset, "key_zoom_reset", "Reset the zoom", ctrl(0x30)),
+    entry(Action::ToolConvert, "key_tool_convert", "Open Convert", alt(DIGIT_1)),
+    entry(Action::ToolCompress, "key_tool_compress", "Open Compress", alt(DIGIT_1 + 1)),
 ];
 
 impl Combo {
@@ -242,7 +250,7 @@ mod tests {
         assert_eq!(k.find(ctrl(0x35)), Some((Action::PickRow, 4)));
         assert!(k.set(Action::PickRow, plain(0x35)).is_err());
         assert_eq!(k.set(Action::New, ctrl(0x37)), Ok(Some("Pick one of the first nine rows")));
-        assert_eq!(k.set(Action::PickRow, Combo { alt: true, ..plain(0x32) }), Ok(None));
+        assert_eq!(k.set(Action::PickRow, Combo { alt: true, ..plain(0x32) }), Ok(Some("Open Compress")));
         assert_eq!(k.name(Action::PickRow), "Alt+1 to 9");
     }
 

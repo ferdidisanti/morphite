@@ -270,9 +270,10 @@ pub fn details_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect, 
 
     // Options.
     let sliders = s.sliders();
-    if let Some(target) = s.target.filter(|_| !sliders.is_empty()) {
+    if !sliders.is_empty() {
         divider(c, y);
-        title(c, &format!("{} options", target.name), y);
+        let name = if s.compress() { "More options".into() } else { format!("{} options", s.target.map_or("", |t| t.name)) };
+        title(c, &name, y);
         y += 38.0;
         for (control, reason) in sliders {
             y += match reason {
@@ -304,10 +305,16 @@ pub fn details_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect, 
         } else if !s.files.is_empty() {
             let text = match s.expected {
                 Expected::Working => "Calculating...".into(),
-                Expected::Unknown => "After converting".into(),
+                Expected::Unknown => if s.compress() { "After compressing" } else { "After converting" }.into(),
                 Expected::About(bytes) => {
                     let all = s.sizes.iter().sum::<u64>().max(1);
-                    format!("About {} ({}%)", file_size(bytes), (bytes as f64 / all as f64 * 100.0).round())
+                    if s.compress() && bytes * 100 >= all * 99 {
+                        "Already small".into()
+                    } else if s.compress() {
+                        format!("About {}, {} smaller", file_size(bytes), super::state::less(all, bytes))
+                    } else {
+                        format!("About {} ({}%)", file_size(bytes), (bytes as f64 / all as f64 * 100.0).round())
+                    }
                 }
             };
             let strong = matches!(s.expected, Expected::About(_));
@@ -315,7 +322,9 @@ pub fn details_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect, 
             pair(c, &mut y, "Expected", &text, color);
         }
     } else {
-        let hint = if file.is_some() {
+        let hint = if s.compress() {
+            "Add a file to see its preview and how small it gets."
+        } else if file.is_some() {
             "Choose a target format to see its options, its quality and the expected size."
         } else {
             "Add a file to see its preview, its options and its details."
@@ -377,7 +386,7 @@ fn off_slider(c: &mut Canvas, hits: &mut Hits, control: Control, x: f32, y: f32,
         Control::Fps => "Frames per second",
         Control::Kbps => "Bit rate",
         Control::Dpi => "Pixels per inch",
-        Control::Limit => "Keep each file under",
+        Control::Limit | Control::Goal => "Keep each file under",
         Control::Range => "Part",
     };
     let hover = hits.add(rect(x - 4.0, y, w + 8.0, 54.0), Hit::Off(control));
@@ -440,6 +449,11 @@ fn option(c: &mut Canvas, s: &State, hits: &mut Hits, control: Control, x: f32, 
     }
     slider(c, hits, s, track, &[place_of(&stops, now)], stops.len() as i32 - 1, knob);
     70.0
+}
+
+/// A size in KB as the user types it: 500 for 500 KB, 2.5 for 2.5 MB.
+pub fn goal_number(goal: u32) -> String {
+    if goal < 1000 { goal.to_string() } else { (goal as f64 / 1000.0).to_string() }
 }
 
 /// Time with tenths, for short parts.

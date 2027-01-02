@@ -7,9 +7,9 @@ use crate::engine::options::{self, Control, Options};
 use crate::engine::parts::Part;
 use crate::engine::preview::{Facts, Pixels};
 use crate::engine::{engines, engines_for, find_engines};
-use crate::formats::{Cat, FORMATS, Family, Fmt, Quality, can_convert, detect, quality};
+use crate::formats::{Cat, FORMATS, Family, Fmt, Quality, can_convert, can_shrink, detect, quality};
 use crate::keys::Action;
-use crate::settings::{Flag, MAX_RECENT, Num, Paint, Recent, Settings, load_recent, save_recent};
+use crate::settings::{Flag, MAX_RECENT, Num, Paint, Recent, Settings, Tool, load_recent, save_recent};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -23,6 +23,7 @@ pub enum Hit {
     Close,
     Minimize,
     Maximize,
+    Tool(Tool),
     /// Opens a page of the settings.
     Settings(usize),
     /// The search field of the settings, its cross, and a result.
@@ -68,8 +69,8 @@ pub enum Hit {
     Paint(Paint, u32),
     PickPaint(Paint),
     PickImage,
-    SaveBeside,
-    SaveFolder,
+    SaveBeside(Tool),
+    SaveFolder(Tool),
     /// A folder below the drop area. 0 is the original folder.
     Folder(usize),
     AddFolder,
@@ -254,6 +255,8 @@ pub struct Drag {
 pub enum Mark {
     Waiting,
     Done,
+    /// The file was already small, so there is no new one.
+    Kept,
     Failed,
 }
 
@@ -298,6 +301,9 @@ pub enum Status {
 
 pub struct State {
     pub settings: Settings,
+    pub tool: Tool,
+    /// Files that only the other tool can use. They come back with that tool.
+    pub left_out: Vec<PathBuf>,
     pub files: Vec<PathBuf>,
     pub target: Option<Fmt>,
     pub menu: Option<Menu>,
@@ -389,6 +395,8 @@ pub struct State {
     pub expected: Expected,
     /// The first new file of each file in `files`.
     pub made: Vec<Option<PathBuf>>,
+    /// The sizes of these new files.
+    pub new_sizes: Vec<u64>,
     pub setup: Option<Setup>,
 }
 
@@ -553,6 +561,8 @@ impl State {
         State {
             recent: if settings.on(Flag::Remember) { load_recent() } else { vec![] },
             settings,
+            tool: Tool::Convert,
+            left_out: vec![],
             files: vec![],
             target: None,
             menu: None,
@@ -615,6 +625,7 @@ impl State {
             details_shown: false,
             expected: Expected::Unknown,
             made: vec![],
+            new_sizes: vec![],
             setup: None,
         }
     }
@@ -646,11 +657,59 @@ impl State {
         }
     }
 
-    pub fn folder_label(&self) -> String {
-        match &self.settings.out_dir {
-            None => "Original folder".into(),
-            Some(d) => folder_name(d),
+    /// The folder that the open tool saves to, or nothing for the folder of the original file.
+    pub fn out_dir(&self) -> &Option<PathBuf> {
+        self.settings.dir(self.tool)
+    }
+
+    pub fn compress(&self) -> bool {
+        self.tool == Tool::Compress
+    }
+
+    /// True if Compress aims at a file size, not at a quality.
+    pub fn by_size(&self) -> bool {
+        self.compress() && self.settings.num(Num::CompressBy) == 1
+    }
+
+    /// The format of the new file for the selected file.
+    fn to(&self) -> Option<Fmt> {
+        if self.compress() { self.files.get(self.selected).and_then(|f| detect(f)) } else { self.target }
+    }
+
+    /// The size that compressed files must stay under, in KB. Until the user chooses one, it is about half of the largest file.
+    pub fn goal(&self) -> u32 {
+        if self.options.goal > 0 {
+            return self.options.goal;
         }
+        let half = self.sizes.iter().max().map_or(0, |s| (s / 2000) as u32);
+        let stops = self.stops(Control::Goal);
+        stops.iter().rev().find(|s| **s <= half).or(stops.first()).copied().unwrap_or(1000)
+    }
+
+    /// Opens the other tool. The files stay, if it can use them.
+    pub fn set_tool(&mut self, tool: Tool) {
+        self.tool = tool;
+        let mut all = std::mem::take(&mut self.files);
+        all.append(&mut self.left_out);
+        let (good, other): (Vec<_>, Vec<_>) = all.into_iter().partition(|f| self.accepts(f));
+        self.options = Options::default();
+        self.set_files(good);
+        if !other.is_empty() {
+            let why = if tool == Tool::Compress { "cannot get smaller in the same format" } else { "cannot be converted" };
+            self.status = Status::Failed(match other.len() {
+                1 => format!("1 file left out, because it {why}"),
+                n => format!("{n} files left out, because they {why}"),
+            });
+        }
+        self.left_out = other;
+    }
+
+    /// True if the open tool can do something with this file.
+    fn accepts(&self, file: &Path) -> bool {
+        let e = &engines_for(&self.settings);
+        detect(file).is_some_and(|src| {
+            if self.compress() { can_shrink(src, e) } else { FORMATS.iter().any(|dst| can_convert(src, dst, e)) }
+        })
     }
 
     /// The names of the folders in the list. Two folders with the same name show their parent too.
@@ -687,35 +746,37 @@ impl State {
     }
 
     pub fn can_start(&self) -> bool {
-        self.running.is_none() && !self.files.is_empty() && self.target.is_some()
+        self.running.is_none() && !self.files.is_empty() && (self.compress() || self.target.is_some())
     }
 
     /// Replaces the files. Returns false if no file can be converted.
     pub fn set_files(&mut self, files: Vec<PathBuf>) -> bool {
         let given = files.len();
-        let e = &engines_for(&self.settings);
-        self.files = files
-            .into_iter()
-            .filter(|f| detect(f).is_some_and(|src| FORMATS.iter().any(|dst| can_convert(src, dst, e))))
-            .collect();
+        self.files = files.into_iter().filter(|f| self.accepts(f)).collect();
+        self.left_out.clear();
         self.sizes = self.files.iter().map(|f| std::fs::metadata(f).map_or(0, |m| m.len())).collect();
         self.marks = vec![Mark::Waiting; self.files.len()];
         self.made = vec![None; self.files.len()];
+        self.new_sizes = vec![0; self.files.len()];
         self.facts.retain(|p, _| self.files.contains(p));
         self.thumbs.retain(|p, _| self.files.contains(p));
         self.files_scroll = 0.0;
         self.options.range = None;
+        self.options.goal = 0;
         self.select(0);
         self.last = None;
         self.results.clear();
         let skipped = given - self.files.len();
         self.status = match (self.files.is_empty(), skipped) {
             (_, 0) => Status::Idle,
+            (true, _) if self.compress() => {
+                Status::Failed("These files cannot get smaller in the same format. Use Convert for them".into())
+            }
             (true, 1) => Status::Failed("This file type is not supported".into()),
             (true, _) => Status::Failed("These file types are not supported".into()),
             (false, n) => Status::Failed(format!("{n} unsupported file{} left out", if n == 1 { "" } else { "s" })),
         };
-        if self.target.is_some_and(|t| !self.fits(t)) {
+        if !self.compress() && self.target.is_some_and(|t| !self.fits(t)) {
             self.target = None;
         }
         !self.files.is_empty()
@@ -757,6 +818,13 @@ impl State {
 
     /// The sliders of the right sidebar. One that cannot change anything comes with the reason.
     pub fn sliders(&self) -> Vec<(Control, Option<String>)> {
+        if self.compress() {
+            let has = |family| self.sources().iter().any(|f| f.family == family);
+            let (image, video) = (has(Family::Image), has(Family::Video));
+            let mixed = "Pictures and videos count their size differently. Compress them one after the other";
+            let side = (image || video).then(|| (Control::Side, (image && video).then(|| mixed.into())));
+            return side.into_iter().chain(video.then_some((Control::Fps, None))).collect();
+        }
         let Some(to) = self.target.filter(|_| !self.files.is_empty()) else { return vec![] };
         let from = self.files.first().and_then(|f| detect(f));
         let mut list = options::sliders(from, to, &engines_for(&self.settings));
@@ -776,7 +844,13 @@ impl State {
 
     /// The options that have an effect now.
     pub fn active_options(&self) -> Options {
-        options::only(&self.options, &self.controls())
+        let mut o = options::only(&self.options, &self.controls());
+        if self.by_size() {
+            o.goal = self.goal();
+        } else if self.compress() {
+            o.set(Control::Quality, self.settings.num(Num::Quality) as u32);
+        }
+        o
     }
 
     fn current_facts(&self) -> Option<&Facts> {
@@ -822,13 +896,16 @@ impl State {
         let image = |f: Option<Fmt>| f.is_some_and(|f| f.family == Family::Image);
         let from = self.files.get(self.selected).and_then(|f| detect(f));
         let done = self.made.get(self.selected).and_then(|m| detect(m.as_ref()?));
-        let waits = self.last.is_none() && image(from) && image(self.target) && from != self.target;
+        let waits = self.last.is_none() && image(from) && image(self.to()) && (self.compress() || from != self.target);
         waits && self.expected != Expected::Unknown || done.is_some_and(|f| f.cat != Cat::Audio && super::gallery::has_picture(f))
     }
 
     /// True if the size option means the longest side. For video it means the shortest one.
     pub fn by_longest(&self) -> bool {
         let image = |f: Option<Fmt>| f.is_some_and(|f| f.family == Family::Image);
+        if self.compress() {
+            return image(self.to());
+        }
         image(self.target) && (image(self.source()) || self.target.is_some_and(|t| t.id != "gif"))
     }
 
@@ -845,7 +922,7 @@ impl State {
 
     /// The stops of an option for the selected file.
     pub fn stops(&self, control: Control) -> Vec<u32> {
-        self.target.map_or(vec![], |to| control.stops_below(to, self.by_longest(), self.full(control)))
+        self.to().map_or(vec![], |to| control.stops_below(to, self.by_longest(), self.full(control)))
     }
 
     /// The value of an option for the selected file. A file never gets larger than it is.
@@ -856,12 +933,20 @@ impl State {
 
     /// The effect on quality, and the settings that cause it. The text is empty if nothing is worth a mention.
     pub fn verdict(&self) -> Option<(Quality, String)> {
-        let to = self.target?;
+        let to = self.to()?;
         let o = self.active_options();
         let mut level = quality(self.source(), to).0;
         let mut parts = vec![];
+        if self.compress() {
+            // Only a PNG can get smaller without any loss.
+            level = if o.quality == 0 && o.goal == 0 && to.id == "png" { Quality::Lossless } else { Quality::Lossy };
+            if o.quality == 0 && o.goal == 0 {
+                parts.push("Highest quality".into());
+            }
+        }
         match &self.how {
             _ if o.quality > 0 => parts.push(format!("Quality {}", o.quality)),
+            _ if self.compress() => {}
             Some(how) if how == "Copied" => {
                 level = Quality::Copied;
                 parts.push(how.clone());
@@ -876,7 +961,9 @@ impl State {
         if o.quality > 0 {
             level = Quality::Lossy;
         }
+        let goal = o.goal;
         let o = options::only(&Options { side: self.value(Control::Side), fps: self.value(Control::Fps), ..o }, &self.controls());
+        let o = Options { goal, ..o };
         let before = parts.len();
         if o.side > 0 {
             parts.push(if self.by_longest() { format!("{} px", o.side) } else { format!("{}p", o.side) });
@@ -887,8 +974,8 @@ impl State {
         if o.kbps > 0 {
             parts.push(format!("{} kbps", o.kbps));
         }
-        if o.limit > 0 {
-            parts.push(format!("under {} MB", o.limit));
+        if o.limit_bytes() > 0 {
+            parts.push(format!("under {}", o.limit_text()));
         }
         if to.family == Family::Video && o.range.is_some_and(|r| r.0 > 0.0) {
             parts.push("exact cut".into());
@@ -904,7 +991,7 @@ impl State {
 
     /// The folder that receives the files, if it is known.
     pub fn out_folder(&self) -> Option<&Path> {
-        match &self.settings.out_dir {
+        match self.out_dir() {
             Some(d) => Some(d),
             None => self.results.last().or(self.files.first()).and_then(|f| f.parent()),
         }
@@ -940,7 +1027,7 @@ impl State {
         let first = Settings::default();
         let (flags, nums, paints): (&[Flag], &[Num], &[Paint]) = match page {
             0 => (
-                &[Flag::Sidebar, Flag::Panel, Flag::AskTarget, Flag::AutoStart, Flag::OpenWhenDone, Flag::Sound, Flag::Remember],
+                &[Flag::Sidebar, Flag::Panel, Flag::Compress, Flag::AskTarget, Flag::AutoStart, Flag::OpenWhenDone, Flag::Sound, Flag::Remember],
                 &[Num::SideWidth, Num::PanelWidth],
                 &[],
             ),
@@ -964,7 +1051,8 @@ impl State {
                 &[Paint::Background, Paint::Accent, Paint::Text],
             ),
             2 => (&[Flag::Strip, Flag::Lossless, Flag::Quiet], &[Num::Office], &[]),
-            3 => (&[Flag::ProgramsNote], &[], &[]),
+            3 => (&[Flag::CompressStart, Flag::Suffix], &[Num::Quality, Num::CompressBy], &[Paint::Compress]),
+            4 => (&[Flag::ProgramsNote], &[], &[]),
             _ => (&[], &[], &[]),
         };
         flags.iter().for_each(|f| self.settings.set_flag(*f, first.on(*f)));
@@ -976,7 +1064,8 @@ impl State {
                 self.settings.font.clear();
             }
             2 => self.settings.out_dir = None,
-            4 => {
+            3 => self.settings.compress_dir = None,
+            5 => {
                 self.settings.keys = Default::default();
                 self.key_note = None;
             }
@@ -1016,6 +1105,7 @@ impl State {
     fn allowed(&self, kind: MenuKind, fmt: Fmt) -> bool {
         let e = &engines_for(&self.settings);
         match kind {
+            MenuKind::Source if self.compress() => can_shrink(fmt, e),
             MenuKind::Source => FORMATS.iter().any(|dst| can_convert(fmt, dst, e)),
             MenuKind::Target => {
                 let lossy = quality(self.source(), fmt).0 == Quality::Lossy;
@@ -1112,12 +1202,37 @@ impl State {
         self.status = if bad > 0 {
             let first = &self.failures[0];
             Status::Failed(if bad == 1 && ok == 0 { first.clone() } else { format!("{bad} failed, {ok} saved. {first}") })
+        } else if self.compress() {
+            Status::Done(self.compressed())
         } else {
             self.notes.dedup();
             let note = if self.notes.len() == 1 { format!(". {}", self.notes[0]) } else { String::new() };
             Status::Done(format!("{ok} file{} saved{note}", plural(ok)))
         };
     }
+}
+
+impl State {
+    /// What a finished Compress batch did.
+    fn compressed(&self) -> String {
+        let files = |n: usize| format!("{n} file{}", if n == 1 { "" } else { "s" });
+        let count = |mark| self.marks.iter().filter(|m| **m == mark).count();
+        let (done, kept) = (count(Mark::Done), count(Mark::Kept));
+        if done == 0 {
+            let why = self.notes.first().map_or("Already small", String::as_str);
+            return if kept == 1 { format!("{why}. The file stays as it is") } else { "The files are already small. They stay as they are".into() };
+        }
+        let sum = |sizes: &[u64]| sizes.iter().zip(&self.marks).filter(|s| *s.1 == Mark::Done).map(|s| s.0).sum::<u64>();
+        let text = format!("{} saved, {} smaller", files(done), less(sum(&self.sizes), sum(&self.new_sizes)));
+        if kept > 0 { format!("{text}. {} already small", files(kept)) } else { text }
+    }
+}
+
+/// How much smaller `after` is, as "62%".
+pub fn less(before: u64, after: u64) -> String {
+    let part = 100.0 - after as f64 / before.max(1) as f64 * 100.0;
+    // Nothing that gets smaller is 0% smaller, and no file gets 100% smaller.
+    format!("{}%", part.round().clamp(1.0, 99.0))
 }
 
 #[cfg(test)]
@@ -1140,6 +1255,33 @@ mod tests {
         s.target = by_name("7z");
         s.set_files(vec!["c.tar".into()]);
         assert!(s.target.is_some());
+    }
+
+    #[test]
+    fn compress_keeps_files_that_can_get_smaller() {
+        let mut s = with(&["a.jpg", "b.csv", "c.png"]);
+        s.set_tool(Tool::Compress);
+        assert_eq!(s.files, ["a.jpg", "c.png"].map(PathBuf::from));
+        assert!(s.can_start() && s.target.is_none());
+        assert_eq!((s.active_options().quality, s.active_options().goal), (75, 0));
+        s.settings.set_num(Num::CompressBy, 1);
+        s.sizes = vec![900_000, 4_100_000];
+        assert_eq!((s.active_options().quality, s.active_options().goal), (0, 2000));
+        s.options.goal = 300;
+        assert_eq!(s.verdict(), Some((Quality::Lossy, "under 300 KB".into())));
+        s.set_tool(Tool::Convert);
+        assert_eq!((s.files.len(), s.left_out.len()), (3, 0));
+        assert!(!s.can_start());
+    }
+
+    #[test]
+    fn compress_tells_what_it_saved() {
+        let mut s = with(&["a.jpg", "b.png"]);
+        s.tool = Tool::Compress;
+        (s.sizes, s.new_sizes) = (vec![1000, 500], vec![400, 0]);
+        s.marks = vec![Mark::Done, Mark::Kept];
+        assert_eq!(s.compressed(), "1 file saved, 60% smaller. 1 file already small");
+        assert_eq!((less(1000, 999), less(1_000_000, 1)), ("1%".into(), "99%".into()));
     }
 
     #[test]

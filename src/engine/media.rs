@@ -297,7 +297,7 @@ fn shrink_to_fit(job: &Job, mut side: u32, write: &dyn Fn(u32) -> Res<()>) -> Re
 }
 
 fn too_long(job: &Job) -> String {
-    format!("Cannot make this file smaller than {} MB. Choose a shorter part", job.options.limit)
+    format!("Cannot make this file smaller than {}. {}", job.options.limit_text(), if job.shrinks() { "Choose a larger size" } else { "Choose a shorter part" })
 }
 
 // GIF delays are whole hundredths of a second, so 25 fps is exact and 30 fps is not.
@@ -368,7 +368,8 @@ fn rate_options(encoder: &str, rate: Rate) -> Vec<String> {
 }
 
 /// The encoder and its options, as `name, option, value, option, value`.
-fn video_encoder(container: &str, line: &str, rate: Rate) -> Vec<String> {
+/// `hevc` is true if an HEVC video must stay one. H.264 would need more space.
+fn video_encoder(container: &str, line: &str, rate: Rate, hevc: bool) -> Vec<String> {
     let deep = ["p10", "p12", "p16", "p010"].iter().any(|t| line.contains(t));
     let v = match container {
         "webm" => {
@@ -393,6 +394,10 @@ fn video_encoder(container: &str, line: &str, rate: Rate) -> Vec<String> {
         }
         "ogv" => vec!["libtheora", "-pix_fmt", "yuv420p"],
         "avi" => vec!["libx264", "-preset", "fast", "-bf", "0", "-pix_fmt", "yuv420p"],
+        "mp4" | "mov" | "m4v" | "ts" | "mkv" if hevc => {
+            let pixels = if deep { "yuv420p10le" } else { "yuv420p" };
+            vec!["libx265", "-preset", "fast", "-x265-params", "log-level=error", "-pix_fmt", pixels]
+        }
         // Players support 10-bit HEVC but not 10-bit H.264.
         "mp4" | "mov" | "m4v" | "ts" if deep => {
             vec!["libx265", "-preset", "fast", "-x265-params", "log-level=error", "-pix_fmt", "yuv420p10le"]
@@ -447,6 +452,8 @@ struct Wish {
     filter: Vec<String>,
     /// 0 is the highest bit rate.
     kbps: u32,
+    /// The video keeps its format and gets smaller.
+    shrinks: bool,
     /// The part starts inside the video. A copy could only start at a key frame, which may be seconds away.
     inside: bool,
 }
@@ -461,8 +468,18 @@ impl Wish {
         if job.options.side > 0 && size.is_none_or(|(w, h)| w.min(h) > job.options.side) {
             filter.push(shortest(job.options.side));
         }
-        let rate = Rate::Quality(if job.options.quality == 0 { 100 } else { job.options.quality });
-        Wish { rate, filter, kbps: 0, inside: job.options.range.is_some_and(|r| r.0 > 0.0) }
+        // The quality of these old formats falls much faster.
+        let old = matches!(job.to.id, "wmv" | "mpg" | "ogv");
+        let rate = Rate::Quality(if job.shrinks() && !old { smaller(job.quality()) } else { job.quality() });
+        let sounds = || p.streams.iter().filter(|s| s.kind == Kind::Audio);
+        let large = |s: &Stream| is_lossless_audio(&s.codec) || bit_rate(&s.line).is_some_and(|r| r > 200);
+        let kbps = match job.quality() {
+            _ if !job.shrinks() || !sounds().any(large) => 0,
+            _ if sounds().any(|s| s.line.contains("5.1") || s.line.contains("7.1")) => 384,
+            50.. => 160,
+            _ => 96,
+        };
+        Wish { rate, filter, kbps, shrinks: job.shrinks(), inside: job.options.range.is_some_and(|r| r.0 > 0.0) }
     }
 
     /// True if the streams can stay as they are.
@@ -588,7 +605,7 @@ fn stream_plan(to: &str, p: &Probe, copy: &[Kind], wish: &Wish, cut: bool) -> (V
             Kind::Video | Kind::Audio if copies => strings(&["copy"]),
             Kind::Video => {
                 encoded.push("video");
-                [video_encoder(to, &s.line, wish.rate), vec!["-filter".into(), wish.filters()]].concat()
+                [video_encoder(to, &s.line, wish.rate, wish.shrinks && s.codec == "hevc"), vec!["-filter".into(), wish.filters()]].concat()
             }
             Kind::Audio => {
                 let e = audio_encoder(to, &s.codec, wish.kbps);
@@ -666,8 +683,8 @@ fn audio(job: &Job, p: &Probe) -> Res<Option<String>> {
     } && kbps == 0;
     // A copied stream is never larger than the file it comes from.
     let size = std::fs::metadata(job.src).map_or(0, |m| m.len()) as f64 * seconds / p.seconds.max(0.1);
-    let copy = copy && (o.limit == 0 || size <= o.limit_bytes() as f64);
-    if o.limit > 0 && !copy {
+    let copy = copy && (o.limit_bytes() == 0 || size <= o.limit_bytes() as f64);
+    if o.limit_bytes() > 0 && !copy {
         let most = (o.limit_bytes() as f64 * 8.0 * 0.96 / seconds / 1000.0) as u32;
         let steps = [320, 256, 224, 192, 160, 128, 112, 96, 80, 64, 48, 40, 32];
         let fits = *steps.iter().find(|s| **s <= most).ok_or_else(|| too_long(job))?;
@@ -728,9 +745,11 @@ pub fn animation(job: &Job) -> Res<Option<String>> {
     let p = probe(job)?;
     let (w, h) = p.size().ok_or("The file has no pictures")?;
     let full = w.max(h);
-    let quality = match (job.options.quality, job.to.id) {
-        (0, _) => 100,
-        (q, _) => q,
+    let quality = match job.options {
+        // With a size limit, fewer details are better than a tiny picture.
+        o if job.shrinks() && o.limit_bytes() > 0 => 60,
+        _ if job.shrinks() && job.to.id == "avif" => smaller(job.quality()),
+        _ => job.quality(),
     };
     let write = |side: u32| {
         let scale = if side < full { format!("{},", longest(side)) } else { String::new() };
@@ -745,6 +764,11 @@ pub fn animation(job: &Job) -> Res<Option<String>> {
                 strings(&["-c:v", "libwebp_anim", "-quality", &q, "-loop", "0", "-pix_fmt", "yuva420p"])
             }
             "webp" => strings(&["-c:v", "libwebp_anim", "-lossless", "1", "-loop", "0", "-pix_fmt", "bgra"]),
+            "gif" if job.shrinks() => {
+                let colors = color_count(quality);
+                let palette = format!("split[a][b];[a]palettegen=max_colors={colors}:stats_mode=full[p];[b][p]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle");
+                strings(&["-filter_complex", &format!("{scale}{palette}"), "-loop", "0"])
+            }
             "gif" => {
                 let palette = "split[a][b];[a]palettegen=stats_mode=single[p];[b][p]paletteuse=new=1:dither=none";
                 strings(&["-filter_complex", &format!("{scale}{palette}"), "-loop", "0"])
@@ -759,6 +783,16 @@ pub fn animation(job: &Job) -> Res<Option<String>> {
     };
     shrink_to_fit(job, if job.options.side == 0 { full } else { job.options.side.min(full) }, &write)?;
     Ok(Some("Animation kept".into()))
+}
+
+/// The quality for a file that has to get smaller. The encoders keep more detail than the number says.
+pub fn smaller(quality: u32) -> u32 {
+    (quality * 27 / 25).saturating_sub(28).max(5)
+}
+
+/// How many colors a PNG or GIF keeps.
+pub fn color_count(quality: u32) -> u32 {
+    (quality * 256 / 90).clamp(16, 256)
 }
 
 /// AVIF stores transparency as a second, gray stream.
@@ -839,7 +873,7 @@ mod tests {
 
     #[test]
     fn copies_what_fits_and_encodes_the_rest() {
-        let wish = Wish { rate: Rate::Quality(100), filter: vec![], kbps: 0, inside: false };
+        let wish = Wish { rate: Rate::Quality(100), filter: vec![], kbps: 0, shrinks: false, inside: false };
         let p = parse_probe("Stream #0:0: Video: h264 (High), yuv420p, 2x2, 25 fps\nStream #0:1: Audio: pcm_s16le, 8000 Hz, s16\n");
         let (args, encoded, _) = stream_plan("mp4", &p, &[Kind::Video, Kind::Audio], &wish, false);
         let line = args.join(" ");

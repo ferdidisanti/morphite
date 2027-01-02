@@ -257,6 +257,16 @@ pub fn can_convert(src: Fmt, dst: Fmt, e: &Engines) -> bool {
     }
 }
 
+/// True if a file can get smaller and keep its format. The other formats always keep everything, or hold only text.
+pub fn can_shrink(f: Fmt, e: &Engines) -> bool {
+    match f.family {
+        Family::Image => matches!(f.id, "jpg" | "png") || (e.ffmpeg && matches!(f.id, "webp" | "avif" | "gif")),
+        Family::Video => e.ffmpeg && f.writable,
+        Family::Audio => e.ffmpeg && !matches!(f.id, "wav" | "flac" | "aiff"),
+        _ => false,
+    }
+}
+
 impl Format {
     /// "PNG image", "MP4 video" and so on.
     pub fn kind(&self) -> String {
@@ -366,6 +376,14 @@ mod tests {
         for ext in FORMATS.iter().flat_map(|f| f.exts) {
             assert!(seen.insert(ext), "{ext} is listed twice");
         }
+    }
+
+    #[test]
+    fn some_formats_can_get_smaller() {
+        let shrinks = |id, ffmpeg| can_shrink(by_name(id).unwrap(), &Engines { ffmpeg, ..Default::default() });
+        assert!(["jpg", "png", "webp", "avif", "gif", "mp4", "webm", "mp3", "opus"].iter().all(|f| shrinks(f, true)));
+        assert!(["bmp", "heic", "wav", "flac", "docx", "csv", "zip"].iter().all(|f| !shrinks(f, true)));
+        assert!(shrinks("png", false) && !shrinks("webp", false) && !shrinks("mp4", false));
     }
 
     #[test]
