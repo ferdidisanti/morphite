@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.27.0
+
+### New
+
+- Presets save the format and all options under a name. The button is at the bottom of the details, next to "Reset all options". Click a preset to use it again. Point at one to rename it, delete it, or save the current options in it. Convert, Compress and each kind of merge have their own presets.
+- Merge can give the pages of a PDF a color. A page that brings its own white background, such as a scan, covers it.
+- Merge can give the bars next to a video of another shape a color.
+- Tabloid / Ledger (279 x 432 mm) is a new page size.
+- The eraser has a size for whole drawings too. You choose if it works on pens, highlighter, shapes and text. Two buttons clear the page or all pages.
+
+### Changed
+
+- The page size has a drawing with all papers in their true proportions. Drag the corner to another size, or click a name. It shows the size in millimeters and in inches.
+- In the Merge editor, a second click on the active tool in the bar goes back to Select. Before, it opened the options if they were hidden.
+
+### Update from 0.26.0
+
+Your settings, your colors and your recent list stay. Close Morphite, then run the installer or replace the old `morphite.exe`.
+
+Not tested yet: real HEIC and camera RAW photos (only sample files with the same structure), PSD files from Photoshop, RAR and password-protected files.
+
 ## 0.26.0
 
 ### New in the Merge editor
