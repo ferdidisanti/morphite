@@ -357,7 +357,7 @@ pub struct Editor {
     /// The looks for videos while a document is open, and the other way around.
     other: [Style; 10],
     on_film: bool,
-    /// Image Editor keeps the steps with each file, so none are kept here.
+    /// Image Editor and GIF Maker keep the steps with each file, so none are kept here.
     pub in_photo: bool,
     pub inks: Inks,
     pub papers: Papers,
@@ -537,7 +537,7 @@ fn square(from: Point, to: Point) -> Point {
 impl State {
     /// True while the large preview shows a document that takes drawings.
     pub fn edits(&self) -> bool {
-        if self.photo() {
+        if self.sketches() {
             return self.large && !self.crops() && !self.studio.original && self.studio.problem.is_none() && self.photo_size().is_some();
         }
         self.large && self.merge() && (self.in_pages() && self.scrolls() || self.film() && self.draft.as_ref().is_some_and(|d| d.problem.is_none() && !d.sizes.is_empty()) || self.tape() && self.draft.as_ref().is_some_and(|d| d.problem.is_none() && !d.loud.is_empty()))
@@ -545,7 +545,7 @@ impl State {
 
     /// The way from a page of a file to the screen.
     fn way(&self, page: usize, put: usize, r: Rect) -> Option<Matrix> {
-        if self.photo() {
+        if self.sketches() {
             return Some(ink::on_photo(self.photo_size()?, self.photo_part(), [r.x, r.y, r.w, r.h]));
         }
         let d = self.draft.as_ref()?;
@@ -555,12 +555,19 @@ impl State {
 
     /// The part of the picture that is on screen.
     fn photo_part(&self) -> [f32; 4] {
-        if self.crops() { WHOLE } else { self.photos.crop.0 }
+        if self.crops() {
+            WHOLE
+        } else if self.photo() {
+            self.photos.crop.0
+        } else {
+            // A GIF with another shape shows a part too.
+            self.stage().map_or(WHOLE, |s| crate::engine::studio::part(&self.studio_order(), (s.from.0 as u32, s.from.1 as u32)))
+        }
     }
 
     /// How many pages of files are on a page of the new file. A picture counts as one.
     fn put_count(&self, page: usize) -> usize {
-        if self.photo() { 1 } else { self.draft.as_ref().and_then(|d| d.puts.get(page)).map_or(0, Vec::len) }
+        if self.sketches() { 1 } else { self.draft.as_ref().and_then(|d| d.puts.get(page)).map_or(0, Vec::len) }
     }
 
     fn page_area(&self, page: usize) -> Option<Rect> {
@@ -570,7 +577,7 @@ impl State {
     /// The page of a file under the mouse. Next to it, the nearest one on the same page of the new file.
     fn put_at(&self, x: f32, y: f32) -> Option<(usize, usize)> {
         let (page, r) = *self.editor.pages.iter().find(|p| p.1.contains(x, y))?;
-        if self.photo() {
+        if self.sketches() {
             return Some((page, 0));
         }
         let puts = self.draft.as_ref()?.puts.get(page)?;
@@ -592,7 +599,7 @@ impl State {
 
     /// The file and its page.
     fn source_of(&self, page: usize, put: usize) -> Option<(PathBuf, usize)> {
-        if self.photo() {
+        if self.sketches() {
             return Some((self.files.get(self.selected)?.clone(), 0));
         }
         let d = self.draft.as_ref()?;
@@ -688,7 +695,7 @@ impl State {
 
     pub fn pick_tool(&mut self, tool: InkTool) {
         self.finish_text();
-        if self.photo() && tool != InkTool::Select {
+        if self.sketches() && tool != InkTool::Select {
             // The frame and the picture as it was take no drawings.
             self.studio.original = false;
             self.leave_crop();
@@ -1047,7 +1054,7 @@ impl State {
     /// Undo and redo with their icons, and if they have something to do.
     pub fn steps(&self) -> [(Do, char, bool); 2] {
         let e = &self.editor;
-        let (back, again) = if self.photo() { (self.photo_steps(false) || e.typing.is_some(), self.photo_steps(true)) } else { (!e.past.is_empty(), !e.next.is_empty()) };
+        let (back, again) = if self.sketches() { (self.photo_steps(false) || e.typing.is_some(), self.photo_steps(true)) } else { (!e.past.is_empty(), !e.next.is_empty()) };
         [(Do::Undo, glyph::UNDO, back), (Do::Redo, '\u{E7A6}', again)]
     }
 
@@ -1088,7 +1095,7 @@ impl State {
             && match &self.editor.copied {
                 Some(Copied::Clip(cut)) => self.timed() && crate::formats::detect(&cut.file).is_some_and(|f| (f.family == crate::formats::Family::Audio) == self.tape()),
                 // The points of a video, a picture and a page have different places.
-                Some(Copied::Ink(_, _, tool)) => *tool == self.tool && (!self.photo() || self.edits()),
+                Some(Copied::Ink(_, _, tool)) => *tool == self.tool && (!self.sketches() || self.edits()),
                 None => false,
             }
     }
@@ -1101,7 +1108,7 @@ impl State {
         let at = spot.unwrap_or_else(|| self.place());
         match self.editor.copied.clone() {
             Some(Copied::Clip(cut)) => self.paste_clip(cut, at),
-            Some(Copied::Ink(_, mut ink, Tool::Photo)) => {
+            Some(Copied::Ink(_, mut ink, Tool::Photo | Tool::Gif)) => {
                 self.finish_text();
                 let (Some(file), Some(size)) = (self.files.get(self.selected).cloned(), self.photo_size()) else { return };
                 // On another picture it stays in the part that is on screen.
@@ -1367,12 +1374,12 @@ impl State {
 
     /// The turn that a drawing needs to stand upright. A video turns its clips and not the drawings.
     fn ink_turn(&self, file: &PathBuf, page: usize) -> i32 {
-        if self.film() || self.photo() { 0 } else { (self.parts.get(file).map_or(0, |p| p.1) + self.page_turn(file, page)) % 4 }
+        if self.film() || self.sketches() { 0 } else { (self.parts.get(file).map_or(0, |p| p.1) + self.page_turn(file, page)) % 4 }
     }
 
     /// One point of the user on this page: the sizes are for a page that is as wide as A4.
     fn unit(&self, page: usize, put: usize) -> f32 {
-        if self.photo() {
+        if self.sketches() {
             // The sizes are for the part that stays, so a pen is as thick on a small part as on a whole picture.
             let ((w, h), part) = (ink::layer(self.photo_size().unwrap_or((1.0, 1.0))), self.photo_part());
             return ((w * part[2]).min(h * part[3]) / ink::SHORT as f32).max(1e-3);
@@ -1402,7 +1409,7 @@ impl State {
                 // The points of a video start in its middle.
                 (w, h) = (w / 2.0, h / 2.0);
             }
-            if let Some(size) = self.photo_size().filter(|_| self.photo()) {
+            if let Some(size) = self.photo_size().filter(|_| self.sketches()) {
                 let ((wide, high), part) = (ink::layer(size), self.photo_part());
                 (w, h) = ((part[0] + part[2] - 0.5) * wide, (part[1] + part[3] - 0.5) * high);
             }
@@ -1518,10 +1525,11 @@ impl State {
 
     /// Ends a step. One that changed nothing leaves the history.
     pub fn ink_changed(&mut self) {
-        if self.photo() {
+        if self.sketches() {
             if self.running.is_none() {
                 self.note_photo();
                 self.outdate();
+                self.photos.fresh = true;
             }
             return;
         }
@@ -1623,7 +1631,7 @@ impl State {
         if self.running.is_some() || self.editor.held.is_some() {
             return;
         }
-        if self.photo() {
+        if self.sketches() {
             if self.act_photo(PhotoDo::Undo(again)) {
                 self.outdate();
             }
@@ -1738,7 +1746,7 @@ pub fn marks(c: &mut Canvas, s: &State) {
         }
     }
     let (x, y) = e.mouse;
-    let board = if s.film() || s.photo() { s.lens.shown } else { s.scroll.area };
+    let board = if s.film() || s.sketches() { s.lens.shown } else { s.scroll.area };
     if e.tool == InkTool::Eraser && board.contains(x, y) && !e.side.contains(x, y)
         && let Some((page, put)) = s.put_at(x, y)
         && let Some((_, k)) = s.on_page(page, put, (x, y))
@@ -2115,13 +2123,13 @@ impl BarParts {
         let page_w = c.measure(&pages.to_string(), Regular, 12.5).max(12.0) + 18.0 + of_w;
         // Without room the page goes first, then the zoom. Ctrl and the mouse wheel still work.
         let (undo, turn) = (!timeline, !s.film());
-        let fit = turn && !s.photo();
+        let fit = turn && !s.sketches();
         let mut w = BUTTON * 5.0 + if undo { LINE + BUTTON * 2.0 } else { 0.0 };
         w += if turn { BUTTON + LINE } else { 0.0 } + if fit || switch { LINE } else { 0.0 } + BUTTON * (fit as u8 + switch as u8) as f32;
         let (with_page, with_zoom) = (page_w + 14.0 + LINE, ZOOM + LINE);
         // A picture has its zoom in the bar below it.
-        let zoom = fit && !s.photo() && w + with_zoom <= room;
-        let page = !s.film() && !s.photo() && w + with_zoom + with_page <= room;
+        let zoom = fit && !s.sketches() && w + with_zoom <= room;
+        let page = !s.film() && !s.sketches() && w + with_zoom + with_page <= room;
         w += if zoom { with_zoom } else { 0.0 } + if page { with_page } else { 0.0 };
         BarParts { of, of_w, page_w, page, zoom, undo, turn, fit, switch, w }
     }
@@ -2516,7 +2524,7 @@ fn option_page(s: &State) -> Page {
 fn sample(c: &mut Canvas, s: &State, hits: &Hits, kind: Kind, r: Rect) {
     let style = &s.editor.styles[kind as usize];
     // White letters need a dark ground, as on a video.
-    let dark = Color::rgb(style.color).brightness() > 0.75 && (s.film() || s.photo());
+    let dark = Color::rgb(style.color).brightness() > 0.75 && (s.film() || s.sketches());
     c.fill(r, small_radius(c), if dark { Color::rgb(0x3A3A42) } else { WHITE });
     c.stroke(r, small_radius(c), c.t.ink(0.16));
     let (x, y) = middle(r);
@@ -2687,7 +2695,7 @@ fn draw_rows(c: &mut Canvas, s: &mut State, hits: &mut Hits, rows: &[Row], x: f3
             Row::Clear => {
                 label(c, "Clear", y);
                 let wide = (w - 8.0) / 2.0;
-                let names = if s.photo() { ["This picture", ""] } else if s.film() { ["Shown now", "Whole video"] } else { ["This page", "All pages"] };
+                let names = if s.sketches() { ["This picture", ""] } else if s.film() { ["Shown now", "Whole video"] } else { ["This page", "All pages"] };
                 for (i, (text, all)) in [(names[0], false), (names[1], true)].into_iter().filter(|n| !n.0.is_empty()).enumerate() {
                     let b = rect(x + i as f32 * (wide + 8.0), y + 26.0, wide, cards::BUTTON);
                     cards::act(c, hits, b, text, s.can_clear(all), Hit::Do(Do::Clear(all)));
@@ -2779,7 +2787,7 @@ pub fn panel_title(c: &mut Canvas, all: Rect, title: &str) {
     c.text(title, rect(all.x + 16.0, TITLE_TOP, room.max(130.0), 28.0), Medium, size, Left, c.t.ink(TEXT));
 }
 
-/// The bar with the drawing tools for a picture. At the top it shares the room with the title, and without room there it floats
+/// The bar with the drawing tools for a picture or a GIF. At the top it shares the room with the title, and without room there it floats
 /// over the lower end of the picture. `end` is where the room at the top ends, and `low` the lower end of the picture.
 pub fn photo_bar(c: &mut Canvas, s: &mut State, hits: &mut Hits, start: f32, end: f32, low: f32) {
     // On a picture the first text is larger than on a page, as on a video.
@@ -2927,7 +2935,7 @@ pub fn tip(s: &State, what: Do) -> Option<String> {
         Do::PlainClip => "Take back the changes of this tab",
         Do::AllClips => "Give all clips the values of this tab",
         Do::TurnClip => "Turn right",
-        Do::TurnPage if s.photo() => "Turn right",
+        Do::TurnPage if s.sketches() => "Turn right",
         Do::TurnPage => "Turn this page right",
         Do::Mirror => "Mirror",
         Do::Flip => "Mirror upside down",

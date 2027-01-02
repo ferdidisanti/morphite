@@ -1111,7 +1111,7 @@ fn large_parts(c: &mut Canvas, s: &mut State, hits: &mut Hits) -> f32 {
         if side > 0.0 {
             editor::side_panel(c, s, hits, side);
         }
-        if s.photo() {
+        if s.sketches() {
             editor::photo_bar(c, s, hits, left, all, c.h - editor::LOW);
         }
         let end = s.editor.top.map_or(all, |x| x - 12.0);

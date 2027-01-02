@@ -71,13 +71,16 @@ struct Grip {
 #[derive(Default)]
 pub struct Photos {
     path: Option<PathBuf>,
-    files: HashMap<PathBuf, History>,
+    /// The files of Image Editor, and the ones of GIF Maker.
+    files: [HashMap<PathBuf, History>; 2],
     pub crop: Crop,
     grip: Option<Grip>,
     /// The quarter turns, the mirror and the angle that the drawings follow now.
     drawn: (i32, i32, i32),
-    /// The drawings of the other tools, while this tool is open.
+    /// The drawings of the other tools, while one of these two is open.
     pub others: Vec<(PathBuf, Ink)>,
+    /// A drawing changed, so the expected size is old.
+    pub fresh: bool,
 }
 
 /// The part of the picture that stays: left, top, width and height, from 0 to 1.
@@ -129,9 +132,27 @@ fn shaped([l, t, w, h]: [f32; 4], shape: f32) -> [f32; 4] {
     [(l + w / 2.0 - nw / 2.0).clamp(0.0, 1.0 - nw), (t + h / 2.0 - nh / 2.0).clamp(0.0, 1.0 - nh), nw, nh]
 }
 
+fn sketches(tool: Tool) -> bool {
+    matches!(tool, Tool::Photo | Tool::Gif)
+}
+
 impl State {
     pub fn photo(&self) -> bool {
         self.tool == Tool::Photo
+    }
+
+    /// True in the tools that keep drawings and turns with each file: Image Editor and GIF Maker.
+    pub fn sketches(&self) -> bool {
+        sketches(self.tool)
+    }
+
+    fn histories(&self) -> &HashMap<PathBuf, History> {
+        &self.photos.files[usize::from(!self.photo())]
+    }
+
+    fn histories_mut(&mut self) -> &mut HashMap<PathBuf, History> {
+        let i = usize::from(!self.photo());
+        &mut self.photos.files[i]
     }
 
     /// The changes of the selected file.
@@ -155,7 +176,7 @@ impl State {
     /// Moves the drawings along after the picture turned, so that they stay on the same part of it.
     pub fn follow_turns(&mut self) {
         let (old, new) = (self.photos.drawn, self.photo_turns());
-        if old == new || !self.photo() {
+        if old == new || !self.sketches() {
             return;
         }
         self.photos.drawn = new;
@@ -191,40 +212,44 @@ impl State {
 
     /// Another tool opens. This one leaves its drawings with the files, and takes the ones of the others back.
     pub fn swap_drawings(&mut self, tool: Tool) {
-        if self.photo() == (tool == Tool::Photo) {
+        let (was, will) = (self.sketches(), sketches(tool));
+        if self.tool == tool || !was && !will {
             return;
         }
         self.finish_text();
         self.note_photo();
         self.photos.path = None;
-        let others = std::mem::take(&mut self.photos.others);
-        let old = std::mem::replace(&mut self.editor.inks, others);
-        if !self.photo() {
-            self.photos.others = old;
+        if !was {
+            self.photos.others = std::mem::take(&mut self.editor.inks);
+        }
+        // The next file brings its own changes.
+        self.put_photo(&Edit::default());
+        if !will {
+            self.editor.inks = std::mem::take(&mut self.photos.others);
         }
         self.editor.forget();
         self.editor.tool = super::editor::InkTool::Select;
-        self.editor.in_photo = tool == Tool::Photo;
+        self.editor.in_photo = will;
     }
 
     /// Adds the changes on screen to the history of their file.
     pub fn note_photo(&mut self) {
-        if let Some(path) = self.photos.path.clone().filter(|_| self.photo()) {
+        if let Some(path) = self.photos.path.clone().filter(|_| self.sketches()) {
             self.follow_turns();
             let now = self.photo_edit();
-            self.photos.files.entry(path).or_default().add(now);
+            self.histories_mut().entry(path).or_default().add(now);
         }
     }
 
     /// Another file can be selected now. It brings its own changes.
     pub fn follow_photo(&mut self) {
         let path = self.files.get(self.selected).cloned();
-        if path == self.photos.path || !self.photo() {
+        if path == self.photos.path || !self.sketches() {
             return;
         }
         self.finish_text();
         self.note_photo();
-        let edit = path.as_ref().and_then(|p| self.photos.files.get(p)).map(|h| h.now().clone()).unwrap_or_default();
+        let edit = path.as_ref().and_then(|p| self.histories().get(p)).map(|h| h.now().clone()).unwrap_or_default();
         (self.photos.path, self.photos.grip) = (path, None);
         self.put_photo(&edit);
     }
@@ -232,7 +257,7 @@ impl State {
     /// The changes of all files on the list, for the work.
     pub fn photo_edits(&mut self) -> Vec<(PathBuf, Edit)> {
         self.note_photo();
-        let edit = |f: &PathBuf| self.photos.files.get(f).map(|h| h.now().clone()).unwrap_or_default();
+        let edit = |f: &PathBuf| self.histories().get(f).map(|h| h.now().clone()).unwrap_or_default();
         self.files.iter().map(|f| (f.clone(), edit(f))).collect()
     }
 
@@ -248,7 +273,7 @@ impl State {
 
     /// If a step back or forward is possible.
     pub fn photo_steps(&self, again: bool) -> bool {
-        let history = self.photos.path.as_ref().and_then(|p| self.photos.files.get(p));
+        let history = self.photos.path.as_ref().and_then(|p| self.histories().get(p));
         history.is_some_and(|h| if again { h.at + 1 < h.steps.len() } else { h.at > 0 })
     }
 
@@ -288,7 +313,7 @@ impl State {
                 self.photos.crop = Crop(if right { [1.0 - y - h, x, h, w] } else { [y, 1.0 - x - w, h, w] });
                 // The frame lies on its other side now, so its shape is another one of the list or a free one.
                 let shape = num(self, Num::PhotoShape) as usize;
-                if let Some(k) = SHAPES[shape].1.filter(|k| *k != 1.0) {
+                if let Some(k) = SHAPES[shape].1.filter(|k| *k != 1.0 && self.photo()) {
                     let other = SHAPES.iter().position(|s| s.1.is_some_and(|o| (o * k - 1.0).abs() < 0.001));
                     self.settings.set_num(Num::PhotoShape, other.unwrap_or(0) as i32);
                 }
@@ -305,7 +330,8 @@ impl State {
                 if !self.photo_steps(again) {
                     return false;
                 }
-                let Some(history) = self.photos.path.as_ref().and_then(|p| self.photos.files.get_mut(p)) else { return false };
+                let Some(path) = self.photos.path.clone() else { return false };
+                let Some(history) = self.histories_mut().get_mut(&path) else { return false };
                 history.at = if again { history.at + 1 } else { history.at - 1 };
                 let edit = history.now().clone();
                 self.put_photo(&edit);
@@ -314,7 +340,7 @@ impl State {
                 self.note_photo();
                 let mine = self.settings.some_nums(PHOTO_NUMS.0, PHOTO_NUMS.1);
                 for file in self.files.iter().filter(|f| Some(*f) != self.photos.path.as_ref()) {
-                    let history = self.photos.files.entry(file.clone()).or_default();
+                    let history = self.photos.files[0].entry(file.clone()).or_default();
                     let mut set = Settings::default();
                     history.now().put(&mut set);
                     set.put_nums(PHOTO_NUMS.0, &mine);
@@ -550,6 +576,35 @@ mod tests {
         s.set_tool(Tool::Photo);
         s.select(1);
         assert_eq!(s.settings.num(Num::PhotoTurn), 1);
+    }
+
+    #[test]
+    fn gif_maker_has_its_own_drawings() {
+        use crate::engine::ink::Kind;
+        let mut s = with(&["a.png", "b.png"]);
+        let line = |s: &mut State, x: f32| {
+            let ink = Ink { kind: Kind::Line, points: vec![(x, 0.0), (9.0, 9.0)], size: 4.0, unit: 1.0, ..Default::default() };
+            s.editor.inks.push((s.files[s.selected].clone(), ink));
+            s.note_photo();
+        };
+        line(&mut s, 1.0);
+        s.settings.set_num(Num::PhotoExposure, 40);
+        s.set_tool(Tool::Gif);
+        assert!(s.editor.inks.is_empty() && s.settings.num(Num::PhotoExposure) == 0);
+        line(&mut s, 2.0);
+        s.act_photo(PhotoDo::Turn(true));
+        s.note_photo();
+        s.select(1);
+        assert!(s.editor.inks.is_empty() && s.settings.num(Num::PhotoTurn) == 0);
+        s.set_tool(Tool::Pdf);
+        assert!(s.editor.inks.is_empty() && s.settings.num(Num::PhotoTurn) == 0);
+        s.set_tool(Tool::Photo);
+        assert_eq!((s.editor.inks[0].1.points[0].0, s.settings.num(Num::PhotoExposure), s.settings.num(Num::PhotoTurn)), (1.0, 40, 0));
+        s.set_tool(Tool::Gif);
+        assert_eq!((s.editor.inks.len(), s.settings.num(Num::PhotoTurn)), (1, 1));
+        s.act_photo(PhotoDo::Undo(false));
+        s.act_photo(PhotoDo::Undo(false));
+        assert!(s.editor.inks.is_empty() && !s.photo_steps(false) && s.photo_steps(true));
     }
 
     #[test]

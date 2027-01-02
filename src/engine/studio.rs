@@ -38,7 +38,7 @@ pub struct Order {
     /// Image Editor: the part that stays, and if the preview shows all of the picture while the user chooses it.
     pub crop: [f32; 4],
     pub whole: bool,
-    /// Image Editor: the changes of each file, when the new pictures are made.
+    /// Image Editor and GIF Maker: the changes of each file, when the new files are made.
     pub edits: Vec<(PathBuf, photo::Edit)>,
 }
 
@@ -53,6 +53,20 @@ impl Order {
 
     fn gif(&self) -> bool {
         self.tool == Tool::Gif
+    }
+
+    /// The quarter turns to the right. Image Editor turns its pictures itself.
+    fn turn(&self) -> i32 {
+        if self.gif() { self.num(Num::PhotoTurn) } else { 0 }
+    }
+
+    /// The same order for one file, with the turn and the drawings of this file alone.
+    fn only(&self, path: &Path) -> Order {
+        let mut order = Order { edits: self.edits.iter().filter(|e| e.0 == path).cloned().collect(), ..self.clone() };
+        if let Some((_, edit)) = order.edits.first() {
+            edit.put(&mut order.settings);
+        }
+        order
     }
 
     /// The format of the new file. `moves` is true for a video and for an animation.
@@ -166,7 +180,9 @@ struct Cut {
     fps: f64,
     /// The pictures of one way through the part.
     count: usize,
-    /// The part of each picture that stays: left, top, width and height.
+    /// The quarter turns to the right, before anything else.
+    turn: i32,
+    /// The part of each turned picture that stays: left, top, width and height.
     crop: [u32; 4],
     /// The size of the decoded pictures, and of the new ones.
     from: (usize, usize),
@@ -197,7 +213,33 @@ pub fn new_size(order: &Order, (w, h): (u32, u32), moves: bool) -> (usize, usize
     (side(w), side(h))
 }
 
-fn crop(order: &Order, (w, h): (u32, u32)) -> [u32; 4] {
+/// The size of a file after its quarter turns.
+fn turned(order: &Order, (w, h): (u32, u32)) -> (u32, u32) {
+    if order.turn() % 2 == 1 { (h, w) } else { (w, h) }
+}
+
+/// The part of a turned picture that stays, from 0 to 1.
+pub fn part(order: &Order, size: (u32, u32)) -> [f32; 4] {
+    let (w, h) = turned(order, size);
+    let [x, y, cw, ch] = crop(order, size).map(|v| v as f32);
+    [x / w.max(1) as f32, y / h.max(1) as f32, cw / w.max(1) as f32, ch / h.max(1) as f32]
+}
+
+/// A picture after some quarter turns to the right.
+fn turn(f: &Frame, turns: i32) -> Frame {
+    let (w, h) = if turns % 2 == 1 { (f.h, f.w) } else { (f.w, f.h) };
+    let from = |x: usize, y: usize| match turns {
+        1 => (y, f.h - 1 - x),
+        2 => (f.w - 1 - x, f.h - 1 - y),
+        3 => (f.w - 1 - y, x),
+        _ => (x, y),
+    };
+    let px = (0..w * h).map(|i| from(i % w, i / w)).map(|(x, y)| f.px[y * f.w + x]).collect();
+    Frame { w, h, px }
+}
+
+fn crop(order: &Order, size: (u32, u32)) -> [u32; 4] {
+    let (w, h) = turned(order, size);
     let shape = if order.gif() { order.num(Num::GifShape) } else { 0 };
     let ratio = match shape {
         1 => 1.0,
@@ -244,7 +286,7 @@ impl Cut {
             let k = (most / to.0.max(to.1) as f64).min(crop[2] as f64 / to.0 as f64).min(1.0);
             from = (((to.0 as f64 * k).round() as usize).max(2), ((to.1 as f64 * k).round() as usize).max(2));
         }
-        Cut { start, end, speed, fps, count, crop, from, to }
+        Cut { start, end, speed, fps, count, turn: order.turn(), crop, from, to }
     }
 
     /// The second of the file that a picture comes from.
@@ -286,7 +328,8 @@ impl Reel {
         cmd.args(["-hide_banner", "-v", "error", "-nostdin", "-ss", &format!("{at:.4}"), "-t", &format!("{:.4}", c.end - at + 0.2)]);
         cmd.args(media::input(&self.clip.path));
         // A picture smaller than the new one has soft pixels, except for tiny ones such as pixel art.
-        let filter = format!("crop={w}:{h}:{x}:{y},setpts=PTS/{},fps={}:start_time=0,scale={tw}:{th}:flags=lanczos,setsar=1", c.speed, c.fps);
+        let turn = ["", "transpose=clock,", "hflip,vflip,", "transpose=cclock,"][c.turn as usize % 4];
+        let filter = format!("{turn}crop={w}:{h}:{x}:{y},setpts=PTS/{},fps={}:start_time=0,scale={tw}:{th}:flags=lanczos,setsar=1", c.speed, c.fps);
         cmd.args(["-map", "0:v:0", "-an", "-vf", &filter, "-fps_mode", "passthrough", "-pix_fmt", "rgba", "-f", "rawvideo", "-"]);
         let (mut child, group) = process::stream(&mut cmd).ok()?;
         let mut out = child.stdout.take()?;
@@ -308,6 +351,8 @@ impl Reel {
         let c = &self.cut;
         // The kept picture can be smaller than the one in the file.
         let k = f.w as f64 / self.clip.size.0.max(1) as f64;
+        let made = (c.turn != 0).then(|| turn(f, c.turn));
+        let f = made.as_ref().unwrap_or(f);
         let [x, y, w, h] = c.crop.map(|v| (v as f64 * k).round() as usize);
         let (w, h) = (w.clamp(1, f.w - x.min(f.w - 1)), h.clamp(1, f.h - y.min(f.h - 1)));
         if (w, h) == (f.w, f.h) {
@@ -488,6 +533,8 @@ struct Film {
     /// The effect of a GIF, and the number of pictures.
     effect: usize,
     count: usize,
+    /// The drawings of the user, which lie over each picture.
+    over: Option<Frame>,
 }
 
 impl Film {
@@ -497,7 +544,19 @@ impl Film {
             2 if order.gif() => (cut.count * 2).saturating_sub(2).max(1),
             _ => cut.count,
         };
-        Film { effect: if order.gif() { order.num(Num::GifEffect) as usize } else { 0 }, order: order.clone(), cut, count }
+        Film { effect: if order.gif() { order.num(Num::GifEffect) as usize } else { 0 }, order: order.clone(), cut, count, over: None }
+    }
+
+    /// Paints the drawings of the file once, for all pictures.
+    fn sketched(mut self, clip: &Clip) -> Res<Film> {
+        let inks = self.order.edits.first().map_or(&[][..], |e| &e.1.inks);
+        if self.order.gif() && !inks.is_empty() {
+            let ((w, h), (tw, th)) = (self.cut.to, turned(&self.order, clip.size));
+            let empty = ::image::RgbaImage::new(w as u32, h as u32);
+            let made = photo::draw(empty.into(), inks, (tw as f32, th as f32), part(&self.order, clip.size))?.into_rgba8();
+            self.over = Some(Frame::from_bytes(w, h, &made));
+        }
+        Ok(self)
     }
 
     fn seconds(&self) -> f64 {
@@ -557,7 +616,14 @@ impl Film {
         let back = |k: usize| found.get(&self.source(i.saturating_sub(k))).unwrap_or(own).clone();
         let letters = |text: &str, w: usize, h: usize| letters::cells(text, w, h, 0);
         let m = Moment { t, long, n: i, fps: self.cut.fps as f32, strength: set.part(Num::GifStrength), back: &back, letters: &letters };
-        effects::apply(self.effect, &f, &m)
+        let mut made = effects::apply(self.effect, &f, &m);
+        if let Some(over) = &self.over {
+            let part = |p: [u8; 4]| p.map(|v| v as f32 / 255.0);
+            for (own, over) in made.px.iter_mut().zip(&over.px).filter(|p| p.1[3] > 0) {
+                *own = photo::blend(part(*own), part(*over)).map(|v| (v * 255.0).round() as u8);
+            }
+        }
+        made
     }
 
 }
@@ -726,6 +792,7 @@ fn save_still(job: &Job, f: Frame, out: &Path) -> Res<()> {
 
 /// Makes the new file of one file.
 fn make(path: &Path, order: &Order, name: Option<&String>, cancel: &AtomicBool, progress: &(dyn Fn(f32) + Sync)) -> Res<Outcome> {
+    let order = &order.only(path);
     let path = &std::path::absolute(path).map_err(err("Bad path"))?;
     if !path.is_file() {
         return Err("File not found".into());
@@ -744,7 +811,7 @@ fn make(path: &Path, order: &Order, name: Option<&String>, cancel: &AtomicBool, 
     let mut settings = order.settings.clone();
     settings.out_dir = None;
     let job = Job { src: path, from: from.unwrap_or(to), to, stem, work: work.0.clone(), settings: &settings, options: &options, cancel, progress };
-    let film = Film::new(&clip, order, u32::MAX);
+    let film = Film::new(&clip, order, u32::MAX).sketched(&clip)?;
     let mut reel = Reel::new(clip.clone(), film.cut.clone(), 256 << 20);
     let out = job.out();
     pool(&settings).install(|| -> Res<()> {
@@ -793,12 +860,13 @@ pub fn guess(path: &Path, order: &Order, cancel: &AtomicBool) -> Option<u64> {
     if order.tool == Tool::Photo {
         return None;
     }
+    let order = &order.only(path);
     let clip = Arc::new(Clip::open(path).ok()?);
     let to = order.to(clip.moves());
     if to.id != "gif" {
         return None;
     }
-    let film = Film::new(&clip, order, u32::MAX);
+    let film = Film::new(&clip, order, u32::MAX).sketched(&clip).ok()?;
     let mut reel = Reel::new(clip, film.cut.clone(), 128 << 20);
     let count = film.count;
     let bytes = film.cut.to.0 * film.cut.to.1 * 4;
@@ -1252,6 +1320,50 @@ mod tests {
         text.settings = text.settings.with(&[(Num::AsciiStill, 0), (Num::AsciiSize, 1)], &[]);
         assert_eq!(::image::image_dimensions(&all(&text)[0]).unwrap(), (960, 720));
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_gif_keeps_its_turn_and_its_drawings() {
+        use crate::engine::ink::{Ink, Kind};
+        let path = picture("drawn");
+        let turn = order(Tool::Gif).settings.with(&[(Num::PhotoTurn, 1)], &[]);
+        // A thick red line from the middle to the lower right end of the turned picture.
+        let mut ink = Ink { kind: Kind::Line, points: vec![(0.0, 0.0), (280.0, 380.0)], size: 60.0, unit: 1.0, color: 0xFF0000, ..Default::default() };
+        ink.alpha = 1.0;
+        let edit = photo::Edit::of(&turn, photo::WHOLE, vec![ink]);
+        for shape in [0, 1] {
+            let mut gif = Order { edits: vec![(path.clone(), edit.clone()), ("other.png".into(), photo::Edit::default())], ..order(Tool::Gif) };
+            gif.settings = gif.settings.with(&[(Num::GifWidth, 120), (Num::StillLength, 10), (Num::GifShape, shape)], &[]);
+            let made = Mutex::new(vec![]);
+            make_all(std::slice::from_ref(&path), &gif, &HashMap::new(), &AtomicBool::new(false), &|e| {
+                if let Event::Done(_, r) = e {
+                    lock(&made).push(r.map(|o| o.files));
+                }
+            });
+            let files = made.into_inner().unwrap().remove(0).unwrap();
+            let img = ::image::open(&files[0]).unwrap().into_rgb8();
+            assert_eq!(img.dimensions(), (120, if shape == 0 { 160 } else { 120 }));
+            let red = |x: u32, y: u32| img.get_pixel(x, y).0[0] > 200 && img.get_pixel(x, y).0[1] < 60;
+            let middle = img.height() / 2;
+            assert!(red(62, middle + 2) && red(90, middle + 40) && !red(30, middle - 40), "{shape}");
+            // The upper left corner of the turned picture is the lower left one of the file.
+            let corner = img.get_pixel(3, 3).0;
+            assert!(corner[0] < 40 && corner[1] > 180, "{corner:?}");
+        }
+        assert!(guess(&path, &Order { edits: vec![(path.clone(), edit)], ..order(Tool::Gif) }, &AtomicBool::new(false)) > guess(&path, &order(Tool::Gif), &AtomicBool::new(false)));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn quarter_turns_go_to_the_right() {
+        let mut f = Frame::new(3, 2, [0; 4]);
+        f.px[0] = [9; 4];
+        let place = |n| {
+            let t = turn(&f, n);
+            let i = t.px.iter().position(|p| p[0] == 9).unwrap();
+            (t.w, t.h, i % t.w, i / t.w)
+        };
+        assert_eq!([place(0), place(1), place(2), place(3)], [(3, 2, 0, 0), (2, 3, 1, 0), (3, 2, 2, 1), (2, 3, 0, 2)]);
     }
 
     #[test]

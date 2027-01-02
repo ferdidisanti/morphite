@@ -714,6 +714,10 @@ impl Ui {
 
     /// Tells the preview of GIF Maker and ASCII Maker what to show. The window calls this after each paint.
     fn studio_now(&mut self) {
+        // Drawings change the size of a GIF. The mouse or a key ended one before this paint.
+        if std::mem::take(&mut self.state.photos.fresh) && self.drag.is_none() {
+            self.guess_soon();
+        }
         let ask = if self.state.studio() { self.state.studio_ask() } else { None };
         let Some(ask) = ask else {
             if self.stage.take().is_some() {
@@ -818,7 +822,8 @@ impl Ui {
         self.guess.1 = cancel.clone();
         let (window, request) = (self.main.0 as usize, self.guess.0);
         if self.state.studio() {
-            let (files, order) = (self.state.files.clone(), self.state.studio_order());
+            let edits = if self.state.sketches() { self.state.photo_edits() } else { vec![] };
+            let (files, order) = (self.state.files.clone(), engine::studio::Order { edits, ..self.state.studio_order() });
             return guess_with(window, WM_GUESS, request, move |_| {
                 // Some files stand for a long list.
                 let some = &files[..files.len().min(6)];
@@ -1325,7 +1330,7 @@ impl Ui {
     /// Call this after a change of the options.
     fn options_changed(&mut self) {
         let s = &mut self.state;
-        if s.photo() {
+        if s.sketches() {
             s.note_photo();
         }
         // The options belong to the next conversion, so the last result goes away.
@@ -2563,7 +2568,11 @@ impl Ui {
         if self.state.film() && self.state.edits() {
             self.stop_player();
         }
+        let picked = self.state.editor.picked.is_some();
         let press = self.state.press_ink(x, y, shift_down());
+        let s = &mut self.state;
+        // A click plays or stops a GIF, unless it lets a drawing go.
+        s.studio.taps = press == Press::Pan && s.studio() && !picked && s.lens.shown.contains(x, y) && s.stage().is_some_and(|s| s.count > 1);
         if press == Press::Held {
             self.drag = Some((Knob::Ink, Rect::default()));
         }
@@ -2584,7 +2593,7 @@ impl Ui {
         if matches!(what, Do::Split | Do::CutLeft | Do::CutRight | Do::Cut | Do::Copy | Do::Paste | Do::Double | Do::Delete | Do::DropJoin | Do::Way(_)) {
             self.stop_player();
         }
-        if self.state.photo() {
+        if self.state.sketches() {
             let step = match what {
                 Do::Undo => Some(PhotoDo::Undo(false)),
                 Do::Redo => Some(PhotoDo::Undo(true)),
@@ -3143,7 +3152,7 @@ impl Ui {
                 _ => {}
             }
         }
-        if self.state.photo() && self.state.menu.is_none() && self.state.page.is_none() {
+        if self.state.sketches() && self.state.menu.is_none() && self.state.page.is_none() {
             let ctrl = pressed.ctrl && !pressed.alt;
             match key {
                 VK_Z if ctrl => return self.click(0, Hit::Photo(PhotoDo::Undo(pressed.shift))),
@@ -3519,7 +3528,7 @@ impl Ui {
         self.drafted = None;
         self.draft_from = self.draft_id + 1;
         let files: Vec<PathBuf> = state.batch.iter().map(|i| state.files[*i].clone()).collect();
-        let edits = if state.photo() { state.photo_edits() } else { vec![] };
+        let edits = if state.sketches() { state.photo_edits() } else { vec![] };
         let studio = state.studio().then(|| (engine::studio::Order { edits, ..state.studio_order() }, state.names.clone()));
         let total = if merge { 1 } else { files.len() };
         let cancel = Arc::new(AtomicBool::new(false));

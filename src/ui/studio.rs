@@ -117,7 +117,7 @@ impl State {
     }
 
     pub fn open_tab(&mut self, i: usize) {
-        if self.photo() {
+        if self.sketches() {
             self.pick_tool(super::editor::InkTool::Select);
         }
         let tool = match self.tool {
@@ -215,7 +215,7 @@ impl State {
                 base.set_num(num, self.settings.num(num));
             }
         }
-        if self.photo() {
+        if self.sketches() {
             for num in [Num::PhotoTurn, Num::PhotoMirror, Num::PhotoLevel] {
                 base.set_num(num, self.settings.num(num));
             }
@@ -406,7 +406,7 @@ pub fn small(c: &mut Canvas, s: &mut State, r: Rect) {
         checks(c, place);
     }
     c.picture_pixels(&now.picture, place, place, place, small_radius(c), w.max(h) <= 200.0);
-    if s.photo() && !s.studio.original {
+    if s.sketches() && !s.studio.original {
         s.follow_turns();
         super::editor::inks(c, s, 0, place);
     }
@@ -434,7 +434,7 @@ fn view(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect) {
         checks(c, seen);
     }
     c.picture_pixels(&now.picture, place, seen, seen, if crops { 0.0 } else { 4.0 }, w.max(h) <= 200.0);
-    if s.photo() && !s.studio.original {
+    if s.sketches() && !s.studio.original {
         s.follow_turns();
         c.clip(seen);
         super::editor::inks(c, s, 0, place);
