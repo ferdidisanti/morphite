@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.34.0
+
+### Transitions between single clips
+
+- The timeline of the video editor has 15 types of transitions: crossfade, dissolve, blur, black, white, zoom, slide, cover, wipe, soft wipe, squeeze, split, circle, clock and pixels.
+- Drag a type from the Transitions tab between two clips. Or move the mouse between them and click the plus, which adds the last type that you used.
+- Click the sign of a transition in the timeline to change its type, its length (0.1 to 5 seconds) and its direction. "Use for all" puts it between all clips. Remove or the Delete key takes it out.
+- Two parts of the same video can have a transition too.
+
+### All options in the editors
+
+- **Video:** with no clip selected, the new tab Picture has size, shape, bars, blur or crop, frame rate and quality. Info has the chapters and the metadata.
+- **PDF:** the options now include the pages to use, orientation, page size, margin, page color, pages on a sheet and metadata.
+
+The details panel keeps these options, and both places change the same settings.
+
+### Own colors
+
+- The page color is for all pages, or with "This page" only for the page on screen.
+- Each clip can have its own color of the bars, in its Video tab.
+
+On the command line, `--join` sets the transition to the next video, and `--color` sets the bars of a video or the paper of a file.
+
+### Changed
+
+- The option "Between videos" for the whole video is gone, also from presets. Add the transitions in the timeline instead.
+- Both clips play together during a transition, so the video gets shorter by its length. A fade through black did not shorten it before.
+
+### Update from 0.33.0
+
+Your settings, your colors, your presets and your recent list stay, except for the option "Between videos". Close Morphite, then run the installer or replace the old `morphite.exe`.
+
+Not tested yet: real HEIC and camera RAW photos (only sample files with the same structure), PSD files from Photoshop, RAR and password-protected files.
+
 ## 0.33.0
 
 ### Moved into the editor
