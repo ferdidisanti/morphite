@@ -1305,6 +1305,81 @@ pub fn extra_picture(c: &mut Canvas, num: Num, r: Rect, ink: Color) {
     }
 }
 
+/// A slider like a ruler. Its zero is in the middle, and longer lines stand at each third of the way.
+pub fn ruler(c: &Canvas, s: &State, hits: &mut Hits, r: Rect, num: Num) {
+    let knob = Knob::Num(num);
+    let track = r.inset(7.0, 0.0);
+    let hover = hits.add(rect(track.x - 8.0, r.y - 4.0, track.w + 16.0, r.h + 8.0), Hit::Slide(knob));
+    let held = s.held.is_some_and(|h| h.0 == knob);
+    let warm = c.ease_on((knob, "warm"), hover || held);
+    let range = num.range();
+    let part = (s.settings.num(num) - range.min) as f32 / (range.max - range.min) as f32;
+    let part = if held { part } else { c.ease((knob, "part"), part) };
+    let (at, zero, line) = (track.x + track.w * part, track.x + track.w / 2.0, r.y + r.h - 8.0);
+    const LINES: i32 = 36;
+    for i in 0..=LINES {
+        let x = track.x + track.w * i as f32 / LINES as f32;
+        let (high, k) = match (i - LINES / 2).abs() {
+            0 => (12.0, 0.75),
+            n if n % 6 == 0 => (8.0, 0.4),
+            _ => (5.0, 0.22),
+        };
+        let passed = x > zero.min(at) - 0.5 && x < zero.max(at) + 0.5 && (at - zero).abs() > 1.0;
+        c.fill(rect(x - 0.6, line - 9.0 - high, 1.2, high), 0.6, if passed { c.t.accent.alpha(0.55 + k * 0.6) } else { c.t.ink(k) });
+    }
+    c.fill(rect(r.x, line - 2.0, r.w, 4.0), 2.0, c.t.ink(0.16 + 0.05 * warm));
+    c.fill(rect(at.min(zero), line - 2.0, (at - zero).abs(), 4.0), 2.0, c.t.accent.alpha(1.0));
+    knob_at(c, at, line, warm);
+}
+
+/// The round handle of a slider: the color of the tool in a ring.
+pub fn knob_at(c: &Canvas, x: f32, y: f32, warm: f32) {
+    c.circle(x, y, 8.5, c.t.base.mix(c.t.ink, 0.24).alpha(1.0));
+    c.circle(x, y, 4.6 + 1.2 * warm, c.t.accent.alpha(1.0));
+}
+
+/// A frame with the shape of a part of the picture. The ones for other sites show what they are for.
+pub fn shape_picture(c: &mut Canvas, i: usize, r: Rect, ink: Color) {
+    use super::photo::{SHAPES, SOCIAL};
+    let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+    let soft = ink.alpha(ink.3 * 0.45);
+    let Some(k) = SHAPES[i].1 else {
+        let f = rect(x - 12.0, y - 9.5, 24.0, 19.0);
+        if i == 0 {
+            // A frame that the user pulls to any shape.
+            c.dashes(f, 2.5, ink);
+            c.solid(f.x + f.w, f.y + f.h, &[(-7.0, 1.5), (1.5, 1.5), (1.5, -7.0)], ink);
+        } else {
+            c.stroke(f, 2.5, ink);
+            c.circle(f.x + 7.0, f.y + 6.0, 1.8, ink);
+            c.lines(&[(f.x + 3.0, f.y + 15.5), (f.x + 9.0, f.y + 9.5), (f.x + 13.0, f.y + 13.0), (f.x + 16.5, f.y + 9.5), (f.x + 21.0, f.y + 14.5)], 1.4, ink);
+        }
+        return;
+    };
+    let (w, h) = if k > 1.0 { (28.0f32.min(20.0 * k), 28.0f32.min(20.0 * k) / k) } else { (24.0 * k, 24.0) };
+    let h = h.max(8.0);
+    let f = rect(x - w / 2.0, y - h / 2.0, w, h);
+    c.stroke(f, 2.5, ink);
+    if i < SOCIAL {
+        return;
+    }
+    match SHAPES[i].0 {
+        // A story has a line for its time and a round picture.
+        "Instagram story" => {
+            c.fill(rect(f.x + 3.0, f.y + 3.5, f.w - 6.0, 1.3), 0.6, ink);
+            c.circle(x, y + 2.0, 3.0, soft);
+        }
+        "YouTube" => c.solid(x + 0.5, y, &[(-3.0, -4.0), (4.0, 0.0), (-3.0, 4.0)], ink),
+        // A header has the picture of its owner at the lower left.
+        name if name.ends_with("cover") => c.circle(f.x + 7.0, f.y + f.h, 4.0, ink),
+        // A post has its picture above a line of text.
+        _ => {
+            c.fill(rect(f.x + 3.5, f.y + 3.5, f.w - 7.0, f.h - 10.0), 1.0, soft);
+            c.fill(rect(f.x + 3.5, f.y + f.h - 4.8, f.w - 11.0, 1.3), 0.6, ink);
+        }
+    }
+}
+
 /// The two quarter turns, the mirror and the flip of Image Editor.
 pub fn turn_picture(c: &mut Canvas, what: usize, r: Rect, ink: Color) {
     let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0);

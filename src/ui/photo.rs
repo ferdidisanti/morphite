@@ -286,13 +286,12 @@ impl State {
                 let step = if right == (num(self, Num::PhotoMirror) == 0) { 1 } else { 3 };
                 self.settings.set_num(Num::PhotoTurn, (num(self, Num::PhotoTurn) + step) % 4);
                 self.photos.crop = Crop(if right { [1.0 - y - h, x, h, w] } else { [y, 1.0 - x - w, h, w] });
-                // The shapes that are the same in both directions stay.
-                self.settings.set_num(Num::PhotoShape, match num(self, Num::PhotoShape) {
-                    5 => 6,
-                    6 => 5,
-                    3 | 4 => 0,
-                    other => other,
-                });
+                // The frame lies on its other side now, so its shape is another one of the list or a free one.
+                let shape = num(self, Num::PhotoShape) as usize;
+                if let Some(k) = SHAPES[shape].1.filter(|k| *k != 1.0) {
+                    let other = SHAPES[..SOCIAL].iter().position(|s| s.1.is_some_and(|o| (o * k - 1.0).abs() < 0.001));
+                    self.settings.set_num(Num::PhotoShape, other.unwrap_or(0) as i32);
+                }
             }
             PhotoDo::Mirror(upright) => {
                 self.settings.set_num(Num::PhotoMirror, 1 - num(self, Num::PhotoMirror));
@@ -429,13 +428,16 @@ pub fn frame(c: &mut Canvas, s: &State, hits: &mut Hits) {
         c.fill(rect(r.x, r.y + r.h * k - 0.5, r.w, 1.0), 0.0, ink);
     }
     c.stroke(r, 0.0, WHITE.alpha(0.9));
-    let long = 20f32.min(r.w / 3.0).min(r.h / 3.0);
-    for (x, y, dx, dy) in [(r.x, r.y, 1.0, 1.0), (r.x + r.w, r.y, -1.0, 1.0), (r.x, r.y + r.h, 1.0, -1.0), (r.x + r.w, r.y + r.h, -1.0, -1.0)] {
-        c.lines(&[(x + dx * long, y), (x, y), (x, y + dy * long)], 3.5, WHITE);
+    // The handles lie around the frame, so that they hide nothing of the picture.
+    const THICK: f32 = 5.0;
+    let long = 24f32.min(r.w / 3.0).min(r.h / 3.0);
+    let o = r.inset(-THICK / 2.0, -THICK / 2.0);
+    for (x, y, dx, dy) in [(o.x, o.y, 1.0, 1.0), (o.x + o.w, o.y, -1.0, 1.0), (o.x, o.y + o.h, 1.0, -1.0), (o.x + o.w, o.y + o.h, -1.0, -1.0)] {
+        c.lines(&[(x + dx * long, y), (x, y), (x, y + dy * long)], THICK, WHITE);
     }
-    for (x, y, across) in [(r.x + r.w / 2.0, r.y, true), (r.x + r.w / 2.0, r.y + r.h, true), (r.x, r.y + r.h / 2.0, false), (r.x + r.w, r.y + r.h / 2.0, false)] {
-        let (w, h) = if across { (long, 3.5) } else { (3.5, long) };
-        c.fill(rect(x - w / 2.0, y - h / 2.0, w, h), 1.75, WHITE);
+    for (x, y, across) in [(o.x + o.w / 2.0, o.y, true), (o.x + o.w / 2.0, o.y + o.h, true), (o.x, o.y + o.h / 2.0, false), (o.x + o.w, o.y + o.h / 2.0, false)] {
+        let (w, h) = if across { (long * 1.4, THICK) } else { (THICK, long * 1.4) };
+        c.fill(rect(x - w / 2.0, y - h / 2.0, w, h), THICK / 2.0, WHITE);
     }
     c.unclip();
 }
@@ -444,7 +446,33 @@ pub fn frame(c: &mut Canvas, s: &State, hits: &mut Hits) {
 pub const CURVE: [(&str, Num); 5] = [("Blacks", Num::PhotoBlacks), ("Shadows", Num::PhotoShadows), ("Exposure", Num::PhotoExposure), ("Highlights", Num::PhotoHighlights), ("Whites", Num::PhotoWhites)];
 
 /// The shapes of the frame, each with its width for a height of 1. The first is free, and the second is the one of the file.
-pub const SHAPES: [(&str, Option<f32>); 7] = [("Free", None), ("Original", None), ("1:1", Some(1.0)), ("4:5", Some(0.8)), ("3:2", Some(1.5)), ("16:9", Some(16.0 / 9.0)), ("9:16", Some(9.0 / 16.0))];
+/// The last ones are for posts and headers on other sites.
+pub const SHAPES: [(&str, Option<f32>); 22] = [
+    ("Freeform", None),
+    ("Original", None),
+    ("Square", Some(1.0)),
+    ("9:16", Some(9.0 / 16.0)),
+    ("16:9", Some(16.0 / 9.0)),
+    ("4:5", Some(4.0 / 5.0)),
+    ("5:4", Some(5.0 / 4.0)),
+    ("3:4", Some(3.0 / 4.0)),
+    ("4:3", Some(4.0 / 3.0)),
+    ("2:3", Some(2.0 / 3.0)),
+    ("3:2", Some(3.0 / 2.0)),
+    ("5:7", Some(5.0 / 7.0)),
+    ("7:5", Some(7.0 / 5.0)),
+    ("1:2", Some(1.0 / 2.0)),
+    ("2:1", Some(2.0)),
+    ("Instagram story", Some(9.0 / 16.0)),
+    ("Instagram post", Some(4.0 / 5.0)),
+    ("Facebook post", Some(1200.0 / 630.0)),
+    ("X cover", Some(3.0)),
+    ("YouTube", Some(16.0 / 9.0)),
+    ("LinkedIn cover", Some(4.0)),
+    ("LinkedIn post", Some(1200.0 / 627.0)),
+];
+/// Where the shapes for other sites start.
+pub const SOCIAL: usize = 15;
 
 /// The formats of the new file. AVIF needs FFmpeg.
 pub fn formats() -> &'static [&'static str] {
@@ -456,15 +484,16 @@ pub fn formats() -> &'static [&'static str] {
 pub fn rows(s: &State, tab: usize) -> Vec<Row> {
     use Row::*;
     match tab {
-        0 => vec![Curve, Slide("Contrast", Num::PhotoContrast)],
-        1 => vec![
+        0 => vec![Straighten, Turns, Shapes],
+        1 => vec![Curve, Slide("Contrast", Num::PhotoContrast)],
+        2 => vec![
             Pad([("Warmth", Num::PhotoWarmth), ("Tint", Num::PhotoTint)]),
             Slide("Vibrance", Num::PhotoVibrance),
             Slide("Saturation", Num::PhotoSaturation),
             Slide("Hue", Num::PhotoHue),
         ],
-        2 => vec![Slide("Strength", Num::PhotoFilterPart), Samples],
-        3 => vec![
+        3 => vec![Slide("Strength", Num::PhotoFilterPart), Samples],
+        4 => vec![
             Extras(vec![
                 ("Clarity", Num::PhotoClarity, 35),
                 ("Sharpen", Num::PhotoSharpen, 40),
@@ -475,7 +504,6 @@ pub fn rows(s: &State, tab: usize) -> Vec<Row> {
                 ("Fade", Num::PhotoFade, 30),
             ]),
         ],
-        4 => vec![Shapes, Slide("Straighten", Num::PhotoLevel), Turns],
         _ => {
             let mut rows = vec![Pick("Format", Num::PhotoFormat, formats())];
             if s.studio_to().is_some_and(|t| matches!(t.id, "jpg" | "webp" | "avif")) {
@@ -580,6 +608,19 @@ mod tests {
         assert_eq!(s.editor.inks.len(), 1);
         s.set_tool(Tool::Pdf);
         assert_eq!((s.editor.inks.len(), s.editor.inks[0].0.clone()), (1, s.files[1].clone()));
+    }
+
+    #[test]
+    fn a_turn_finds_the_other_shape() {
+        let mut s = with(&["a.png"]);
+        let turned = |s: &mut State, shape: i32| {
+            s.settings.set_num(Num::PhotoShape, shape);
+            s.act_photo(PhotoDo::Turn(true));
+            SHAPES[s.settings.num(Num::PhotoShape) as usize].0
+        };
+        // Freeform, original and square stay, and a header has no upright twin.
+        assert_eq!([0, 1, 2, 3, 4, 5, 14, 15, 20].map(|i| turned(&mut s, i)), ["Freeform", "Original", "Square", "16:9", "9:16", "5:4", "1:2", "16:9", "Freeform"]);
+        assert_eq!(Num::PhotoShape.range().max as usize, SHAPES.len() - 1);
     }
 
     #[test]
