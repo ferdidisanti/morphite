@@ -133,8 +133,9 @@ pub fn foot(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, w: f32) -> f32 {
     let done = matches!(s.status, Status::Done(_));
     let small = w < 560.0;
     // The button keeps its width while its text changes.
-    let mut go_w = (c.measure(&go_text, Medium, 13.0) + 60.0).clamp(if done || small { 132.0 } else { 186.0 }, 300.0);
-    let again = if done { 96.0 } else { 0.0 };
+    let mut go_w = (c.measure(&go_text, Medium, 13.0) + if part.is_some() { 28.0 } else { 60.0 }).clamp(if done || small { 132.0 } else { 150.0 }, 300.0);
+    // The button left of it empties the list, or starts over after a job.
+    let again = if done { 96.0 } else if s.running.is_none() { list_width(c, "Clear") } else { 0.0 };
     let mut words = words(s, hits);
     let mut said = words.0.as_ref().map_or(0.0, |t| c.measure(&t.0, Medium, 12.5) + if done { 28.0 } else { 0.0 });
     if let Some(time) = words.1.as_ref().filter(|_| done) {
@@ -179,7 +180,7 @@ pub fn foot(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, w: f32) -> f32 {
     folder_chips(c, s, hits, at + tag, y, &names, &places);
     let line = foot.y + foot.h - GO;
     if narrow {
-        go_w = row_w - if done { again + 6.0 } else { 0.0 };
+        go_w = row_w - if again > 0.0 { again + 6.0 } else { 0.0 };
     }
     let go = rect(foot.x + foot.w - go_w, line, go_w, GO);
     if done {
@@ -188,8 +189,11 @@ pub fn foot(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, w: f32) -> f32 {
         let hover = hits.add(r, Hit::New);
         c.fill(r, round(r), c.t.ink(if hover { 0.16 } else { 0.08 }));
         c.text("Start over", r, Medium, 12.5, Center, c.t.ink(TEXT));
+    } else if again > 0.0 {
+        let hit = if s.files.is_empty() { Hit::Modal } else { Hit::ClearFiles };
+        list_button(c, hits, go.x - again - 6.0, line + (GO - 30.0) / 2.0, glyph::DELETE, "Clear", hit);
     }
-    go_button(c, s, hits, go, &go_text, hit, part);
+    go_button(c, hits, go, &go_text, hit, part);
     foot.y
 }
 
@@ -331,9 +335,8 @@ fn folder_chips(c: &mut Canvas, s: &State, hits: &mut Hits, x: f32, y: f32, name
     }
 }
 
-/// The row below the files: the button that empties the list at the left, and at the right what is in the list,
-/// the button for more files and the large preview.
-/// A narrow row leaves out the size of the files, and then the words of the small buttons.
+/// The row below the files: what is in the list, the button for more files and the large preview, all at the right.
+/// A narrow row leaves out the size of the files.
 fn list_row(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect) {
     let count = s.files.len();
     let text = if count == 0 { "No files yet".into() } else { format!("{count} file{}, {}", if count == 1 { "" } else { "s" }, file_size(s.sizes.iter().sum())) };
@@ -341,32 +344,25 @@ fn list_row(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect) {
     let on = |hit: Hit| if count == 0 { Hit::Modal } else { hit };
     let wide = c.measure(&text, Regular, 12.5) + 2.0;
     let mut right = r.x + r.w;
-    let mut left = r.x;
     if s.running.is_none() {
         // The options are at the side of the large preview.
         let name = "Preview and options";
         right -= list_width(c, name);
         list_button(c, hits, right, r.y, glyph::EXPAND, name, on(Hit::Options));
         right -= 6.0;
-        let mut names = ["Clear list", "Upload"];
-        if list_width(c, names[0]) + list_width(c, names[1]) + 12.0 > right - left {
-            names = ["", ""];
-        }
-        left += list_button(c, hits, left, r.y, glyph::DELETE, names[0], on(Hit::ClearFiles)) + 12.0;
-        right -= list_width(c, names[1]);
-        list_button(c, hits, right, r.y, glyph::UPLOAD, names[1], Hit::AddFiles);
+        right -= list_width(c, "Upload");
+        list_button(c, hits, right, r.y, glyph::UPLOAD, "Upload", Hit::AddFiles);
         right -= 14.0;
     }
-    if right - left >= wide {
+    if right - r.x >= wide {
         c.text(&text, rect(right - wide, r.y, wide, r.h), Regular, 12.5, Left, c.t.ink(DIM));
     }
 }
 
 /// The sign on the wide button.
-fn go_sign(s: &State, hit: Hit) -> Option<char> {
+fn go_sign(hit: Hit) -> Option<char> {
     match hit {
-        Hit::Start if s.large => Some(glyph::EXPORT),
-        Hit::Start => Some(glyph::FORWARD),
+        Hit::Start => Some(glyph::SEND),
         Hit::Reveal => Some(glyph::FOLDER),
         Hit::AddFiles => Some(glyph::UPLOAD),
         _ => None,
@@ -374,14 +370,14 @@ fn go_sign(s: &State, hit: Hit) -> Option<char> {
 }
 
 /// The wide button. `part` is how much of the work is done.
-fn go_button(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect, text: &str, hit: Hit, part: Option<f32>) {
+fn go_button(c: &mut Canvas, hits: &mut Hits, r: Rect, text: &str, hit: Hit, part: Option<f32>) {
     let hover = hits.add(r, hit);
     let warm = c.ease_on("go", hover);
     let size = if r.h < 36.0 { 13.0 } else { 14.0 };
     let accent = c.t.accent.alpha(1.0);
     if hit == Hit::Modal {
-        c.fill(r, round(r), accent.alpha(0.20));
-        return c.text(text, r, Medium, size, Center, c.t.ink(FAINT + 0.1));
+        // It waits for files.
+        return color_button(c, r, Some(glyph::SEND), text, size, accent.alpha(0.20), c.t.ink(FAINT + 0.1));
     }
     if let Some(part) = part {
         let part = c.ease("done part", part);
@@ -393,38 +389,20 @@ fn go_button(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect, text: &str, hi
         let ink = if part > 0.5 { accent.contrast() } else { c.t.ink(TEXT) };
         return c.text(if hover { "Cancel" } else { text }, r, Medium, size, Center, ink);
     }
-    color_button(c, r, go_sign(s, hit), text, size, accent.mix(WHITE, 0.16 * warm), accent.contrast());
+    color_button(c, r, go_sign(hit), text, size, accent.mix(WHITE, 0.16 * warm), accent.contrast());
 }
 
 /// What the button says, and what it does.
 fn order(s: &State) -> (String, Hit) {
-    let n = s.files.len();
-    let files = format!("{n} file{}", if n == 1 { "" } else { "s" });
-    if n == 0 {
-        // The button shows what comes, and works as soon as there is a file.
-        let text = match s.tool {
-            Tool::Convert => s.target.map_or("Convert".into(), |t| format!("Convert to {}", t.name)),
-            Tool::Compress => "Compress".into(),
-            Tool::Gif => "Make the GIF".into(),
-            Tool::Photo => "Save the picture".into(),
-            Tool::Pdf => "Make the PDF".into(),
-            Tool::Video => "Make the video".into(),
-            Tool::Audio => "Make the sound".into(),
-            _ => "Make the picture".into(),
-        };
-        return (text, Hit::Modal);
-    }
-    match (s.tool, s.target) {
-        (Tool::Gif | Tool::Ascii | Tool::Photo, _) => (s.studio_verb(), Hit::Start),
-        (Tool::Compress, _) => (format!("Compress {files}"), Hit::Start),
-        (_, None) => ("Choose the new format".into(), Hit::Target),
-        (Tool::Pdf | Tool::Video | Tool::Audio, Some(to)) if s.can_start() => match n {
-            1 => (format!("Make the {}", to.name), Hit::Start),
-            _ => (format!("Make one {} from {files}", to.name), Hit::Start),
-        },
-        (Tool::Pdf | Tool::Video | Tool::Audio, _) => ("Upload another file".into(), Hit::AddFiles),
-        (_, Some(to)) => (format!("Convert {files} to {}", to.name), Hit::Start),
-    }
+    let (text, hit) = match (s.tool, s.target) {
+        // The button is pale, and works as soon as there is a file.
+        _ if s.files.is_empty() => ("Send", Hit::Modal),
+        (Tool::Gif | Tool::Ascii | Tool::Photo | Tool::Compress, _) => ("Send", Hit::Start),
+        (_, None) => ("Choose the new format", Hit::Target),
+        (Tool::Pdf | Tool::Video | Tool::Audio, _) if !s.can_start() => ("Upload another file", Hit::AddFiles),
+        _ => ("Send", Hit::Start),
+    };
+    (text.into(), hit)
 }
 
 /// The text, the click and the progress of the button at this moment.
@@ -464,7 +442,7 @@ pub fn export(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect) {
     if let Some(time) = time(s) {
         c.text(&time, rect(r.x + 14.0, r.y + 26.0, r.w - 28.0, 20.0), Regular, 12.0, Center, c.t.ink(DIM));
     }
-    let (mut text, hit, part) = now(s);
+    let (text, hit, part) = now(s);
     let mut go = rect(r.x + 14.0, r.y + r.h - 54.0, r.w - 28.0, 42.0);
     if hit == Hit::Reveal && !s.merge() {
         // The next files. An editor may still hold work, so it has no such button.
@@ -479,24 +457,18 @@ pub fn export(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect) {
         c.fill(go, round(go), c.t.ink(0.06));
         return c.text("Nothing has changed yet", go, Medium, 13.0, Center, c.t.ink(DIM));
     }
-    if s.studio() && hit == Hit::Start {
-        text = s.studio_export();
-    } else if let Some(to) = s.target.filter(|_| hit == Hit::Start) {
-        text = format!("Export as {}", to.name);
-    }
-    go_button(c, s, hits, go, &text, hit, part);
+    go_button(c, hits, go, &text, hit, part);
 }
 
 /// The same button at the top, for an editor without its options.
 pub fn small_export(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect) {
     let (text, hit, part) = now(s);
     let text = match hit {
-        Hit::Start => "Export",
         Hit::Reveal => "Show file",
         Hit::AddFiles => "Upload",
         _ => &text,
     };
-    go_button(c, s, hits, r, text, hit, part);
+    go_button(c, hits, r, text, hit, part);
 }
 
 /// Writes what happens or happened. The second text needs room for all of it.

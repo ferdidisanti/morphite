@@ -37,9 +37,8 @@ pub mod glyph {
     pub const DOWNLOAD: char = '\u{E896}';
     pub const WARNING: char = '\u{E7BA}';
     pub const DELETE: char = '\u{E74D}';
-    pub const EXPORT: char = '\u{EDE1}';
+    pub const SEND: char = '\u{E724}';
     pub const UPLOAD: char = '\u{E898}';
-    pub const FORWARD: char = '\u{E72A}';
     pub const EXPAND: char = '\u{E740}';
     pub const TURN: char = '\u{E7AD}';
     pub const LEFT: char = '\u{E76B}';

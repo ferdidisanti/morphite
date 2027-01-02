@@ -37,7 +37,7 @@ The sidebar lists the recent files under the tool that made them. Each tool has 
 
 "Presets" and "Reset all options" are at the bottom of the details sidebar.
 
-The options are in a panel at the right side of the large preview. They apply to all files in the list. The arrow at the top left, a click next to the file, or Esc goes back to the files. The button that starts is below the options. The panel of Convert has these options:
+The options are in a panel at the right side of the large preview. They apply to all files in the list. The arrow at the top left, a click next to the file, or Esc goes back to the files. "Send" below the options makes the new files. The panel of Convert has these options:
 
 - New format, and Quality or Max file size. Both are also in the bar above the files.
 - Picture: the size, the frame rate, or the pixels per inch of PDF pages. The size slider limits the width or the height, as you choose with Max width and Max height. The other side follows, so the picture keeps its shape. The size and the frame rate stop at the values of the selected file.
@@ -58,7 +58,7 @@ Compress in the sidebar makes files smaller and keeps their format. It works wit
 2. Choose Quality or Max file size, and move the slider.
 3. Press Enter or click the button.
 
-The slider is in the bar above the files. "Preview and options" below the files opens the large preview with all options at its right side: Quality or Max file size, Method, Picture and Sound. The button that starts is below them.
+The slider is in the bar above the files. "Preview and options" below the files opens the large preview with all options at its right side: Quality or Max file size, Method, Picture and Sound. "Send" is below them.
 
 Quality 75 is the first value. Lower numbers make smaller files. Max file size keeps each file under a limit such as 500 KB or 8 MB. Its slider fits your files: it ends at the size of the largest one and starts at about 5% of it, or 10% for video and sound. The start is higher for a video that would get less than 300 kbps. The first value is about half of the largest file. You can type any other size, with its unit after the number: 300k, 2m or 1.5g.
 
@@ -97,7 +97,7 @@ Drop both files, or click the large box to choose both at once. "Left file" and 
 - Color at a point: point at the picture to see the color of both files there, with the pixels around it. Click to keep the point, and click it again to remove it. Click a color to copy it. "Difference" says if the eye can see it, and "Largest difference" is the number for red, green or blue, from 0 to 255. If one picture has more pixels, Morphite takes the mean color of the same area.
 - Differences: how many pixels are exactly the same, how many differ enough to see (a CIE 1976 distance of 2.3 or more), and the largest difference. Click "Differences" to see where they are. Black means the same, and brighter means more. Strength multiplies the differences, so that small ones show too. This needs two files with the same shape. Pictures of different sizes are compared at the smaller size, and very large ones at 6000 pixels on the longest side. A video has to stand still.
 
-"Maximize" below the files opens the large preview, and "Clear list" takes both files off the list. The space bar plays videos and sounds here, and opens the large preview for pictures and PDFs. Left and Right go to another page or second.
+"Maximize" below the files opens the large preview, and "Clear" takes both files off the list. The space bar plays videos and sounds here, and opens the large preview for pictures and PDFs. Left and Right go to another page or second.
 
 ## PDF Maker
 
@@ -111,7 +111,7 @@ The page size has a drawing with all papers in their true proportions, A5, A4 an
 
 ### The PDF editor
 
-The editor shows small copies of all pages at the left. A click on one goes to that page. Drag the edge of this panel to change its width. Click the title to give the new file another name. Ctrl and the mouse wheel zoom, and the button with the arrows changes between the whole page and its full width. The arrow at the top left, a click next to the page or Esc goes back to the files. "Export" at the bottom right makes the new file. With only one file, it waits until you change something. The bar at the top holds the title, the page, the zoom and the tools. Its last button moves the tools to a bar at the bottom, and back. In a narrow window they are always at the bottom. These are the tools:
+The editor shows small copies of all pages at the left. A click on one goes to that page. Drag the edge of this panel to change its width. Click the title to give the new file another name. Ctrl and the mouse wheel zoom, and the button with the arrows changes between the whole page and its full width. The arrow at the top left, a click next to the page or Esc goes back to the files. "Send" at the bottom right makes the new file. With only one file, it waits until you change something. The bar at the top holds the title, the page, the zoom and the tools. Its last button moves the tools to a bar at the bottom, and back. In a narrow window they are always at the bottom. These are the tools:
 
 | Tool | Key | What it does |
 | --- | --- | --- |
@@ -205,7 +205,7 @@ The bar above the files chooses the format, and "Preview and options" opens the 
 | Crop | A frame with eight handles, free or in the shape of the original, 1:1, 4:5, 3:2, 16:9 or 9:16. Straighten turns by up to 45 degrees and leaves no empty corners. Left and Right turn by 90 degrees, Mirror swaps left and right, and Flip swaps top and bottom. |
 | File | The format of the file, PNG, JPG, WebP or AVIF, the quality from 10 to 100, and the longest side in pixels. AVIF needs FFmpeg. |
 
-The tab Crop shows the frame. Drag a side, a corner or the frame itself, then press Enter or open another tab. The mouse wheel zooms here too. Drag outside the frame, or with the middle mouse button, to move the larger picture. You can change the frame again at any time, because the rest of the picture is only hidden until you save.
+The tab Crop shows the frame. Drag a side, a corner or the frame itself, then press Enter or open another tab. The mouse wheel zooms here too. A drag inside the frame moves the frame. Drag outside it, or with the middle mouse button, to move the larger picture. You can change the frame again at any time, because the rest of the picture is only hidden until you save.
 
 With several files, each picture has its own changes. "Use this light and color on all files" in the tab File gives the filter and the sliders of the open picture to the others. The frame and the turns stay with their picture. Ctrl+Z goes back up to 200 steps for each file. Morphite forgets the changes when you close it.
 
@@ -268,7 +268,7 @@ Each sidebar has its own width. Drag its inner edge to change it, and double-cli
 
 "Settings" at the bottom left opens the settings: colors, background (a color, your own image, or see-through with blur), pattern, panel opacity, font, text size, zoom (75 to 200%), shortcuts, what happens after a conversion, and the program for Office files. Start typing there to search for a setting. In General, a small picture of the window shows its parts. Click a part to show or hide it. "Smooth motion" in Appearance turns the movement of buttons and drawings off.
 
-New files go next to the originals. The bar at the bottom of the window is one row. It has the folders after "Save to", the expected size or the result, and the button that starts. The plus button after the folders adds other folders. Click a folder to save there. Drag folders to sort them, and right-click one to open it or delete it from the list. Existing files are never replaced.
+New files go next to the originals. The bar at the bottom of the window is one row. It has the folders after "Save to", the expected size or the result, "Clear", which empties the list, and "Send", which makes the new files. The plus button after the folders adds other folders. Click a folder to save there. Drag folders to sort them, and right-click one to open it or delete it from the list. Existing files are never replaced.
 
 These are the first shortcuts. You can change all of them except the last one in Settings, Shortcuts.
 

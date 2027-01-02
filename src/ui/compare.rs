@@ -308,16 +308,20 @@ fn stage(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect) {
     let y = r.y + r.h - ROW;
     let (mut x, mut end) = (r.x, r.x + r.w);
     // A narrow window has room for the signs only.
-    let names = if r.w > 440.0 || !s.paired() { ["Clear list", "Maximize"] } else { ["", ""] };
-    x += list_button(c, hits, x, y + 2.0, glyph::DELETE, names[0], if s.files.is_empty() { Hit::Modal } else { Hit::ClearFiles }) + 12.0;
+    let names = if r.w > 440.0 || !s.paired() { ["Clear", "Maximize"] } else { ["", ""] };
+    let sound = s.sounds();
+    if s.paired() && !sound {
+        end -= list_width(c, names[1]);
+        list_button(c, hits, end, y + 2.0, glyph::EXPAND, names[1], Hit::Large(true));
+        end -= 6.0;
+    }
+    end -= list_width(c, names[0]);
+    list_button(c, hits, end, y + 2.0, glyph::DELETE, names[0], if s.files.is_empty() { Hit::Modal } else { Hit::ClearFiles });
+    end -= 12.0;
     if !s.paired() {
         return;
     }
-    let sound = s.sounds();
     if !sound {
-        end -= list_width(c, names[1]);
-        list_button(c, hits, end, y + 2.0, glyph::EXPAND, names[1], Hit::Large(true));
-        end -= 12.0;
         // In a narrow window the time, the page and the volume matter more. The mouse wheel still zooms.
         let least = match s.pair_lengths() {
             Some((seconds, _)) if seconds > 0.0 => 800.0,
