@@ -544,6 +544,27 @@ impl<'a> Layer<'a> {
         (0..n - 8).into_par_iter().filter(found).count() < 40
     }
 
+    /// True if a list of recent colors makes the picture smaller. That is so if two pixels share their color and differ only
+    /// in brightness, as in most pictures that come from AVIF.
+    fn known_helps(&self) -> bool {
+        let sizes: Vec<f32> = [0, 3, 6, 9].into_par_iter().map(|bits| self.size_with(bits)).collect();
+        sizes[1..].iter().any(|s| *s < sizes[0] * 0.998)
+    }
+
+    /// About how many bits the picture takes with a list of recent colors and without copies.
+    fn size_with(&self, bits: u32) -> f32 {
+        let known = self.known(bits);
+        let count = |mut all: Vec<u32>, (px, known): (&[u32], &[bool])| {
+            for (p, k) in px.iter().zip(known) {
+                symbols(if *k { Token::Known(place(*p, bits)) } else { Token::Pixel(*p) }, |slot, _, _| all[slot] += 1);
+            }
+            all
+        };
+        let add = |a: Vec<u32>, b: Vec<u32>| a.iter().zip(&b).map(|(a, b)| a + b).collect();
+        let new = || vec![0; slots(bits)];
+        weight(&self.px.par_chunks(1 << 18).zip(known.par_chunks(1 << 18)).fold(new, count).reduce(new, add))
+    }
+
     /// The symbols of each tile, if every pixel stands for itself.
     fn count_pixels(&self) -> Vec<Vec<(u16, u32)>> {
         let side = 1 << self.tile;
@@ -1048,9 +1069,9 @@ fn unmixed(px: &mut [u32], w: usize) -> Vec<u32> {
     px.par_chunks_mut(w * side).map(row).collect::<Vec<_>>().concat()
 }
 
-/// The size of the tiles that share codes. A large picture has larger ones.
-fn tile_size(w: usize, h: usize) -> u32 {
-    (3..9).find(|t| w.div_ceil(1 << t) * h.div_ceil(1 << t) <= 60000).unwrap_or(9)
+/// The size of the tiles that share codes, as a power of 2, from `least` up. A large picture has larger ones.
+fn tile_size(w: usize, h: usize, least: u32) -> u32 {
+    (least..9).find(|t| w.div_ceil(1 << t) * h.div_ceil(1 << t) <= 60000).unwrap_or(9)
 }
 
 /// A picture in the form in which it is written: what stands before it in the file, its pixels, and how many are in a row.
@@ -1159,8 +1180,12 @@ fn file(pixels: &[u8], alpha: bool, (w, h): (usize, usize)) -> Vec<u8> {
     // The first look is not exact, so two that are close are both written.
     let made = forms.into_par_iter().zip(sizes).filter(|f| f.1 <= least * 6 / 5).map(|((head, px, w), _)| {
         let picture = || {
-            let (mut out, layer) = (Bits::default(), Layer::new(&px, w, tile_size(w, h)));
-            if layer.rough() { layer.write_pixels(&mut out) } else { layer.look().write(&mut out, true) }
+            let (mut out, layer) = (Bits::default(), Layer::new(&px, w, tile_size(w, h, 4)));
+            if layer.rough() && !layer.known_helps() {
+                Layer::new(&px, w, tile_size(w, h, 3)).write_pixels(&mut out);
+                return out;
+            }
+            layer.look().write(&mut out, true);
             out
         };
         let (mut out, picture) = rayon::join(head, picture);

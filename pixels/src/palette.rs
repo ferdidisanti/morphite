@@ -3,6 +3,7 @@
 use image::RgbaImage;
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::cmp::Reverse;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::*};
 
 /// Similar colors of a picture, counted together.
@@ -91,7 +92,8 @@ fn middle(buckets: &[Bucket], group: &[usize]) -> [f32; 4] {
 
 /// The colors of a picture with 8 bits per channel and the place of each pixel in that list, if there are at most 256.
 /// Colors that are not solid come first, because PNG stores the transparency only up to the last of them.
-pub fn list(pixels: &[u8], channels: usize) -> Option<(Vec<[u8; 4]>, Vec<u8>)> {
+/// Then light colors come before dark ones. `w` is the width of the picture.
+pub fn list(pixels: &[u8], channels: usize, w: usize) -> Option<(Vec<[u8; 4]>, Vec<u8>)> {
     let color = |p: &[u8]| match *p {
         [v] => [v, v, v, 255],
         [v, a] => [v, v, v, a],
@@ -117,14 +119,121 @@ pub fn list(pixels: &[u8], channels: usize) -> Option<(Vec<[u8; 4]>, Vec<u8>)> {
         (a.len() <= 256).then_some(a)
     })?;
     let mut colors: Vec<_> = found.into_iter().collect();
-    colors.sort_by_key(|c| (c[3] == 255, c[0] as u32 * 2 + c[1] as u32 * 4 + c[2] as u32, *c));
+    colors.sort_by_key(|c| (c[3] == 255, Reverse(c[0] as u32 * 299 + c[1] as u32 * 587 + c[2] as u32 * 114), *c));
+    // The most common color at the sides gets number 0, which is also the byte before each row.
+    let mut sides: FxHashMap<_, usize> = FxHashMap::default();
+    for row in pixels.chunks_exact(w * channels) {
+        *sides.entry(color(&row[..channels])).or_default() += 1;
+        *sides.entry(color(&row[(w - 1) * channels..])).or_default() += 1;
+    }
+    let first = colors.iter().position(|c| sides.get(c) == sides.values().max()).unwrap_or(0);
+    if colors[first][3] < 255 || colors[0][3] == 255 {
+        colors[..=first].rotate_right(1);
+    }
     let place: FxHashMap<_, _> = colors.iter().enumerate().map(|(i, c)| (*c, i as u8)).collect();
-    Some((colors, pixels.par_chunks_exact(channels).map(|p| place[&color(p)]).collect()))
+    let mut places = vec![0; pixels.len() / channels];
+    places.par_chunks_mut(1 << 16).zip(pixels.par_chunks(part)).for_each(|(places, part)| {
+        let mut last = (&part[..channels], place[&color(&part[..channels])]);
+        for (to, p) in places.iter_mut().zip(part.chunks_exact(channels)) {
+            if p != last.0 {
+                last = (p, place[&color(p)]);
+            }
+            *to = last.1;
+        }
+    });
+    Some((colors, places))
+}
+
+/// The same list in an order that puts colors next to each other if their pixels touch often. Such pixels then have
+/// close numbers, and the file gets smaller. The most common color is the first one. `w` is the width of the picture, and `far` is how far apart
+/// two colors can be that change places at the end.
+pub fn neighbors(colors: &[[u8; 4]], places: &[u8], w: usize, far: usize) -> (Vec<[u8; 4]>, Vec<u8>) {
+    let n = colors.len();
+    let rows = (1 << 18) / w + 1;
+    // How often two colors touch, to the side and below.
+    let mut touch = (0..places.len().div_ceil(w * rows))
+        .into_par_iter()
+        .map(|part| {
+            let from = part * rows * w;
+            let own = &places[from..places.len().min(from + rows * w)];
+            let mut touch = vec![0u32; n * n];
+            own.chunks(w).for_each(|row| row.windows(2).for_each(|p| touch[p[0] as usize * n + p[1] as usize] += 1));
+            let below = &places[(from + w).min(places.len())..];
+            own.iter().zip(below).for_each(|(a, b)| touch[*a as usize * n + *b as usize] += 1);
+            touch
+        })
+        .reduce(|| vec![0; n * n], |mut a, b| {
+            a.iter_mut().zip(b).for_each(|(a, b)| *a += b);
+            a
+        });
+    for a in 0..n {
+        for b in 0..=a {
+            let both = touch[a * n + b] + touch[b * n + a];
+            (touch[a * n + b], touch[b * n + a]) = (both, both);
+        }
+    }
+    let of = |a: usize, b: usize| touch[a * n + b] as i64;
+    // The next color is the one that touches the list most. It goes to the place that adds the least distance.
+    let mut left: Vec<(usize, i64)> = (0..n).map(|i| (i, (0..n).filter(|j| *j != i).map(|j| of(i, j)).max().unwrap_or(0))).collect();
+    let mut order: Vec<usize> = vec![];
+    while let Some(at) = (0..left.len()).max_by_key(|i| (left[*i].1, Reverse(left[*i].0))) {
+        let new = left.swap_remove(at).0;
+        if order.is_empty() {
+            left.iter_mut().for_each(|l| l.1 = 0);
+        }
+        let (mut best, mut cross) = ((i64::MAX, 0), 0);
+        for place in 0..=order.len() {
+            let steps = |i: usize| if i < place { place - i } else { i + 1 - place } as i64;
+            let cost = cross + order.iter().enumerate().map(|(i, c)| of(new, *c) * steps(i)).sum::<i64>();
+            if cost < best.0 {
+                best = (cost, place);
+            }
+            if let Some(moved) = order.get(place) {
+                cross += order[place + 1..].iter().map(|c| of(*moved, *c)).sum::<i64>();
+                cross -= order[..place].iter().map(|c| of(*moved, *c)).sum::<i64>();
+            }
+        }
+        order.insert(best.1, new);
+        left.iter_mut().for_each(|l| l.1 += of(new, l.0));
+    }
+    // Two colors change places if that makes the distances shorter.
+    for _ in 0..20 {
+        let mut changed = 0;
+        for a in 0..n {
+            for b in a + 1..n.min(a + 1 + far) {
+                let (one, two) = (order[a], order[b]);
+                let more = |(i, c): (usize, &usize)| {
+                    if i == a || i == b { 0 } else { (of(one, *c) - of(two, *c)) * (b.abs_diff(i) as i64 - a.abs_diff(i) as i64) }
+                };
+                if order.iter().enumerate().map(more).sum::<i64>() < 0 {
+                    order.swap(a, b);
+                    changed += 1;
+                }
+            }
+        }
+        if changed < 2 {
+            break;
+        }
+    }
+    let common = (0..n).max_by_key(|a| (0..n).map(|b| of(*a, b)).sum::<i64>()).unwrap_or(0);
+    let at = order.iter().position(|c| *c == common).unwrap_or(0);
+    if at >= n / 2 {
+        order.reverse();
+        order.rotate_left(n - 1 - at);
+    } else {
+        order.rotate_left(at);
+    }
+    // Colors that are not solid stay first.
+    order.sort_by_key(|c| colors[*c][3] == 255);
+    let mut to = [0u8; 256];
+    order.iter().enumerate().for_each(|(i, c)| to[*c] = i as u8);
+    (order.iter().map(|c| colors[*c]).collect(), places.par_iter().map(|p| to[*p as usize]).collect())
 }
 
 /// Keeps at most `colors` colors, from 2 to 256. Small errors go to the pixels next to them, so that soft areas stay soft.
 /// `spread` is how much of each error moves on, from 0 to 1. Less of it makes a smaller file with harder steps.
-pub fn reduce(img: &mut RgbaImage, colors: usize, spread: f32) {
+/// `exact` finds the nearest color for each pixel. Without it, all pixels that are alike get the color of the first of them.
+pub fn reduce(img: &mut RgbaImage, colors: usize, spread: f32, exact: bool) {
     let count = |part: &mut [u8]| {
         let mut found: FxHashMap<u32, Bucket> = FxHashMap::default();
         for p in part.as_chunks_mut::<4>().0 {
@@ -154,7 +263,7 @@ pub fn reduce(img: &mut RgbaImage, colors: usize, spread: f32) {
     buckets.sort_unstable_by_key(|b| b.0);
     let buckets: Vec<Bucket> = buckets.into_iter().map(|b| b.1).collect();
     let mut palette = split(&buckets, colors);
-    for _ in 0..12 {
+    for _ in 0..if exact { 12 } else { 3 } {
         let mut groups = vec![vec![]; palette.len()];
         let places: Vec<usize> = buckets.par_iter().map(|b| nearest(&palette, b.mean())).collect();
         places.into_iter().enumerate().for_each(|(i, place)| groups[place].push(i));
@@ -177,7 +286,34 @@ pub fn reduce(img: &mut RgbaImage, colors: usize, spread: f32) {
         .map(|[r, g, b, a]| [r, g, b, if a > 250.0 { 255.0 } else if a < 4.0 { 0.0 } else { a }])
         .collect();
 
-    paint(img, &palette, spread);
+    if exact { paint(img, &palette, spread) } else { paint_alike(img, &palette, spread) }
+}
+
+/// Gives each pixel a color of the palette, one row after the other. Similar pixels get the color of the first of them.
+fn paint_alike(img: &mut RgbaImage, palette: &[[f32; 4]], spread: f32) {
+    let w = img.width() as usize;
+    let mut known: FxHashMap<u32, u8> = FxHashMap::default();
+    let (mut now, mut below) = (vec![[0f32; 3]; w + 2], vec![[0f32; 3]; w + 2]);
+    for row in img.chunks_exact_mut(w * 4) {
+        for (x, p) in row.as_chunks_mut::<4>().0.iter_mut().enumerate().filter(|p| p.1[3] > 0) {
+            let mut want = p.map(f32::from);
+            for c in 0..3 {
+                want[c] = (want[c] + now[x + 1][c].clamp(-24.0, 24.0)).clamp(0.0, 255.0);
+            }
+            let i = *known.entry(key(want.map(|v| v as u8))).or_insert_with(|| nearest(palette, want) as u8);
+            let got = palette[i as usize];
+            for c in 0..3 {
+                let off = (want[c] - got[c]) * spread / 16.0;
+                now[x + 2][c] += off * 7.0;
+                below[x][c] += off * 3.0;
+                below[x + 1][c] += off * 5.0;
+                below[x + 2][c] += off;
+            }
+            *p = got.map(|v| v as u8);
+        }
+        std::mem::swap(&mut now, &mut below);
+        below.fill([0.0; 3]);
+    }
 }
 
 /// The colors of the palette that can be the nearest one for any color with this key.
@@ -267,7 +403,7 @@ mod tests {
             _ => Rgba([x as u8, y as u8 * 2, (x + y) as u8, 255]),
         });
         let before = img.clone();
-        reduce(&mut img, 64, 0.85);
+        reduce(&mut img, 64, 0.85, true);
         assert!((32..=65).contains(&colors(&img)), "{}", colors(&img));
         assert!((0..60).all(|x| img.get_pixel(x, 50).0 == [254, 254, 251, 255]));
         assert_eq!(img.get_pixel(70, 5)[3], 0);
@@ -279,7 +415,7 @@ mod tests {
     fn a_drawing_with_few_colors_does_not_change() {
         let mut img = RgbaImage::from_fn(64, 64, |x, _| Rgba([x as u8 * 4, 10, 10, 255]));
         let before = img.clone();
-        reduce(&mut img, 64, 0.85);
+        reduce(&mut img, 64, 0.85, true);
         assert!(img == before);
     }
 }

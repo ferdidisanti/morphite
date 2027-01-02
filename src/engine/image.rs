@@ -211,14 +211,29 @@ pub fn header(path: &Path) -> Option<(u32, u32, u16, Option<Vec<u8>>)> {
     files::header(path).ok().or_else(windows_codec)
 }
 
-/// The bits per channel of an AVIF or HEIC picture. Windows does not tell them.
-fn depth(path: &Path) -> Option<u16> {
+/// The number of pixels, without opening the picture with a Windows codec.
+pub fn pixels(path: &Path) -> Option<usize> {
+    if let Ok((w, h, ..)) = files::header(path) {
+        return Some(w as usize * h as usize);
+    }
+    // The name of the box and its version come before the width and the height. A picture can have several parts.
+    let start = start_of_heif(path)?;
+    let size = |at: usize| Some(u32::from_be_bytes(start.get(at..at + 4)?.try_into().ok()?) as usize);
+    let boxes = start.windows(4).enumerate().filter(|(_, name)| *name == b"ispe");
+    boxes.filter_map(|(at, _)| size(at + 8)?.checked_mul(size(at + 12)?)).max()
+}
+
+/// The first bytes of an AVIF or HEIC picture.
+fn start_of_heif(path: &Path) -> Option<Vec<u8>> {
     use std::io::Read;
     let mut start = vec![];
     std::fs::File::open(path).ok()?.take(1 << 18).read_to_end(&mut start).ok()?;
-    if start.get(4..8)? != b"ftyp" {
-        return None;
-    }
+    (start.get(4..8)? == b"ftyp").then_some(start)
+}
+
+/// The bits per channel of an AVIF or HEIC picture. Windows does not tell them.
+fn depth(path: &Path) -> Option<u16> {
+    let start = start_of_heif(path)?;
     // The name of the box, its version, the number of channels, and the bits of each one.
     let at = start.windows(4).position(|w| w == b"pixi")?;
     start.get(at + 9).map(|b| *b as u16).filter(|b| (1..=16).contains(b))
@@ -499,7 +514,16 @@ fn save_as(job: &Job, pic: &mut Pic, out: &Path, quality: u32) -> Res<()> {
         let img = to_8bit(img, false);
         let (size, has_alpha) = ((img.width(), img.height()), img.color().has_alpha());
         let bytes = webp::write(&super::pool(job.settings), img.as_bytes(), has_alpha, (size.0 as usize, size.1 as usize));
-        return std::fs::write(out, bytes).and_then(|_| finish_webp(out, pic, size, has_alpha)).map_err(err("Cannot write the image"));
+        std::fs::write(out, &bytes).map_err(err("Cannot write the image"))?;
+        // The other writer is slower, and better only in small pictures and in simple drawings.
+        let count = size.0 as usize * size.1 as usize;
+        if engines().ffmpeg && (count < 300_000 || bytes.len() < count / 10) {
+            let raw = job.temp(&format!("{}.raw", out.file_stem().unwrap_or_default().to_string_lossy()));
+            std::fs::write(&raw, img.as_bytes()).map_err(err("Cannot write the image"))?;
+            media::smaller_webp(job, media::raw_input(&raw, size, has_alpha), out)?;
+            let _ = std::fs::remove_file(&raw);
+        }
+        return finish_webp(out, pic, size, has_alpha).map_err(err("Cannot write the image"));
     }
     if to == "avif" || to == "webp" {
         let raw = job.temp(&format!("{}.raw", out.file_stem().unwrap_or_default().to_string_lossy()));
@@ -512,13 +536,9 @@ fn save_as(job: &Job, pic: &mut Pic, out: &Path, quality: u32) -> Res<()> {
             media::still_webp(job, input, has_alpha, quality, out)?;
             return finish_webp(out, pic, size, has_alpha).map_err(err("Cannot write the image"));
         }
-        // Drawings have many pixels in a row with the same color.
-        let step = if has_alpha { 4 } else { 3 };
-        let count = size.0 as usize * size.1 as usize;
-        let more = count > 4_000_000 || paint::repeats(img.as_bytes(), step) * 3 > count;
         drop(img);
         let quality = if job.shrinks() { media::smaller(quality) } else { quality };
-        return media::still_avif(job, input, has_alpha, quality, more, out);
+        return media::still_avif(job, input, has_alpha, quality, size.0 as usize * size.1 as usize, out);
     }
 
     if to == "jpg" {
@@ -526,15 +546,19 @@ fn save_as(job: &Job, pic: &mut Pic, out: &Path, quality: u32) -> Res<()> {
     }
     let img = if to == "png" && quality < 100 && job.shrinks() {
         let mut few = to_8bit(img, false).into_rgba8();
-        super::pool(job.settings).install(|| palette::reduce(&mut few, media::color_count(quality) as usize, media::color_spread(quality)));
-        few.into()
+        let (colors, spread) = (media::color_count(quality) as usize, media::color_spread(quality));
+        // The same color for all similar pixels is a little less exact, but smaller in some drawings.
+        let mut simple = few.clone();
+        super::pool(job.settings).install(|| rayon::join(|| palette::reduce(&mut few, colors, spread, true), || palette::reduce(&mut simple, colors, spread, false)));
+        let [a, b] = [few, simple].map(|p| small_png(job, p.into(), pic));
+        return std::fs::write(out, if b.len() < a.len() { b } else { a }).map_err(err("Cannot write the image"));
     } else {
         img
     };
     if to == "png"
         && img.color().bytes_per_pixel() / img.color().channel_count() < 4
     {
-        let bytes = super::pool(job.settings).install(|| small_png(job, img, pic));
+        let bytes = small_png(job, img, pic);
         return std::fs::write(out, bytes).map_err(err("Cannot write the image"));
     }
     let mut w = BufWriter::with_capacity(1 << 18, File::create(out).map_err(err("Cannot write the image"))?);
@@ -595,24 +619,35 @@ fn small_png(job: &Job, img: DynamicImage, pic: &Pic) -> Vec<u8> {
     let mut channels = img.color().channel_count() as usize;
     let mut deep = img.color().bytes_per_pixel() as usize / channels;
     let mut pixels = img.into_bytes();
-    if deep == 2 && pixels.par_chunks_exact(2).all(|v| v[0] == v[1]) {
-        pixels = pixels.par_chunks_exact(2).map(|v| v[0]).collect();
-        deep = 1;
-    } else if deep == 2 {
-        // PNG stores the high byte first.
-        pixels.par_chunks_exact_mut(2).for_each(|v| v.swap(0, 1));
-    }
-    let solid = || pixels.par_chunks_exact(channels * deep).all(|p| p[(channels - 1) * deep..].iter().all(|v| *v == 255));
-    if channels % 2 == 0 && if channels * deep == 4 { paint::is_solid(&pixels) } else { solid() } {
-        pixels = paint::keep(&pixels, channels * deep, (channels - 1) * deep);
-        channels -= 1;
-    }
-    // A color profile belongs to color pixels.
-    if channels == 3 && pic.icc.is_none() && paint::is_gray(&pixels, deep) {
-        pixels = paint::keep(&pixels, 3 * deep, deep);
-        channels = 1;
-    }
-    let whole = |kind: u8, bits: usize, colors: &[[u8; 4]], pixels: &[u8]| {
+    // Only short steps go to the shared threads. A thread that waits there takes other work, and a whole picture would hold it up.
+    let pool = super::pool(job.settings);
+    (pixels, channels, deep) = pool.install(|| {
+        if deep == 2 && pixels.par_chunks_exact(2).all(|v| v[0] == v[1]) {
+            pixels = pixels.par_chunks_exact(2).map(|v| v[0]).collect();
+            deep = 1;
+        } else if deep == 2 {
+            // PNG stores the high byte first.
+            pixels.par_chunks_exact_mut(2).for_each(|v| v.swap(0, 1));
+        }
+        let solid = || pixels.par_chunks_exact(channels * deep).all(|p| p[(channels - 1) * deep..].iter().all(|v| *v == 255));
+        if channels % 2 == 0 && if channels * deep == 4 { paint::is_solid(&pixels) } else { solid() } {
+            pixels = paint::keep(&pixels, channels * deep, (channels - 1) * deep);
+            channels -= 1;
+        }
+        // A color profile belongs to color pixels.
+        if channels == 3 && pic.icc.is_none() && paint::is_gray(&pixels, deep) {
+            pixels = paint::keep(&pixels, 3 * deep, deep);
+            channels = 1;
+        }
+        (pixels, channels, deep)
+    });
+    // The filtered rows of one form of the picture. A large picture gets one try only.
+    let form = |kind: u8, bits: usize, pixels: &[u8]| {
+        let most = if job.shrinks() { 3 } else if pixels.len() < 3 << 19 { 2 } else { 1 };
+        let samples = match kind { 2 => 3, 4 => 2, 6 => 4, _ => 1 };
+        pool.install(|| pack::best_rows(pixels, (w * samples * bits).div_ceil(8), (samples * bits).div_ceil(8), kind == 3, most))
+    };
+    let whole = |kind: u8, bits: usize, colors: &[[u8; 4]], (quick, rows): &(usize, Vec<u8>)| {
         let mut out = pack::PNG.to_vec();
         let head = [&(w as u32).to_be_bytes()[..], &(h as u32).to_be_bytes(), &[bits as u8, kind, 0, 0, 0]].concat();
         pack::png_chunk(&mut out, b"IHDR", &head);
@@ -629,35 +664,68 @@ fn small_png(job: &Job, img: DynamicImage, pic: &Pic) -> Vec<u8> {
         if let Some(exif) = &pic.exif {
             pack::png_chunk(&mut out, b"eXIf", exif);
         }
-        let samples = match kind { 2 => 3, 4 => 2, 6 => 4, _ => 1 };
-        let stride = (w * samples * bits).div_ceil(8);
-        let rows = pack::filter_rows(pixels, stride, (samples * bits).div_ceil(8));
-        // The strongest compression is for files that the user wants small, and for small pictures.
-        // It takes ten times as long, and drawings gain little.
-        let level = if job.shrinks() || rows.len() < 4 << 20 { 12 } else if pack::is_mostly(3, &rows, stride) { 11 } else { 9 };
-        pack::png_chunk(&mut out, b"IDAT", &pack::zlib(&rows, level));
+        // The highest level does not always give the smallest file, so a file that the user wants small gets several.
+        // Others do too if few of their bytes repeat, which the quick test shows. Level 9 is often better for them.
+        // Level 11 pays off for palettes and for long data, which is cut into pieces.
+        let long = rows.len() > 9 << 19;
+        let levels: &[i32] = if job.shrinks() {
+            &[9, 10, 11, 12]
+        } else if deep == 2 {
+            &[9, 10, 11]
+        } else {
+            match (long || kind == 3, kind != 3 && *quick > rows.len() / 100 * 54) {
+                (false, false) => &[10],
+                (false, true) => &[9, 10],
+                (true, true) => &[9, 11],
+                (true, false) => &[11],
+            }
+        };
+        let mut packed = pack::zlib_in(&pool, rows, levels, !long || deep == 2 && rows.len() < 32 << 20);
+        // A drawing that gets this small takes little time, so all levels get a try.
+        if !job.shrinks() && packed.len() < rows.len() / 30 {
+            packed = pack::zlib_in(&pool, rows, &[9, 10, 11, 12], false);
+        }
+        pack::png_chunk(&mut out, b"IDAT", &packed);
         pack::png_chunk(&mut out, b"IEND", &[]);
         out
     };
-    let plain = || whole([0, 4, 2, 6][channels - 1], deep * 8, &[], &pixels);
-    let small = |a: Vec<u8>, b: Vec<u8>| if b.len() < a.len() { b } else { a };
     // A palette holds colors, so gray pixels with their own profile keep their form.
-    let few = (deep == 1 && !(channels < 3 && pic.icc.is_some())).then(|| palette::list(&pixels, channels)).flatten();
-    let Some((colors, places)) = few else { return plain() };
-    let mut best = whole(3, 8, &colors, &places);
-    // Small pictures can be smaller without a palette, and fewer bits are not always better.
-    if channels == 1 || w * h < 1 << 16 {
-        best = small(plain(), best);
+    let few = (deep == 1 && !(channels < 3 && pic.icc.is_some())).then(|| pool.install(|| palette::list(&pixels, channels, w))).flatten();
+    let smallest = |(kind, bits, tries): &(u8, usize, Vec<(usize, Vec<u8>)>), colors: &[[u8; 4]]| {
+        tries.iter().map(|rows| whole(*kind, *bits, colors, rows)).min_by_key(Vec::len).unwrap_or_default()
+    };
+    let plain = || ([0, 4, 2, 6][channels - 1], deep * 8, form([0, 4, 2, 6][channels - 1], deep * 8, &pixels));
+    let Some((colors, places)) = few else { return smallest(&plain(), &[]) };
+    let small = job.shrinks() || w * h < 1 << 16;
+    let mut lists = vec![(colors, places)];
+    if lists[0].0.len() > 2 {
+        let other = pool.install(|| palette::neighbors(&lists[0].0, &lists[0].1, w, if small { 50 } else { 1 }));
+        // Only a picture that the user wants small, or a very small one, gets the full test of both orders.
+        if small { lists.push(other) } else { lists = vec![other] }
     }
-    if colors.len() <= 16 {
-        let bits = match colors.len() { 0..=2 => 1, 3..=4 => 2, _ => 4 };
-        let joined: Vec<u8> = places
-            .par_chunks(w)
-            .flat_map_iter(|row| row.chunks(8 / bits).map(|p| p.iter().enumerate().fold(0, |byte, (i, v)| byte | v << (8 - bits * (i + 1)))))
-            .collect();
-        best = small(best, whole(3, bits, &colors, &joined));
-    }
-    best
+    let made = lists.iter().enumerate().map(|(i, (colors, places))| {
+        let mut forms = vec![(3, 8, form(3, 8, places))];
+        // Small pictures can be smaller without a palette, and fewer bits are not always better.
+        if i == 0 && (channels == 1 || w * h < 1 << 16) {
+            forms.push(plain());
+        }
+        if colors.len() <= 16 {
+            let bits = match colors.len() { 0..=2 => 1, 3..=4 => 2, _ => 4 };
+            let joined: Vec<u8> = places
+                .chunks(w)
+                .flat_map(|row| row.chunks(8 / bits).map(|p| p.iter().enumerate().fold(0, |byte, (i, v)| byte | v << (8 - bits * (i + 1)))))
+                .collect();
+            forms.push((3, bits, form(3, bits, &joined)));
+        }
+        // A quick test finds the best form.
+        if !small && forms.len() > 1 {
+            let sizes: Vec<usize> = forms.iter().map(|f| pool.install(|| pack::deflate(&f.2[0].1, 5)).len()).collect();
+            let best = (0..forms.len()).min_by_key(|i| sizes[*i]).unwrap_or(0);
+            forms = vec![forms.swap_remove(best)];
+        }
+        forms.iter().map(|f| smallest(f, colors)).min_by_key(Vec::len).unwrap_or_default()
+    });
+    made.min_by_key(Vec::len).unwrap_or_default()
 }
 
 /// The size in points of the page that a picture becomes, or nothing if it becomes several pages or its size is unknown.

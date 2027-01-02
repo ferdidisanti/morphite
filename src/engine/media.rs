@@ -228,7 +228,43 @@ fn shortest(side: u32) -> String {
     format!("scale='if(gt(iw,ih),-2,min(iw,{side}))':'if(gt(iw,ih),min(ih,{side}),-2)':flags=lanczos")
 }
 
+/// An MPG is made in two ways at the same time, and the smaller one stays.
 fn run(job: &Job, seconds: f64, args: &[String], out: &Path) -> Res<()> {
+    match plain_mpeg(args) {
+        Some(plain) => smaller_of(job, seconds, [args, &plain], out),
+        None => run_one(job, seconds, args, out),
+    }
+}
+
+/// The options of an MPG without the extra work on each block. That is smaller for some videos.
+fn plain_mpeg(args: &[String]) -> Option<Vec<String>> {
+    let at = args.iter().position(|a| a.starts_with("-mbd"))?;
+    let q = args.iter().position(|a| a.starts_with("-q"))?;
+    let steps = (args.get(q + 1)?.parse::<f32>().ok()? / FINER).round();
+    let mut plain = args.to_vec();
+    plain[q + 1] = format!("{steps:.0}");
+    plain.drain(at..at + 4);
+    Some(plain)
+}
+
+/// Runs FFmpeg with both lists of options at the same time, and keeps the smaller file.
+fn smaller_of(job: &Job, seconds: f64, [first, second]: [&[String]; 2], out: &Path) -> Res<()> {
+    let other = job.temp(&format!("other-{}", out.file_name().unwrap_or_default().to_string_lossy()));
+    let quiet = Job { stem: job.stem.clone(), work: job.work.clone(), progress: &|_| {}, ..*job };
+    let (a, b) = std::thread::scope(|scope| {
+        let b = scope.spawn(|| run_one(&quiet, seconds, second, &other));
+        (run_one(job, seconds, first, out), b.join().unwrap_or_else(|_| Err("FFmpeg failed".into())))
+    });
+    let size = |p: &Path| std::fs::metadata(p).map_or(u64::MAX, |m| m.len());
+    let better = b.is_ok() && (a.is_err() || size(&other) < size(out));
+    if better {
+        std::fs::rename(&other, out).or_else(|_| std::fs::copy(&other, out).map(|_| ())).map_err(super::err("Cannot write the file"))?;
+    }
+    let _ = std::fs::remove_file(&other);
+    if better { Ok(()) } else { a }
+}
+
+fn run_one(job: &Job, seconds: f64, args: &[String], out: &Path) -> Res<()> {
     let ffmpeg = process::ffmpeg().ok_or("FFmpeg is missing")?;
     let mut cmd = process::command(ffmpeg);
     cmd.args(["-hide_banner", "-v", "error", "-nostats", "-progress", "pipe:1", "-y"]);
@@ -394,6 +430,9 @@ enum Rate {
     Bits(u64),
 }
 
+/// The extra work on each block of an MPG takes away some detail, so its steps are finer by this much.
+const FINER: f32 = 0.82;
+
 /// The rate options for an encoder, as `option, value, option, value`.
 fn rate_options(encoder: &str, rate: Rate) -> Vec<String> {
     let q = match rate {
@@ -411,8 +450,7 @@ fn rate_options(encoder: &str, rate: Rate) -> Vec<String> {
         "libvpx-vp9" => [scaled("-crf", 12.0, 0.4), strings(&["-b", "0"])].concat(),
         "libaom-av1" => [scaled("-crf", 14.0, 0.45), strings(&["-b", "0"])].concat(),
         "wmv2" => scaled("-q", 2.0, 0.25),
-        // The work on each block takes away some detail, so the steps are finer.
-        "mpeg2video" => [vec!["-q".into(), format!("{:.2}", (2.0 + q * 0.25) * 0.82)], strings(&["-maxrate", "80M", "-bufsize", "16M"])].concat(),
+        "mpeg2video" => [vec!["-q".into(), format!("{:.2}", (2.0 + q * 0.25).round() * FINER)], strings(&["-maxrate", "80M", "-bufsize", "16M"])].concat(),
         "libtheora" => scaled("-q", 10.0, -0.1),
         _ => scaled("-crf", 12.0, 0.3),
     }
@@ -448,7 +486,7 @@ fn video_default(container: &str, line: &str, deep: bool, hevc: bool) -> Vec<&'s
             };
             vec![
                 "libvpx-vp9", "-deadline", "good", "-cpu-used", "4", "-row-mt", "1",
-                "-tile-columns", "2", "-frame-parallel", "0", "-pix_fmt", pix,
+                "-tile-columns", "2", "-pix_fmt", pix,
             ]
         }
         "wmv" => vec!["wmv2", "-pix_fmt", "yuv420p"],
@@ -971,7 +1009,7 @@ pub fn animation(job: &Job) -> Res<Option<String>> {
             }
             _ => {
                 let split = avif_split(quality).replace("[0:v]", &format!("[0:v]{scale}"));
-                [strings(&["-filter_complex", &split, "-map", "[c]", "-map", "[a]"]), avif_options(quality, "6", "1x2")].concat()
+                [strings(&["-filter_complex", &split, "-map", "[c]", "-map", "[a]"]), avif_options(quality, "6", None)].concat()
             }
         });
         a.extend(strings(&["-fps_mode", "passthrough"]));
@@ -1022,15 +1060,30 @@ fn avif_split(quality: u32) -> String {
 }
 
 /// Quality 100 is lossless.
-/// `tiles` are the parts that are made at the same time.
-fn avif_options(quality: u32, speed: &str, tiles: &str) -> Vec<String> {
-    let mut v = strings(&["-c:v", "libaom-av1", "-cpu-used", speed, "-tiles", tiles, "-row-mt", "1"]);
+/// `tiles` are the parts that are made at the same time. They cost a few bytes.
+fn avif_options(quality: u32, speed: &str, tiles: Option<&str>) -> Vec<String> {
+    let mut v = strings(&["-c:v", "libaom-av1", "-cpu-used", speed, "-row-mt", "1"]);
+    v.extend(tiles.into_iter().flat_map(|t| strings(&["-tiles", t])));
     if quality >= 100 {
         v.extend(strings(&["-aom-params", "lossless=1"]));
     } else {
         v.extend(["-crf".into(), ((100 - quality) * 60 / 100 + 4).to_string(), "-b:v".into(), "0".into()]);
     }
     v
+}
+
+/// Makes a lossless WebP with FFmpeg, and puts it in place of the one at `out` if it is smaller.
+pub fn smaller_webp(job: &Job, mut a: Vec<String>, out: &Path) -> Res<()> {
+    let other = job.temp(&format!("other-{}", out.file_name().unwrap_or_default().to_string_lossy()));
+    a.extend(strings(&["-c:v", "libwebp", "-lossless", "1", "-compression_level", "4", "-pix_fmt", "bgra", "-frames:v", "1"]));
+    let made = run(job, 0.0, &a, &other);
+    job.check()?;
+    let size = |p: &Path| std::fs::metadata(p).map_or(u64::MAX, |m| m.len());
+    if made.is_ok() && size(&other) < size(out) {
+        std::fs::copy(&other, out).map_err(super::err("Cannot write the image"))?;
+    }
+    let _ = std::fs::remove_file(&other);
+    Ok(())
 }
 
 /// Encodes one picture as WebP with a quality below 100.
@@ -1041,19 +1094,25 @@ pub fn still_webp(job: &Job, mut a: Vec<String>, has_alpha: bool, quality: u32, 
 }
 
 /// Encodes one picture as AVIF. `more` is for large pictures and drawings. They get more work, in more parts at the same time.
-pub fn still_avif(job: &Job, mut a: Vec<String>, has_alpha: bool, quality: u32, more: bool, out: &Path) -> Res<()> {
+pub fn still_avif(job: &Job, mut a: Vec<String>, has_alpha: bool, quality: u32, count: usize, out: &Path) -> Res<()> {
     if has_alpha {
         a.extend(strings(&["-filter_complex", &avif_split(quality), "-map", "[c]", "-map", "[a]"]));
     } else {
         a.extend(strings(&["-vf", &format!("format={}", avif_colors(quality))]));
     }
-    let (speed, tiles) = if more { ("5", "4x4") } else { ("6", "2x2") };
-    a.extend(avif_options(quality, speed, tiles));
-    a.extend(strings(&["-still-picture", "1", "-frames:v", "1"]));
-    if has_alpha {
-        a.extend(strings(&["-frames:v:1", "1"]));
-    }
-    run(job, 0.0, &a, out)
+    let with = |speed: &str, tiles: Option<&str>| {
+        let mut a = [&a[..], &avif_options(quality, speed, tiles), &strings(&["-still-picture", "1", "-frames:v", "1"])].concat();
+        if has_alpha {
+            a.extend(strings(&["-frames:v:1", "1"]));
+        }
+        a
+    };
+    // Without loss, the slower search saves a third in photos. In some small pictures and drawings it loses.
+    let better = match quality {
+        100.. => with("4", Some(if count > 1_000_000 { "4x4" } else { "2x2" })),
+        _ => with("5", Some("2x2")),
+    };
+    smaller_of(job, 0.0, [&better, &with("6", None)], out)
 }
 
 #[cfg(test)]

@@ -382,7 +382,7 @@ impl<W: Write> Writer<W> {
 
 /// The strongest level takes too long for a large input.
 fn strength(length: usize) -> i32 {
-    if length < 1 << 18 { 12 } else if length < 16 << 20 { 9 } else { 7 }
+    if length < 1 << 18 { 12 } else if length < 6 << 20 { 11 } else { 9 }
 }
 
 /// The pixels of a picture or of its mask, with 1 or 2 bytes for each value.
@@ -423,7 +423,7 @@ impl<'a> Plane<'a> {
             Cow::Owned(pack_bits(&places, width, small))
         } else {
             let step = self.channels * self.bytes;
-            let rows = pack::filter_rows(&self.pixels, width * step, step);
+            let rows = pack::best_rows(&self.pixels, width * step, step, false, 1).remove(0).1;
             // Drawings can be smaller without a filter.
             if pack::is_mostly(0, &rows, width * step) {
                 Cow::Borrowed(&self.pixels[..])
@@ -433,7 +433,8 @@ impl<'a> Plane<'a> {
             }
         };
         let form = format!("/BitsPerComponent {bits} /ColorSpace {space} /Filter /FlateDecode{parameters}");
-        (form, pack::zlib(&data, strength(data.len())))
+        // Values with 2 bytes need a stronger level.
+        (form, pack::zlib(&data, strength(data.len()).max(if self.bytes == 2 { 10 } else { 0 })))
     }
 }
 
