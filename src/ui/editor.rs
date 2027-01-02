@@ -2050,15 +2050,54 @@ pub fn zoom_fit(c: &mut Canvas, s: &State, hits: &mut Hits, right: f32, y: f32) 
     zoom(c, s, hits, fit.x - 4.0, y);
 }
 
-/// The width and the height of the picture, if they fit into `room`. Returns the width with the space next to it.
-pub fn pixels(c: &mut Canvas, s: &State, right: f32, y: f32, room: f32) -> f32 {
-    let Some(text) = s.pixels() else { return 0.0 };
-    let w = c.measure(&text, Regular, 12.5) + 2.0;
-    if w + 14.0 > room {
-        return 0.0;
+/// The format, the width and the height, and the size of the file, with a line between them. A narrow bar leaves out what
+/// matters less. Returns the width with the space next to it.
+pub fn summary(c: &mut Canvas, s: &State, x: f32, y: f32, room: f32) -> f32 {
+    const SIGN: f32 = 21.0;
+    const BETWEEN: f32 = 21.0;
+    const SIGNS: [Option<char>; 3] = [None, Some('\u{E799}'), Some('\u{E74E}')];
+    for (both, first, last) in [(true, 0, 3), (false, 0, 3), (false, 1, 3), (false, 1, 2)] {
+        let parts: Vec<_> = s.summary(both).into_iter().zip(SIGNS).take(last).skip(first).filter_map(|(text, sign)| Some((text?, sign))).collect();
+        let wide: Vec<f32> = parts.iter().map(|(text, sign)| c.measure(text, Regular, 12.5) + 2.0 + if sign.is_some() { SIGN } else { 0.0 }).collect();
+        let all = wide.iter().sum::<f32>() + BETWEEN * wide.len().saturating_sub(1) as f32;
+        if parts.is_empty() || all + 16.0 > room {
+            continue;
+        }
+        let mut at = x;
+        for (i, ((text, sign), w)) in parts.iter().zip(wide).enumerate() {
+            if i > 0 {
+                c.fill(rect(at + BETWEEN / 2.0 - 1.0, y + 10.0, 1.0, 14.0), 0.0, c.t.ink(0.14));
+                at += BETWEEN;
+            }
+            let mut left = at;
+            if let Some(sign) = sign {
+                c.icon(*sign, rect(at, y, 14.0, 34.0), 13.0, c.t.ink(DIM));
+                left += SIGN;
+            }
+            c.text(text, rect(left, y, at + w - left, 34.0), Regular, 12.5, Left, c.t.ink(DIM + 0.14));
+            at += w;
+        }
+        return all + 16.0;
     }
-    c.text(&text, rect(right - w, y, w, 34.0), Regular, 12.5, Right, c.t.ink(DIM));
-    w + 14.0
+    0.0
+}
+
+/// The width of the buttons for the other files.
+pub fn steps_width(c: &mut Canvas, s: &State) -> f32 {
+    c.measure(&format!("{} of {}", s.selected + 1, s.files.len()), Regular, 12.5) + 60.0
+}
+
+/// The same buttons in the middle of a bar `r`, and what the bar says about the file between `x` and them.
+pub fn summary_and_steps(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect, x: f32, end: f32, y: f32) {
+    let mut free = end;
+    if s.files.len() > 1 && !s.compare() {
+        let w = steps_width(c, s);
+        if end - x >= w {
+            free = (r.x + (r.w - w) / 2.0).min(end - w).max(x);
+            steps(c, s, hits, free, y);
+        }
+    }
+    summary(c, s, x, y, free - x);
 }
 
 /// The buttons for the other files, with the number of this one. Returns the width.
@@ -2085,22 +2124,26 @@ pub fn short_bar(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect, moves: boo
     // The row is 34 high around the middle of the bar.
     let y = r.y + (r.h - 34.0) / 2.0;
     let (mut x, mut end) = (r.x + 10.0, r.x + r.w - 10.0);
-    // Compare has both files on screen.
-    if s.files.len() > 1 && !s.compare() && end - x > 240.0 {
-        x += steps(c, s, hits, x, y) + 12.0;
-    }
     let plays = moves && s.play_length() > 0.0;
     // A sound has nothing to enlarge.
     if !(plays && s.sounds()) && end - x > ZOOM_FIT + if moves { 180.0 } else { 0.0 } {
         zoom_fit(c, s, hits, end, y);
         end -= ZOOM_FIT + 14.0;
     }
-    // Compare has the size next to each name.
-    if !s.compare() {
-        end -= pixels(c, s, end, y, end - x - if moves { panel::VOLUME + 240.0 } else { 0.0 });
-    }
+    // Compare has both files on screen, with the size next to each name.
     if !moves {
+        if !s.compare() {
+            summary_and_steps(c, s, hits, r, x + 4.0, end, y);
+        }
         return;
+    }
+    if !s.compare() {
+        let many = if s.files.len() > 1 { steps_width(c, s) + 12.0 } else { 0.0 };
+        let w = summary(c, s, x + 4.0, y, end - x - many - 220.0 - if plays { panel::VOLUME } else { 0.0 });
+        x += if w > 0.0 { w + 4.0 } else { 0.0 };
+        if many > 0.0 && end - x > many + 130.0 {
+            x += steps(c, s, hits, x, y) + 12.0;
+        }
     }
     if plays {
         panel::play_button(c, s, hits, rect(x, y + 5.0, 36.0, LOW_BUTTON));

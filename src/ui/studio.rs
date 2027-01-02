@@ -514,22 +514,35 @@ fn player(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect) {
         super::editor::zoom_fit(c, s, hits, end, r.y);
         end -= super::editor::ZOOM_FIT + 14.0;
     }
-    // The button that plays is in the middle of a timeline.
-    let least = if timeline_height(c, s) > 0.0 { r.x + r.w / 2.0 + 34.0 } else { x + steps + if films.is_some() { 260.0 } else { 0.0 } };
-    end -= super::editor::pixels(c, s, end, r.y, end - least);
-    if steps > 0.0 && end - x > steps {
+    use super::editor::{summary, summary_and_steps, steps_width};
+    if timeline_height(c, s) > 0.0 {
+        // The button that plays is in the middle, with the time to its left.
+        let least = x + if steps > 0.0 { steps_width(c, s) + 8.0 } else { 0.0 };
+        let middle = (r.x + r.w / 2.0).max(least + 80.0);
+        let from = super::film::times(c, s, hits, least, middle - 26.0, r.y);
+        if middle + 20.0 <= end {
+            let b = rect(middle - 20.0, r.y + 5.0, 40.0, LOW_BUTTON);
+            play(c, s, hits, b);
+        }
+        let w = summary(c, s, x + 4.0, r.y, from - least);
+        if steps > 0.0 {
+            super::editor::steps(c, s, hits, if w > 0.0 { x + w + 4.0 } else { x }, r.y);
+        }
+        return;
+    }
+    let Some(seconds) = films.filter(|_| end - x > 130.0) else {
+        return summary_and_steps(c, s, hits, r, x + 4.0, end, r.y);
+    };
+    let many = if steps > 0.0 { steps_width(c, s) + 10.0 } else { 0.0 };
+    let w = summary(c, s, x + 4.0, r.y, end - x - many - 300.0);
+    x += if w > 0.0 { w + 4.0 } else { 0.0 };
+    if many > 0.0 && end - x > many {
         x += super::editor::steps(c, s, hits, x, r.y) + 10.0;
     }
-    if timeline_height(c, s) > 0.0 {
-        return times(c, s, hits, rect(x, r.y, end - x, r.h), r.x + r.w / 2.0);
+    if end - x < 130.0 {
+        return;
     }
-    let Some(seconds) = films.filter(|_| end - x > 130.0) else { return };
-    let b = rect(x, r.y + 5.0, 40.0, LOW_BUTTON);
-    let hover = hits.add(b, Hit::Play);
-    if hover {
-        c.fill(b, small_radius(c), c.t.ink(0.10));
-    }
-    c.icon(if s.studio.playing { PAUSE } else { glyph::PLAY }, b, 15.0, c.t.ink(if hover { 1.0 } else { TEXT }));
+    play(c, s, hits, rect(x, r.y + 5.0, 40.0, LOW_BUTTON));
     x += 46.0;
     let part = s.studio_place();
     if s.tool == Tool::Ascii && s.files.len() == 1 && s.moves() && s.studio_length() > 0.1 && end - x > 210.0 {
@@ -548,31 +561,8 @@ fn player(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect) {
     panel::slider(c, hits, s, rect(x + 8.0, r.y + 15.0, (end - w - 22.0 - x).max(20.0), 4.0), &[part as f32], 0, Knob::Place);
 }
 
-/// Above a timeline: the moment, the length, and the button that plays, in the middle of the window if it has room there.
-fn times(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect, middle: f32) {
-    use super::editor::LOW_BUTTON;
-    let end = s.tracks().map_or(0.0, |t| t.1);
-    let now = precise(s.place());
-    let mut x = r.x + 4.0 + panel::number_width(c, s, &now, Knob::Place, false).max(54.0);
-    number(c, hits, s, x, r.y + 5.0, &now, Knob::Place, false);
-    if r.w > 170.0 {
-        c.text("/", rect(x + 6.0, r.y, 8.0, r.h), Regular, 12.5, Left, c.t.ink(DIM));
-        let all = precise(end);
-        if s.divides() {
-            c.text(&all, rect(x + 18.0, r.y, 60.0, r.h), Regular, 12.5, Left, c.t.ink(DIM));
-            x += 78.0;
-        } else {
-            // The length of a picture is a choice, so it is a field.
-            let knob = Knob::Num(Num::StillLength);
-            let w = panel::number_width(c, s, &all, knob, false);
-            x += 14.0 + w;
-            number(c, hits, s, x, r.y + 5.0, &all, knob, false);
-        }
-    }
-    let b = rect((middle - 20.0).max(x + 8.0), r.y + 5.0, 40.0, LOW_BUTTON);
-    if b.x + b.w > r.x + r.w {
-        return;
-    }
+/// The button that plays and stops.
+fn play(c: &mut Canvas, s: &State, hits: &mut Hits, b: Rect) {
     let hover = hits.add(b, Hit::Play);
     if hover {
         c.fill(b, small_radius(c), c.t.ink(0.10));

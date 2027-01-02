@@ -626,6 +626,7 @@ pub fn rows(s: &State, tab: usize) -> (Vec<Row>, Vec<Section>) {
 mod tests {
     use super::*;
     use crate::engine::photo;
+    use crate::ui::state::file_size;
 
     fn with(files: &[&str]) -> State {
         let mut s = State::new(Settings::default());
@@ -842,7 +843,9 @@ mod tests {
         }
         // Too large becomes the whole picture, and a chosen shape stays.
         s.set_cut(Extent::Wide, 1e6);
-        assert_eq!(s.pixels().unwrap(), "4001 x 3000");
+        assert_eq!(s.summary(true), [Some("PNG".into()), Some("4001 x 3000".into()), None]);
+        s.guess_first = Some(("a.png".into(), 2000));
+        assert_eq!(s.summary(true)[2], Some(file_size(2000)));
         s.settings.set_num(Num::PhotoShape, 2);
         s.shape_photo();
         s.set_cut(Extent::High, 1000.0);
