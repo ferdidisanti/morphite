@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.23.0
+
+### New in the large preview of a merged PDF
+
+- The tools are now in one bar at the top, together with the title. The last button moves them to a bar at the bottom, and back. Morphite keeps your choice. If the options are open in a narrow window, the tools go to the bottom until there is room.
+- The pages have more height, because the bar no longer covers them.
+- You can remove a color that you added. Point at it and click the small x. Drawings keep their color.
+- The background of the preview has its own colors too. You add and remove them in the same way.
+
+### Changed
+
+- A new color goes to the end of the list, and the plus stays after it. Morphite keeps nine of these colors for drawings and nine for the background. Before, it kept four for drawings.
+
+### Update from 0.22.0
+
+Your settings, your colors and your recent list stay. Close Morphite, then run the installer or replace the old `morphite.exe`.
+
+Not tested yet: real HEIC and camera RAW photos (only sample files with the same structure), PSD files from Photoshop, RAR and password-protected files.
+
 ## 0.22.0
 
 - `morphite-0.22.0-setup.exe` installs Morphite for your user account, without an administrator. It adds Morphite to the Start menu and to the list of installed apps.
