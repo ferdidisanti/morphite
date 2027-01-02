@@ -6,6 +6,7 @@ use super::view::{ROW, list_area};
 use crate::engine::options::{self, Axis, Control, Options, Sizes};
 use crate::engine::parts::Part;
 use crate::engine::preview::{Facts, Pixels};
+use crate::engine::merge::{self, Kind};
 use crate::engine::{engines, engines_for, find_engines};
 use crate::formats::{Cat, FORMATS, Family, Fmt, Quality, can_convert, can_shrink, detect, quality};
 use crate::keys::Action;
@@ -47,6 +48,8 @@ pub enum Hit {
     ClearFiles,
     File(usize),
     RemoveFile(usize),
+    /// Moves a file in Merge. True moves it later.
+    MoveFile(usize, bool),
     Start,
     Stop,
     Reveal,
@@ -123,8 +126,20 @@ pub fn quality_place(quality: u32) -> f32 {
 
 /// The quality at a place on the slider.
 pub fn quality_at(part: f32) -> u32 {
-    10 + (part.clamp(0.0, 1.0) * 90.0).round() as u32
+    10 + (part.clamp(0.0, 1.0) * QUALITY_STEPS as f32).round() as u32 * 5
 }
+
+/// The setting that folds the recent files of a tool in the sidebar.
+pub fn fold_flag(tool: Tool) -> Flag {
+    match tool {
+        Tool::Convert => Flag::FoldConvert,
+        Tool::Compress => Flag::FoldCompress,
+        Tool::Merge => Flag::FoldMerge,
+    }
+}
+
+/// The quality slider of Convert stops every 5, as the one of Compress does.
+pub const QUALITY_STEPS: i32 = 18;
 
 /// A number that the user types next to a slider.
 pub struct Edit {
@@ -773,6 +788,49 @@ impl State {
         self.tool == Tool::Compress
     }
 
+    pub fn merge(&self) -> bool {
+        self.tool == Tool::Merge
+    }
+
+    /// What Merge makes of the files. The first file decides it.
+    pub fn merge_kind(&self) -> Option<Kind> {
+        let e = &engines_for(&self.settings);
+        self.files.iter().find_map(|f| detect(f).and_then(|f| merge::kind(f, e)))
+    }
+
+    /// The usual format for a merge of this kind: the format of the first file, if Merge can write it.
+    fn merge_target(&self, kind: Kind) -> Option<Fmt> {
+        let targets = merge::targets(kind);
+        let first = self.files.first().and_then(|f| detect(f)).filter(|f| targets.contains(f));
+        first.or(targets.first().copied())
+    }
+
+    /// Moves a file one place earlier or later. Merge joins the files in this order.
+    pub fn move_file(&mut self, i: usize, later: bool) -> bool {
+        let j = if later { i + 1 } else { i.wrapping_sub(1) };
+        if self.running.is_some() || i >= self.files.len() || j >= self.files.len() {
+            return false;
+        }
+        self.files.swap(i, j);
+        self.sizes.swap(i, j);
+        // The old result had the old order.
+        if self.last.take().is_some() {
+            self.results.clear();
+            self.status = Status::Idle;
+        }
+        self.marks.fill(Mark::Waiting);
+        self.made.fill(None);
+        self.new_sizes.fill(0);
+        self.reached.fill(None);
+        if self.selected == i {
+            self.selected = j;
+        } else if self.selected == j {
+            self.selected = i;
+        }
+        self.show_selected = true;
+        true
+    }
+
     /// True if Compress aims at a file size, not at a quality.
     pub fn by_size(&self) -> bool {
         if self.compress() {
@@ -794,7 +852,7 @@ impl State {
     /// True if Convert shows the quality and the size in a second line of the bar. Before the files and the
     /// format are known, the line is there so that the user can set it first.
     pub fn bar_options(&self) -> bool {
-        !self.compress() && (self.convert_open() || self.sliders().iter().any(|s| matches!(s.0, Control::Quality | Control::Limit)))
+        self.tool == Tool::Convert && (self.convert_open() || self.sliders().iter().any(|s| matches!(s.0, Control::Quality | Control::Limit)))
     }
 
     /// True if Convert has no files or no format yet.
@@ -826,7 +884,11 @@ impl State {
         self.options = Options::default();
         self.set_files(good);
         if !other.is_empty() {
-            let why = if tool == Tool::Compress { "cannot get smaller in the same format" } else { "cannot be converted" };
+            let why = match tool {
+                Tool::Convert => "cannot be converted",
+                Tool::Compress => "cannot get smaller in the same format",
+                Tool::Merge => "cannot be merged",
+            };
             self.status = Status::Failed(match other.len() {
                 1 => format!("1 file left out, because it {why}"),
                 n => format!("{n} files left out, because they {why}"),
@@ -838,8 +900,10 @@ impl State {
     /// True if the open tool can do something with this file.
     fn accepts(&self, file: &Path) -> bool {
         let e = &engines_for(&self.settings);
-        detect(file).is_some_and(|src| {
-            if self.compress() { can_shrink(src, e) } else { FORMATS.iter().any(|dst| can_convert(src, dst, e)) }
+        detect(file).is_some_and(|src| match self.tool {
+            Tool::Convert => FORMATS.iter().any(|dst| can_convert(src, dst, e)),
+            Tool::Compress => can_shrink(src, e),
+            Tool::Merge => merge::kind(src, e).is_some(),
         })
     }
 
@@ -877,13 +941,22 @@ impl State {
     }
 
     pub fn can_start(&self) -> bool {
-        self.running.is_none() && !self.files.is_empty() && (self.compress() || self.target.is_some())
+        let enough = if self.merge() { self.files.len() >= 2 } else { !self.files.is_empty() };
+        self.running.is_none() && enough && (self.compress() || self.target.is_some())
     }
 
     /// Replaces the files. Returns false if no file can be converted.
     pub fn set_files(&mut self, files: Vec<PathBuf>) -> bool {
         let given = files.len();
         self.files = files.into_iter().filter(|f| self.accepts(f)).collect();
+        // Merge joins one kind of file. The first file decides which.
+        let mut other_kind = 0;
+        if let Some(kind) = self.merge().then(|| self.merge_kind()).flatten() {
+            let e = engines_for(&self.settings);
+            let before = self.files.len();
+            self.files.retain(|f| detect(f).and_then(|f| merge::kind(f, &e)) == Some(kind));
+            other_kind = before - self.files.len();
+        }
         self.left_out.clear();
         self.sizes = self.files.iter().map(|f| std::fs::metadata(f).map_or(0, |m| m.len())).collect();
         self.marks = vec![Mark::Waiting; self.files.len()];
@@ -902,8 +975,13 @@ impl State {
         self.last = None;
         self.results.clear();
         let skipped = given - self.files.len();
+        let kind = self.merge_kind();
         self.status = match (self.files.is_empty(), skipped) {
             (_, 0) => Status::Idle,
+            (false, n) if n == other_kind && n > 0 => {
+                let kind = kind.map_or("", |k| k.name());
+                Status::Failed(format!("{n} file{} left out, because Merge joins {kind} here", if n == 1 { "" } else { "s" }))
+            }
             (true, _) if self.compress() => {
                 Status::Failed("These files cannot get smaller in the same format. Use Convert for them".into())
             }
@@ -913,6 +991,9 @@ impl State {
         };
         if !self.compress() && self.target.is_some_and(|t| !self.fits(t)) {
             self.target = None;
+        }
+        if let Some(kind) = kind.filter(|_| self.merge() && self.target.is_none()) {
+            self.target = self.merge_target(kind);
         }
         !self.files.is_empty()
     }
@@ -953,6 +1034,9 @@ impl State {
 
     /// The sliders of the right sidebar. One that cannot change anything comes with the reason.
     pub fn sliders(&self) -> Vec<(Control, Option<String>)> {
+        if self.merge() {
+            return vec![];
+        }
         if self.compress() {
             let has = |family| self.sources().iter().any(|f| f.family == family);
             let (image, video) = (has(Family::Image), has(Family::Video));
@@ -1041,7 +1125,7 @@ impl State {
         let done = self.made.get(self.selected).and_then(|m| detect(m.as_ref()?));
         let video = |f: Option<Fmt>| f.is_some_and(|f| f.family == Family::Video);
         let alike = image(from) && image(self.to()) || video(from) && video(self.to()) && self.how.as_deref() != Some("Copied");
-        let waits = self.last.is_none() && alike && (self.compress() || from != self.target);
+        let waits = self.last.is_none() && alike && !self.merge() && (self.compress() || from != self.target);
         waits && self.expected != Expected::Unknown || done.is_some_and(|f| f.cat != Cat::Audio && super::gallery::has_picture(f))
     }
 
@@ -1168,7 +1252,7 @@ impl State {
     /// The list of a tool opens with its first file. Returns true if that changed a setting.
     pub fn remember(&mut self, source: &Path, made: &[PathBuf]) -> bool {
         let first = !made.is_empty() && !self.recent.iter().any(|r| r.tool == self.tool);
-        let fold = if self.tool == Tool::Compress { Flag::FoldCompress } else { Flag::FoldConvert };
+        let fold = fold_flag(self.tool);
         let unfolds = first && self.settings.on(fold);
         if unfolds {
             self.settings.set_flag(fold, false);
@@ -1208,7 +1292,7 @@ impl State {
         let first = Settings::default();
         let (flags, nums, paints): (&[Flag], &[Num], &[Paint]) = match page {
             0 => (
-                &[Flag::Sidebar, Flag::Panel, Flag::Compress, Flag::OpenWhenDone, Flag::Sound, Flag::Strip, Flag::Quiet, Flag::Remember],
+                &[Flag::Sidebar, Flag::Panel, Flag::Compress, Flag::Merge, Flag::OpenWhenDone, Flag::Sound, Flag::Strip, Flag::Quiet, Flag::Remember],
                 &[Num::SideWidth, Num::PanelWidth],
                 &[],
             ),
@@ -1229,11 +1313,11 @@ impl State {
                     Num::Weight,
                     Num::Zoom,
                 ],
-                &[Paint::Background, Paint::Accent, Paint::Compress, Paint::Text],
+                &[Paint::Background, Paint::Accent, Paint::Compress, Paint::Merge, Paint::Text],
             ),
             2 => (&[Flag::AskTarget, Flag::AutoStart, Flag::Lossless], &[Num::Office], &[]),
             3 => (&[Flag::CompressStart, Flag::Suffix], &[Num::Quality, Num::CompressBy, Num::JpgMethod, Num::PngMethod, Num::WebpMethod, Num::VideoCodec], &[]),
-            4 => (&[Flag::ProgramsNote], &[], &[]),
+            5 => (&[Flag::ProgramsNote], &[], &[]),
             _ => (&[], &[], &[]),
         };
         flags.iter().for_each(|f| self.settings.set_flag(*f, first.on(*f)));
@@ -1246,7 +1330,8 @@ impl State {
             }
             2 => self.settings.out_dir = None,
             3 => self.settings.compress_dir = None,
-            5 => {
+            4 => self.settings.merge_dir = None,
+            6 => {
                 self.settings.keys = Default::default();
                 self.key_note = None;
             }
@@ -1264,6 +1349,10 @@ impl State {
     pub fn fits(&self, dst: Fmt) -> bool {
         let sources = self.sources();
         let e = &engines_for(&self.settings);
+        if self.merge() {
+            let kinds = [Kind::Pages, Kind::Video, Kind::Audio];
+            return self.merge_kind().map_or(kinds.to_vec(), |k| vec![k]).into_iter().any(|k| merge::targets(k).contains(&dst));
+        }
         if sources.is_empty() {
             return FORMATS.iter().any(|src| can_convert(src, dst, e));
         }
@@ -1287,6 +1376,10 @@ impl State {
         let e = &engines_for(&self.settings);
         match kind {
             MenuKind::Source if self.compress() => can_shrink(fmt, e),
+            MenuKind::Source if self.merge() => {
+                merge::kind(fmt, e).is_some_and(|k| self.merge_kind().is_none_or(|m| m == k))
+            }
+            MenuKind::Target if self.merge() => self.fits(fmt),
             MenuKind::Source => FORMATS.iter().any(|dst| can_convert(fmt, dst, e)),
             MenuKind::Target => {
                 let lossy = quality(self.source(), fmt).0 == Quality::Lossy;
@@ -1538,6 +1631,23 @@ mod tests {
     }
 
     #[test]
+    fn merge_joins_one_kind_in_the_order_of_the_list() {
+        let mut s = with(&["a.pdf", "b.jpg", "c.mp4", "d.png"]);
+        s.set_tool(Tool::Merge);
+        assert_eq!(s.files, ["a.pdf", "b.jpg", "d.png"].map(PathBuf::from));
+        assert_eq!(s.target.map(|t| t.id), Some("pdf"));
+        assert!(s.can_start() && s.sliders().is_empty() && !s.bar_options());
+        s.select(2);
+        assert!(s.move_file(2, false));
+        assert_eq!(s.files, ["a.pdf", "d.png", "b.jpg"].map(PathBuf::from));
+        assert_eq!(s.selected, 1);
+        assert!(!s.move_file(0, false) && !s.move_file(2, true));
+        s.remove_file(0);
+        s.remove_file(0);
+        assert!(!s.can_start());
+    }
+
+    #[test]
     fn compress_keeps_files_that_can_get_smaller() {
         let mut s = with(&["a.jpg", "b.csv", "c.png"]);
         s.set_tool(Tool::Compress);
@@ -1630,7 +1740,8 @@ mod tests {
     #[test]
     fn quality_slider_ends_at_100() {
         assert_eq!((quality_at(0.0), quality_at(0.5), quality_at(1.0)), (10, 55, 100));
-        assert!((10..=100).all(|q| quality_at(quality_place(q)) == q));
+        assert!((10..=100).step_by(5).all(|q| quality_at(quality_place(q)) == q));
+        assert_eq!(quality_at(0.51), 55);
     }
 
     #[test]

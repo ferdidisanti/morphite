@@ -144,6 +144,12 @@ fn tile(c: &mut Canvas, s: &State, hits: &mut Hits, i: usize, r: Rect) {
     let hover = hits.add(whole, Hit::File(i));
     let cross = rect(r.x + r.w - 28.0, r.y + 4.0, 24.0, 24.0);
     let over_cross = s.running.is_none() && hits.add(cross, Hit::RemoveFile(i));
+    // Merge joins the files in this order. The arrows move a file one place.
+    let movable = s.merge() && s.running.is_none() && s.files.len() > 1;
+    let earlier = rect(r.x + 4.0, r.y + r.h - 28.0, 24.0, 24.0);
+    let later = rect(earlier.x + 28.0, earlier.y, 24.0, 24.0);
+    let over_earlier = movable && i > 0 && hits.add(earlier, Hit::MoveFile(i, false));
+    let over_later = movable && i + 1 < s.files.len() && hits.add(later, Hit::MoveFile(i, true));
     let radius = small_radius(c);
 
     let facts = s.facts.get(file);
@@ -168,7 +174,8 @@ fn tile(c: &mut Canvas, s: &State, hits: &mut Hits, i: usize, r: Rect) {
         c.stroke(rect(r.x - 1.0, r.y - 1.0, r.w + 2.0, r.h + 2.0), radius + 1.0, c.t.accent);
     }
 
-    let badge = format.map_or(String::new(), |f| f.name.to_string());
+    let name = format.map_or("", |f| f.name);
+    let badge = if s.merge() { format!("{}  {name}", i + 1) } else { name.to_string() };
     let w = c.measure(&badge, Medium, 10.5) + 12.0;
     if w < r.w - 8.0 {
         let place = rect(r.x + 5.0, r.y + 5.0, w, 18.0);
@@ -178,6 +185,13 @@ fn tile(c: &mut Canvas, s: &State, hits: &mut Hits, i: usize, r: Rect) {
     if over_cross || hover && s.running.is_none() {
         c.circle(cross.x + 12.0, cross.y + 12.0, 11.0, BLACK.alpha(if over_cross { 0.85 } else { 0.6 }));
         c.icon(glyph::REMOVE, cross, 9.0, WHITE.alpha(0.95));
+    }
+    let any = hover || over_earlier || over_later;
+    for (place, over, there, icon) in [(earlier, over_earlier, i > 0, glyph::LEFT), (later, over_later, i + 1 < s.files.len(), glyph::RIGHT)] {
+        if movable && there && any {
+            c.circle(place.x + 12.0, place.y + 12.0, 11.0, BLACK.alpha(if over { 0.85 } else { 0.6 }));
+            c.icon(icon, place, 9.0, WHITE.alpha(0.95));
+        }
     }
     let (icon, color) = match s.marks.get(i) {
         Some(Mark::Done) => (glyph::CHECK, GREEN),

@@ -1,7 +1,7 @@
 //! Draws the window and the menus. Each function also records which areas can be clicked.
 
 use super::gfx::{Align::*, Canvas, Color, Font::*, Rect, rect};
-use super::state::{Choice, Expected, FOLDER_ACTIONS, Hit, Knob, METHODS, Menu, MenuKind, Phase, Setup, State, Status, Task, ago, file_size, folder_name, less, quality_place};
+use super::state::{Choice, Expected, FOLDER_ACTIONS, Hit, Knob, METHODS, Menu, MenuKind, Phase, Setup, State, Status, Task, ago, file_size, folder_name, less, quality_place, QUALITY_STEPS};
 use super::{gallery, panel};
 use crate::engine::engines;
 use crate::engine::options::{self, goal_text, place_of};
@@ -22,6 +22,7 @@ pub mod glyph {
     pub const ADD: char = '\u{E710}';
     pub const CONVERT: char = '\u{E8AB}';
     pub const COMPRESS: char = '\u{E73F}';
+    pub const MERGE: char = '\u{E71B}';
     pub const STOP: char = '\u{E71A}';
     pub const SEARCH: char = '\u{E721}';
     pub const CHECK: char = '\u{E73E}';
@@ -301,7 +302,9 @@ pub fn tip_text(s: &State, hit: Hit) -> Option<String> {
         Hit::Toggle(Flag::Panel) => ("Show the details", Some(Action::Details)),
         Hit::AddFolder => ("Add a folder for new files", None),
         Hit::Forget(_) | Hit::RemoveFile(_) => ("Take off the list", None),
-        Hit::Start if s.can_start() => (if s.compress() { "Compress" } else { "Convert" }, Some(Action::Convert)),
+        Hit::Start if s.can_start() => (tool_verb(s.tool), Some(Action::Convert)),
+        Hit::MoveFile(_, false) => ("Move earlier", Some(Action::MoveEarlier)),
+        Hit::MoveFile(_, true) => ("Move later", Some(Action::MoveLater)),
         Hit::Stop => ("Cancel", Some(Action::Cancel)),
         _ => return None,
     };
@@ -580,7 +583,12 @@ fn sidebar(c: &mut Canvas, s: &mut State, hits: &mut Hits, width: f32) {
         c.text("Morphite", rect(48.0, 8.0, width - 56.0, 28.0), Medium, 14.0, Left, c.t.ink(TEXT));
 
         let mut y = 54.0;
-        side_row(c, hits, &mut y, 8.0, width, glyph::ADD, if s.compress() { "New compression" } else { "New conversion" }, "", TEXT, Hit::New);
+        let new = match s.tool {
+            Tool::Convert => "New conversion",
+            Tool::Compress => "New compression",
+            Tool::Merge => "New merge",
+        };
+        side_row(c, hits, &mut y, 8.0, width, glyph::ADD, new, "", TEXT, Hit::New);
         y += 10.0;
         tool_lists(c, s, hits, y, width);
     }
@@ -594,11 +602,17 @@ fn sidebar(c: &mut Canvas, s: &mut State, hits: &mut Hits, width: f32) {
 
 /// Each tool with the files it made last. A list can fold away, and each file can leave it.
 fn tool_lists(c: &mut Canvas, s: &mut State, hits: &mut Hits, top: f32, width: f32) {
-    let tools: &[(Tool, char, &str, Flag)] = if s.settings.on(Flag::Compress) || s.compress() {
-        &[(Tool::Convert, glyph::CONVERT, "Convert", Flag::FoldConvert), (Tool::Compress, glyph::COMPRESS, "Compress", Flag::FoldCompress)]
-    } else {
-        &[(Tool::Convert, glyph::CONVERT, "Convert", Flag::FoldConvert)]
-    };
+    let shown = |tool: Tool, flag: Flag| s.tool == tool || s.settings.on(flag);
+    let tools: Vec<(Tool, char, &str, Flag)> = [
+        (Tool::Convert, glyph::CONVERT, "Convert", true),
+        (Tool::Compress, glyph::COMPRESS, "Compress", shown(Tool::Compress, Flag::Compress)),
+        (Tool::Merge, glyph::MERGE, "Merge", shown(Tool::Merge, Flag::Merge)),
+    ]
+    .into_iter()
+    .filter(|t| t.3)
+    .map(|(tool, icon, name, _)| (tool, icon, name, super::state::fold_flag(tool)))
+    .collect();
+    let tools = &tools[..];
     let count = |s: &State, tool: Tool| s.recent.iter().filter(|r| r.tool == tool).count();
     // A list stays folded until it has a file.
     let open = |s: &State, tool: Tool, flag: Flag| !s.settings.on(flag) && count(s, tool) > 0;
@@ -715,7 +729,11 @@ fn center(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
     let total = rest + drop_h;
     let mut y = ((c.h - total) / 2.0).max(TITLE_HEIGHT).round();
     if title {
-        let question = if compress { "What should we compress?" } else { "What should we convert?" };
+        let question = match s.tool {
+            Tool::Convert => "What should we convert?",
+            Tool::Compress => "What should we compress?",
+            Tool::Merge => "What should we merge?",
+        };
         c.text(question, rect(x, y, w, 46.0), Regular, 28.0, Center, c.t.ink(TEXT));
         y += 66.0;
     } else {
@@ -732,7 +750,7 @@ fn center(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
     };
     let source = s.source_label();
     let menu_open = |s: &State, kind| s.menu.as_ref().is_some_and(|m| m.kind == kind);
-    let at = word(c, x + 18.0, if compress { "Compress" } else { "Convert" });
+    let at = word(c, x + 18.0, tool_verb(s.tool));
     let r = select_box(c, hits, at, y + 14.0, source.as_deref(), menu_open(s, MenuKind::Source), Hit::Source);
     s.anchors.0 = r;
     if compress {
@@ -740,7 +758,7 @@ fn center(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
         shrunk_size(c, s, rect(from, y + 14.0, (x + w - 62.0 - from).max(0.0), 34.0));
         shrink_options(c, s, hits, rect(x + 14.0, y + 62.0, w - 28.0, 34.0));
     } else {
-        let at = word(c, r.x + r.w + 10.0, "to");
+        let at = word(c, r.x + r.w + 10.0, if s.merge() { "into" } else { "to" });
         let open = menu_open(s, MenuKind::Target);
         s.anchors.1 = select_box(c, hits, at, y + 14.0, s.target.map(|t| t.name), open, Hit::Target);
         if s.bar_options() {
@@ -758,7 +776,13 @@ fn center(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
         (c.t.ink(0.10), c.t.ink(FAINT))
     };
     c.circle(go.x + 17.0, go.y + 17.0, 17.0, fill);
-    c.icon(if running { glyph::STOP } else if compress { glyph::COMPRESS } else { glyph::CONVERT }, go, 15.0, ink);
+    let icon = match s.tool {
+        _ if running => glyph::STOP,
+        Tool::Convert => glyph::CONVERT,
+        Tool::Compress => glyph::COMPRESS,
+        Tool::Merge => glyph::MERGE,
+    };
+    c.icon(icon, go, 15.0, ink);
     if let Status::Working { progress, .. } = &s.status {
         let track = rect(x + 14.0, y + bar_h - 2.5, w - 28.0, 2.0);
         c.fill(rect(track.x, track.y, track.w * progress, 2.0), 1.0, c.t.accent);
@@ -895,9 +919,9 @@ fn convert_options(c: &mut Canvas, s: &State, hits: &mut Hits, r: Rect) {
         panel::number(c, hits, s, right, r.y + 5.0, &goal_text(s.goal()), Knob::Option(goal), false);
     } else {
         let now = s.value(options::Control::Quality);
-        let text = if now == 0 { "Highest".to_string() } else { now.to_string() };
+        let text = if now == 0 { "100".to_string() } else { now.to_string() };
         let knob = Knob::Option(options::Control::Quality);
-        panel::slider(c, hits, s, track, &[quality_place(if now > 0 { now } else { 100 })], 0, knob);
+        panel::slider(c, hits, s, track, &[quality_place(if now > 0 { now } else { 100 })], QUALITY_STEPS, knob);
         panel::number(c, hits, s, right, r.y + 5.0, &text, knob, false);
     }
 }
@@ -1152,15 +1176,25 @@ fn row(title: &'static str, about: &'static str, control: Control) -> Row {
     Row { title, about: about.into(), control }
 }
 
+/// The word on the start button of a tool.
+pub fn tool_verb(tool: Tool) -> &'static str {
+    match tool {
+        Tool::Convert => "Convert",
+        Tool::Compress => "Compress",
+        Tool::Merge => "Merge",
+    }
+}
+
 /// The page that shows FFmpeg and LibreOffice.
-pub const PROGRAMS: usize = 4;
-const SHORTCUTS: usize = 5;
-const ABOUT: usize = 6;
-pub const PAGES: [(char, &str); 7] = [
+pub const PROGRAMS: usize = 5;
+const SHORTCUTS: usize = 6;
+const ABOUT: usize = 7;
+pub const PAGES: [(char, &str); 8] = [
     ('\u{E9E9}', "General"),
     ('\u{E790}', "Appearance"),
     (glyph::CONVERT, "Convert"),
     (glyph::COMPRESS, "Compress"),
+    (glyph::MERGE, "Merge"),
     (glyph::DOWNLOAD, "Programs"),
     (glyph::KEYBOARD, "Shortcuts"),
     (glyph::INFO, "About"),
@@ -1179,6 +1213,7 @@ fn page_rows(s: &State, page: usize) -> Vec<(&'static str, Vec<Row>)> {
                 row("Sidebar", "New conversion and recent files", Toggle(Flag::Sidebar)),
                 row("Details panel", "Preview, options, expected size and file details", Toggle(Flag::Panel)),
                 row("Show Compress", "The tool that makes files smaller", Toggle(Flag::Compress)),
+                row("Show Merge", "The tool that joins files into one", Toggle(Flag::Merge)),
                 row("Sidebar width", "Or drag its edge. A double-click resets it", Slider(Num::SideWidth)),
                 row("Details width", "Or drag its edge. A double-click resets it", Slider(Num::PanelWidth)),
             ]),
@@ -1223,6 +1258,7 @@ fn page_rows(s: &State, page: usize) -> Vec<(&'static str, Vec<Row>)> {
                 row("Background", "", Colors(Paint::Background, BACKGROUNDS)),
                 row("Convert accent", "The color of Convert", Colors(Paint::Accent, ACCENTS)),
                 row("Compress accent", "The color of Compress", Colors(Paint::Compress, ACCENTS)),
+                row("Merge accent", "The color of Merge", Colors(Paint::Merge, ACCENTS)),
                 row("Text", "A is automatic", Colors(Paint::Text, INKS)),
             ]),
             ("Background", main),
@@ -1269,6 +1305,15 @@ fn page_rows(s: &State, page: usize) -> Vec<(&'static str, Vec<Row>)> {
                 row("Add \"-small\" to the name", "photo.jpg becomes photo-small.jpg", Toggle(Flag::Suffix)),
             ]),
         ],
+        4 => vec![
+            ("What it joins", vec![
+                row("Pages", "PDFs, pictures and documents become one PDF", Text("PDF".into())),
+                row("Videos", "Copied if all videos match, otherwise encoded at the size of the first", Text("Same format".into())),
+                row("Audio", "Copied if all files match, otherwise encoded once", Text("Same format".into())),
+            ]),
+            ("Order", vec![row("Left to right", "Alt+Left and Alt+Right move the selected file", Text("".into()))]),
+            ("New files", vec![row("Save merged files to", "photo.jpg becomes photo-merged.pdf", Folder(Tool::Merge))]),
+        ],
         PROGRAMS => {
             let e = engines();
             let found = |ok: bool| Text(if ok { "Found" } else { "Not found" }.into());
@@ -1296,7 +1341,7 @@ fn page_rows(s: &State, page: usize) -> Vec<(&'static str, Vec<Row>)> {
             };
             let keys = |from: Action, to: Action| ACTIONS[from as usize..=to as usize].iter().map(|a| key(a.action)).collect();
             vec![
-                ("Tools", keys(Action::ToolConvert, Action::ToolCompress)),
+                ("Tools", keys(Action::ToolConvert, Action::ToolMerge)),
                 ("Files", keys(Action::ChooseFiles, Action::New)),
                 ("Format menu", keys(Action::PickRow, Action::NextTab)),
                 ("Window", keys(Action::Settings, Action::ZoomReset)),
@@ -1374,6 +1419,10 @@ const ALSO: &[(&str, &str)] = &[
     ("Remove metadata", "privacy exif gps"),
     ("Save converted files to", "folder output location destination"),
     ("Compress accent", "colour theme highlight"),
+    ("Merge accent", "colour theme highlight"),
+    ("Show Merge", "hide tool sidebar join combine"),
+    ("Pages", "merge join combine pdf"),
+    ("Save merged files to", "folder output location destination"),
     ("Compression quality", "smaller size"),
     ("JPG", "method lossless optimize jpegtran"),
     ("PNG", "method lossless optimize colors"),
@@ -1710,7 +1759,7 @@ mod tests {
     fn settings_search() {
         assert!(found("").is_empty() && found("  ").is_empty() && found("qqq").is_empty());
         assert_eq!(found("remove meta"), ["Remove metadata"]);
-        assert_eq!(found("accent"), ["Convert accent", "Compress accent"]);
+        assert_eq!(found("accent"), ["Convert accent", "Compress accent", "Merge accent"]);
         // The words can be in the title, the group, the page or the choices.
         assert!(found("color").contains(&"Background"));
         assert!(found("appearance borders").contains(&"Borders"));

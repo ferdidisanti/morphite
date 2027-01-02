@@ -360,7 +360,11 @@ impl Ui {
         let ink = set.paint(Paint::Text);
         Theme {
             base,
-            accent: Color::rgb(set.paint(if self.state.compress() { Paint::Compress } else { Paint::Accent })),
+            accent: Color::rgb(set.paint(match self.state.tool {
+                Tool::Convert => Paint::Accent,
+                Tool::Compress => Paint::Compress,
+                Tool::Merge => Paint::Merge,
+            })),
             ink: if ink == AUTO { base.contrast() } else { Color::rgb(ink) },
             panel: set.part(Num::PanelOpacity),
             radius: set.num(Num::Radius) as f32,
@@ -499,7 +503,8 @@ impl Ui {
         self.guess.0 += 1;
         let s = &mut self.state;
         // Compress shows the size in the middle too.
-        let ready = s.can_start() && s.setup.is_none() && (s.compress() || s.settings.on(Flag::Panel));
+        // Merge makes one file, and its size is about the sum.
+        let ready = s.can_start() && s.setup.is_none() && !s.merge() && (s.compress() || s.settings.on(Flag::Panel));
         // After a conversion the real size is known.
         if !ready || s.last.is_some() {
             s.expected = Expected::Unknown;
@@ -1025,7 +1030,8 @@ impl Ui {
         self.state.target = Some(fmt);
         self.state.status = Status::Idle;
         self.options_changed();
-        if self.state.settings.on(Flag::AutoStart) {
+        // Merge waits, because the order of the files may still change.
+        if self.state.settings.on(Flag::AutoStart) && !self.state.merge() {
             self.start();
         }
         self.redraw();
@@ -1373,9 +1379,14 @@ impl Ui {
             Hit::Fonts if open != Some(MenuKind::Font) => self.show_menu(MenuKind::Font),
             Hit::Source | Hit::Target | Hit::Fonts => {}
             Hit::Tool(tool) => self.open_tool(tool),
+            Hit::MoveFile(i, later) => {
+                if self.state.move_file(i, later) {
+                    self.guess_soon();
+                }
+            }
             Hit::ShowResult(on) => self.state.show_result = on,
             Hit::Fold(tool) => {
-                let flag = if tool == Tool::Compress { Flag::FoldCompress } else { Flag::FoldConvert };
+                let flag = state::fold_flag(tool);
                 let on = self.state.settings.on(flag);
                 self.state.settings.set_flag(flag, !on);
                 self.save_settings();
@@ -1660,6 +1671,13 @@ impl Ui {
             }
             Action::ToolConvert => self.open_tool(Tool::Convert),
             Action::ToolCompress => self.open_tool(Tool::Compress),
+            Action::ToolMerge => self.open_tool(Tool::Merge),
+            Action::MoveEarlier if free && idle && self.state.merge() => {
+                return self.click(0, Hit::MoveFile(self.state.selected, false));
+            }
+            Action::MoveLater if free && idle && self.state.merge() => {
+                return self.click(0, Hit::MoveFile(self.state.selected, true));
+            }
             Action::ChooseTarget if !self.state.compress() => self.show_menu(MenuKind::Target),
             Action::Convert if free => self.start(),
             Action::Cancel => self.stop(),
@@ -1760,7 +1778,8 @@ impl Ui {
         let to = plan.to;
         // Files of a mixed selection that already have the target format need no work.
         let state = &mut self.state;
-        state.batch = (0..state.files.len()).filter(|i| to.is_none() || detect(&state.files[*i]) != to).collect();
+        let merge = state.merge();
+        state.batch = (0..state.files.len()).filter(|i| merge || to.is_none() || detect(&state.files[*i]) != to).collect();
         state.marks.fill(Mark::Waiting);
         state.last = None;
         state.made.fill(None);
@@ -1770,7 +1789,7 @@ impl Ui {
         state.full[1] = None;
         let before = state.batch.iter().filter_map(|i| state.sizes.get(*i)).sum();
         let files: Vec<PathBuf> = state.batch.iter().map(|i| state.files[*i].clone()).collect();
-        let total = files.len();
+        let total = if merge { 1 } else { files.len() };
         let cancel = Arc::new(AtomicBool::new(false));
         self.state.running = Some(cancel.clone());
         self.state.results.clear();
@@ -1785,6 +1804,21 @@ impl Ui {
                 PostMessageW(Some(HWND(window as _)), m, WPARAM(w), LPARAM(l)).is_ok()
             };
             let shown = AtomicU32::new(0);
+            if merge {
+                let progress = |p: f32| {
+                    let p = (p.clamp(0.0, 1.0) * 200.0) as u32;
+                    if shown.swap(p, Ordering::Relaxed) != p {
+                        post(WM_PROGRESS, p as usize * 5, 0);
+                    }
+                };
+                let done = Event::Done(0, engine::merge::merge(&files, &plan, &cancel, &progress));
+                let raw = Box::into_raw(Box::new(done));
+                if !post(WM_FILE_DONE, 0, raw as isize) {
+                    drop(unsafe { Box::from_raw(raw) });
+                }
+                post(WM_BATCH_DONE, 0, 0);
+                return;
+            }
             engine::run_batch(&files, &plan, &cancel, &|event| match event {
                 Event::Progress(p) => {
                     let p = (p * 200.0) as u32;
@@ -1821,6 +1855,10 @@ impl Ui {
         let made = result.as_ref().ok().and_then(|o| o.files.first().cloned());
         if let (Some(m), Some(slot)) = (self.state.marks.get_mut(i), self.state.made.get_mut(i)) {
             (*m, *slot) = (mark, made);
+        }
+        // Every file of a merge went into the one result.
+        if self.state.merge() {
+            self.state.marks.fill(mark);
         }
         if let (Some(slot), Ok(o)) = (self.state.reached.get_mut(i), &result) {
             *slot = o.note.as_deref().and_then(engine::reached);
@@ -1911,9 +1949,13 @@ fn finish(hwnd: HWND, later: Option<Option<Later>>) {
             let pattern = match fmt {
                 Some(f) => (f.name, f.exts.to_vec()),
                 None => {
-                    let compress = with(|ui| ui.state.compress()).unwrap_or(false);
+                    let tool = with(|ui| ui.state.tool).unwrap_or(Tool::Convert);
                     let e = engine::engines();
-                    let shown = FORMATS.iter().filter(|f| !compress || can_shrink(f, &e));
+                    let shown = FORMATS.iter().filter(|f| match tool {
+                        Tool::Convert => true,
+                        Tool::Compress => can_shrink(f, &e),
+                        Tool::Merge => engine::merge::kind(f, &e).is_some(),
+                    });
                     ("All formats", shown.flat_map(|f| f.exts).copied().collect())
                 }
             };
