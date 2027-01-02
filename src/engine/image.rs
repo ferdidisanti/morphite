@@ -752,6 +752,30 @@ fn save_icon(img: DynamicImage, w: &mut impl Write) -> image::ImageResult<()> {
     ico::IcoEncoder::new(w).encode_images(&frames)
 }
 
+/// The size in points of the page that a picture becomes, or nothing if it becomes several pages or its size is unknown.
+pub fn page_size(path: &Path) -> Option<(f64, f64)> {
+    use std::io::Read;
+    let kind = sniff(path);
+    if is_animated(path, kind) || matches!(kind, Some(ImageFormat::Tiff | ImageFormat::Ico | ImageFormat::Gif)) {
+        return None;
+    }
+    let (w, h, ..) = header(path)?;
+    let mut start = vec![];
+    if kind == Some(ImageFormat::Jpeg) {
+        // The header can hold a small picture and a color profile.
+        File::open(path).ok()?.take(1 << 20).read_to_end(&mut start).ok()?;
+    }
+    Some(pdf::picture_size((w, h), Some(&start[..]).filter(|s| !s.is_empty())))
+}
+
+/// A small JPEG copy of a picture on white, with its size.
+pub fn small_jpeg(path: &Path, limit: u32) -> Option<(Vec<u8>, u32, u32)> {
+    let img = flatten(to_8bit(look(path, limit, 0.0)?, false)).to_rgb8();
+    let mut bytes = vec![];
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 92).encode_image(&img).ok()?;
+    Some((bytes, img.width(), img.height()))
+}
+
 /// Writes the pictures of a file into a new PDF, one per page.
 pub fn to_pdf(job: &Job, src: &Path, out: &Path) -> Res<Option<String>> {
     let kind = sniff(src);

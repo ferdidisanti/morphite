@@ -8,6 +8,7 @@ mod panel;
 mod state;
 mod view;
 
+use crate::engine::draft::{Ask, At, Drafts, Drawn, Look as Drawing};
 use crate::engine::options::{Control, Options};
 use crate::engine::parts::{self, Part};
 use crate::engine::preview::{self, Guess};
@@ -20,7 +21,7 @@ use loader::{Got, Loader, Shot, Want};
 use state::{MERGE_FLAGS, MERGE_NUMS, TileDrag};
 use state::{
     Find,
-    Choice, Drag, Edit, Expected, Hit, Knob, Last, MAX_LENS, Mark, MenuKind, Phase, Setup, State, Status, Task, parse_number, quality_at,
+    Choice, Draft, Drag, Edit, Expected, Hit, Knob, Last, MAX_LENS, Mark, MenuKind, Phase, Setup, State, Status, Task, parse_number, quality_at,
 };
 use std::cell::RefCell;
 use std::os::windows::ffi::OsStringExt;
@@ -67,6 +68,8 @@ const WM_GUESS: u32 = WM_APP + 8;
 const WM_FULL: u32 = WM_APP + 9;
 /// Sent with a frame of a video as it will look. `wparam` is the number of the request. `lparam` owns a boxed `Option<Guess>`.
 const WM_FRAME: u32 = WM_APP + 10;
+/// A thread drew the preview of a merge. `lparam` is a boxed result.
+const WM_DRAFT: u32 = WM_APP + 11;
 
 /// What a thread that installs or deletes something reports.
 enum News {
@@ -113,6 +116,11 @@ struct Ui {
     /// The estimate and the second of the last frame that was asked for.
     frame_request: (usize, f64),
     loader: Loader,
+    drafts: Drafts,
+    /// What the preview of the merge shows or waits for, and its number. Older numbers than `draft_from` are for other files.
+    drafted: Option<Wish>,
+    draft_id: usize,
+    draft_from: usize,
     /// The number of the last request for an expected size, and how to stop it.
     guess: (usize, Arc<AtomicBool>),
     glass: Option<Glass>,
@@ -123,6 +131,9 @@ struct Ui {
     /// The size of the files in the running batch.
     before: u64,
 }
+
+/// Everything that changes the preview of a merge: the files, the options, the place, and the size of the picture.
+type Wish = (Vec<engine::merge::Item>, Vec<i32>, At, u32);
 
 /// Work that opens a dialog or sends messages. It runs after the state is free again.
 enum Later {
@@ -244,6 +255,10 @@ pub fn run(mode: Mode) -> Result<()> {
             full_request: usize::MAX,
             frame_request: (usize::MAX, -1.0),
             loader: Loader::default(),
+            drafts: Drafts::default(),
+            drafted: None,
+            draft_id: 0,
+            draft_from: 0,
             guess: Default::default(),
             glass: None,
             picture: None,
@@ -467,6 +482,7 @@ impl Ui {
         let window = self.main.0 as usize;
         self.full_result();
         self.video_after();
+        self.draft_now();
         self.loader.want(wants, move |want, got| unsafe {
             let raw = Box::into_raw(Box::new((want, got)));
             if PostMessageW(Some(HWND(window as _)), WM_LOADED, WPARAM(0), LPARAM(raw as isize)).is_err() {
@@ -535,6 +551,63 @@ impl Ui {
         let last = files.len() - 1;
         files.swap(0, self.state.selected.min(last));
         make_guess(window, WM_GUESS, request, files, plan, loader::LARGE, cancel, false);
+    }
+
+    /// Asks for a new preview of the merge if anything changed. The window calls this after each paint,
+    /// so the preview follows a slider while the mouse holds it.
+    fn draft_now(&mut self) {
+        let s = &self.state;
+        if !s.merge() || s.files.is_empty() {
+            if self.drafted.take().is_some() {
+                self.draft_from = self.draft_id + 1;
+                self.drafts.forget();
+            }
+            return;
+        }
+        if s.running.is_some() || !(s.details_shown || s.large) {
+            return;
+        }
+        let at = s.chosen_place.map_or(At::File(s.selected), At::Place);
+        let nums = MERGE_NUMS.iter().map(|n| s.settings.num(*n));
+        let options = nums.chain(MERGE_FLAGS.iter().map(|f| s.settings.on(*f) as i32)).chain([s.settings.num(Num::Office)]).collect();
+        // More pixels for the zoom.
+        let limit = if s.large && s.lens.zoom > 1.0 { loader::FULL } else { loader::LARGE };
+        let wish = (s.merge_items(), options, at, limit);
+        if self.drafted.as_ref() == Some(&wish) {
+            return;
+        }
+        let ask = Ask { items: wish.0.clone(), settings: s.settings.clone(), at, limit };
+        self.drafted = Some(wish);
+        self.draft_id += 1;
+        let window = self.main.0 as usize;
+        self.drafts.ask(self.draft_id, ask, move |id, drawn| unsafe {
+            let raw = Box::into_raw(Box::new(drawn));
+            if PostMessageW(Some(HWND(window as _)), WM_DRAFT, WPARAM(id), LPARAM(raw as isize)).is_err() {
+                drop(Box::from_raw(raw));
+            }
+        });
+    }
+
+    fn got_draft(&mut self, id: usize, drawn: engine::Res<Drawn>) {
+        // A preview that a merge stopped comes again after the merge.
+        if self.drafted.is_none() || id < self.draft_from {
+            return;
+        }
+        let s = &mut self.state;
+        match drawn {
+            Ok(d) => {
+                let (loud, shot) = match d.look {
+                    Drawing::Sound(loud) => (loud, None),
+                    Drawing::Picture(p) => (vec![], Some(Shot::new(p))),
+                };
+                s.before = Some((PathBuf::new(), d.place, shot));
+                s.draft = Some(Draft { place: d.place, pages: d.pages, seconds: d.seconds, starts: d.starts, loud, problem: None });
+            }
+            // Only the newest wish can say what is wrong. The slider keeps its length.
+            Err(e) if id == self.draft_id => s.draft.get_or_insert_default().problem = Some(e),
+            Err(_) => {}
+        }
+        redraw(self.main);
     }
 
     /// Converts the selected file again for the zoom, this time with all pixels of the result.
@@ -1043,12 +1116,14 @@ impl Ui {
     fn busy(&self) -> bool {
         self.state.running.is_some()
             || GUESSING.load(Ordering::Relaxed) > 0
+            || self.drafts.working()
             || self.state.tasks.iter().any(Task::working)
             || self.state.setup.as_ref().is_some_and(|s| matches!(s.phase, Phase::Working(..)))
     }
 
     fn stop_all(&mut self) {
         self.stop();
+        self.drafts.forget();
         self.guess.1.store(true, Ordering::Relaxed);
         for task in &self.state.tasks {
             if let Task::Working { cancel, .. } = task {
@@ -1440,15 +1515,13 @@ impl Ui {
             Hit::Fonts if open != Some(MenuKind::Font) => self.show_menu(MenuKind::Font),
             Hit::Source | Hit::Target | Hit::Fonts => {}
             Hit::Tool(tool) => self.open_tool(tool),
-            Hit::MoveFile(i, later) => {
-                if self.state.move_file(i, later) {
-                    self.guess_soon();
-                }
-            }
-            Hit::Turn(turn) if self.state.running.is_none() => {
-                if let Some(file) = self.state.files.get(self.state.selected).cloned() {
-                    self.state.parts.entry(file).or_default().1 = turn;
+            Hit::Turn(i) if self.state.running.is_none() => {
+                if let Some(file) = self.state.files.get(i).cloned() {
+                    let turn = &mut self.state.parts.entry(file).or_default().1;
+                    *turn = (*turn + 1) % 4;
                     self.state.outdate();
+                    // The preview goes to the file that turned.
+                    self.state.select(i);
                 }
             }
             Hit::ResetMerge if self.state.running.is_none() => {
@@ -1754,10 +1827,12 @@ impl Ui {
             Action::ToolCompress => self.open_tool(Tool::Compress),
             Action::ToolMerge => self.open_tool(Tool::Merge),
             Action::MoveEarlier if free && idle && self.state.merge() => {
-                return self.click(0, Hit::MoveFile(self.state.selected, false));
+                self.state.move_file(self.state.selected, false);
+                self.redraw();
             }
             Action::MoveLater if free && idle && self.state.merge() => {
-                return self.click(0, Hit::MoveFile(self.state.selected, true));
+                self.state.move_file(self.state.selected, true);
+                self.redraw();
             }
             Action::ChooseTarget if !self.state.compress() => self.show_menu(MenuKind::Target),
             Action::Convert if free => self.start(),
@@ -1880,6 +1955,10 @@ impl Ui {
         state.full[1] = None;
         let before = state.batch.iter().filter_map(|i| state.sizes.get(*i)).sum();
         let (items, name) = (state.merge_items(), state.name.clone());
+        self.drafts.stop();
+        // After the merge the preview is drawn again, in case this stopped it.
+        self.drafted = None;
+        self.draft_from = self.draft_id + 1;
         let files: Vec<PathBuf> = state.batch.iter().map(|i| state.files[*i].clone()).collect();
         let total = if merge { 1 } else { files.len() };
         let cancel = Arc::new(AtomicBool::new(false));
@@ -2469,6 +2548,11 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
             WM_FRAME => {
                 let guess = *Box::from_raw(lparam.0 as *mut Option<Guess>);
                 with(|ui| ui.got_frame(wparam.0, guess));
+                return LRESULT(0);
+            }
+            WM_DRAFT => {
+                let drawn = *Box::from_raw(lparam.0 as *mut engine::Res<Drawn>);
+                with(|ui| ui.got_draft(wparam.0, drawn));
                 return LRESULT(0);
             }
             WM_DROPFILES => {
