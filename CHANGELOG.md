@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.30.0
+
+### New: Bulk edit
+
+Bulk edit in the sidebar (Alt+4) makes the same changes to many files at once. The preview shows them before you start.
+
+- Crop to a shape, cut the edges, turn and mirror.
+- Set the size by the longest side, the width, the height or a percentage.
+- Add a text or a picture as a watermark, once or over the whole picture.
+- Give new names with the old name, a number or the date. Find and replace works too.
+- Save pictures as JPG, PNG, WebP or AVIF, and remove the metadata.
+- The new files are copies. "Rename the original files" renames your own files instead, and you can undo it.
+- It has presets, and it runs from the command line with `--bulk`.
+
+Pictures and videos can get all changes. PDFs, sounds and other files only get new names. The preview of a video shows one frame and does not play.
+
+### Changed: the video editor
+
+- The options of a clip are in four tabs: Video, Audio, Speed and Adjust.
+- New options: size and place of the picture, fade in and fade out of the sound, and the exact length of a clip.
+- Play, the moment, the loudness and the zoom of the preview are in one bar under the picture.
+- The bar above the timeline has new icons for Turn, Mirror, Snapping (N) and the whole video (Shift+Z), and a zoom slider.
+- The clips are larger, and a loudspeaker before them mutes the whole video.
+
+### Update from 0.29.0
+
+Your settings, your colors, your presets and your recent list stay. Close Morphite, then run the installer or replace the old `morphite.exe`.
+
+Not tested yet: real HEIC and camera RAW photos (only sample files with the same structure), PSD files from Photoshop, RAR and password-protected files.
+
 ## 0.29.0
 
 ### New
