@@ -4,6 +4,7 @@ pub mod archive;
 mod data;
 mod image;
 pub mod media;
+mod meta;
 mod office;
 pub mod options;
 pub mod parts;
