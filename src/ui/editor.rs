@@ -2309,7 +2309,7 @@ fn option_rows(s: &State) -> (Vec<Row>, Vec<Section>) {
             if s.joint_now().is_some() {
                 return (super::film::joint_tab(s), vec![]);
             }
-            if s.timed() && e.film.whole_tab > 0 {
+            if s.timed() && !super::film::info_open(s) {
                 return (super::film::whole_tab(s), vec![]);
             }
             let first = if s.timed() { super::film::facts(s) } else { vec![Row::Note("Click a drawing or a text to change it. Drag it to another place, or pull its corners. The Delete key removes it.")] };
