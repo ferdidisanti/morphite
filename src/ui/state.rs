@@ -1769,7 +1769,7 @@ impl State {
     pub fn sliders(&self) -> Vec<(Control, Option<String>)> {
         if self.studio() {
             // Only the part goes through these options. The others are settings.
-            return if self.files.len() == 1 && self.moves() { vec![(Control::Range, None)] } else { vec![] };
+            return if self.tool == Tool::Ascii && self.files.len() == 1 && self.moves() { vec![(Control::Range, None)] } else { vec![] };
         }
         if self.merge() || self.compare() {
             return vec![];
@@ -2043,6 +2043,9 @@ impl State {
     pub fn place(&self) -> f64 {
         if let Some(p) = &self.playing {
             return p.place;
+        }
+        if self.gif() {
+            return self.gif_second(self.studio_place());
         }
         if self.merge() {
             let place = self.chosen_place.or(self.draft.as_ref().map(|d| d.place)).unwrap_or(0.0);

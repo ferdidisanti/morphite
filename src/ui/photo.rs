@@ -1,6 +1,7 @@
 //! Image Editor: the changes of each file with their history, the frame that chooses a part of the picture, and the options.
 
 use super::gfx::{Canvas, Rect, rect};
+use super::film::Film;
 use super::state::{Group, Hit, Knob, State};
 use super::studio::{Row, Section};
 use super::view::*;
@@ -79,6 +80,10 @@ pub struct Photos {
     drawn: (i32, i32, i32),
     /// The drawings of the other tools, while one of these two is open.
     pub others: Vec<(PathBuf, Ink)>,
+    /// The timeline of Video Editor while GIF Maker is open, and the other way around.
+    film: Option<Film>,
+    /// The length that ASCII Maker had before GIF Maker opened.
+    still: i32,
     /// A drawing changed, so the expected size is old.
     pub fresh: bool,
 }
@@ -157,11 +162,23 @@ impl State {
 
     /// The changes of the selected file.
     fn photo_edit(&self) -> Edit {
-        Edit::of(&self.settings, self.photos.crop.0, self.editor.inks.iter().map(|i| i.1.clone()).collect())
+        let mut edit = Edit::of(&self.settings, self.photos.crop.0, self.editor.inks.iter().map(|i| i.1.clone()).collect());
+        if !self.photo() {
+            edit.parts = self.gif_parts();
+            edit.motion = self.settings.num(Num::GifMotion);
+            edit.still = self.settings.num(Num::StillLength);
+        }
+        edit
     }
 
     fn put_photo(&mut self, edit: &Edit) {
         edit.put(&mut self.settings);
+        if self.tool == Tool::Gif {
+            self.settings.set_num(Num::GifMotion, edit.motion);
+            self.settings.set_num(Num::StillLength, edit.still);
+            let path = self.photos.path.clone();
+            self.put_gif_parts(path.as_ref(), &edit.parts);
+        }
         self.photos.crop = Crop(edit.crop);
         self.photos.drawn = self.photo_turns();
         self.editor.inks = self.photos.path.iter().flat_map(|p| edit.inks.iter().map(|i| (p.clone(), i.clone()))).collect();
@@ -224,6 +241,16 @@ impl State {
         }
         // The next file brings its own changes.
         self.put_photo(&Edit::default());
+        if (self.tool == Tool::Gif) != (tool == Tool::Gif) {
+            // A GIF is short, so its drawings show all the time at first.
+            let new = self.photos.film.take().unwrap_or_else(|| Film::new(tool == Tool::Gif));
+            self.photos.film = Some(std::mem::replace(&mut self.editor.film, new));
+            if tool == Tool::Gif {
+                self.photos.still = self.settings.num(Num::StillLength);
+            } else {
+                self.settings.set_num(Num::StillLength, self.photos.still);
+            }
+        }
         if !will {
             self.editor.inks = std::mem::take(&mut self.photos.others);
         }
@@ -249,7 +276,13 @@ impl State {
         }
         self.finish_text();
         self.note_photo();
-        let edit = path.as_ref().and_then(|p| self.histories().get(p)).map(|h| h.now().clone()).unwrap_or_default();
+        let mut edit = path.as_ref().and_then(|p| self.histories().get(p)).map(|h| h.now().clone()).unwrap_or_default();
+        if let Some(path) = path.as_ref().filter(|_| !self.photo()) {
+            // The length is one for all pictures. A new one from another file is no step of this one.
+            edit.still = self.settings.num(Num::StillLength);
+            let history = self.histories_mut().entry(path.clone()).or_default();
+            history.steps[history.at].still = edit.still;
+        }
         (self.photos.path, self.photos.grip) = (path, None);
         self.put_photo(&edit);
     }

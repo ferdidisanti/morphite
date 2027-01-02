@@ -58,9 +58,9 @@ PDFs, pictures and documents become one PDF. Drag the files into the order that 
 
 ### GIF Maker
 
-A video or a picture becomes a GIF, and the preview shows the real result while you change it. The side panel shows 69 effects on your own file, such as VHS, rain, glow, watercolor and broken glass, and 8 color filters. Trim, crop, speed up or play it both ways, or remove a green screen.
+A video or a picture becomes a GIF, and the preview shows the real result while you change it. The side panel shows 69 effects on your own file, such as VHS, rain, glow, watercolor and broken glass, and 8 color filters. A timeline cuts the video into parts, moves them, and sets when each text or drawing shows. Crop it, speed it up, play it both ways, or remove a green screen.
 
-![GIF Maker with dunes in the duotone effect and the side panel with the effects on the same video](assets/gif.png)
+![GIF Maker with dunes in the duotone effect, the timeline below, and the side panel with the effects on the same video](assets/gif.png)
 
 ### ASCII Maker
 

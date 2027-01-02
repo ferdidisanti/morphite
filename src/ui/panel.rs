@@ -1104,7 +1104,10 @@ fn large_parts(c: &mut Canvas, s: &mut State, hits: &mut Hits) -> f32 {
         c.shade(rect(0.0, 0.0, room, TITLE_HEIGHT), 0.0, light, light.alpha(0.03));
         let old = std::mem::replace(&mut c.t.ink, ink);
         editor::back(c, hits);
-        let left = editor::title_at(0.0, false);
+        let left = editor::title_at(0.0, s.gif());
+        if s.gif() {
+            timeline_button(c, hits, rect(editor::BACK + 14.0, TITLE_TOP, 36.0, 28.0), s.settings.on(Flag::EditorPages));
+        }
         let all = editor::title_end(c, side);
         c.t.ink = old;
         super::studio::editor(c, s, hits, rect(0.0, TITLE_HEIGHT, room, c.h - TITLE_HEIGHT));
@@ -1112,7 +1115,8 @@ fn large_parts(c: &mut Canvas, s: &mut State, hits: &mut Hits) -> f32 {
             editor::side_panel(c, s, hits, side);
         }
         if s.sketches() {
-            editor::photo_bar(c, s, hits, left, all, c.h - editor::LOW);
+            let low = c.h - editor::LOW - super::studio::timeline_height(c, s);
+            editor::photo_bar(c, s, hits, left, all, low);
         }
         let end = s.editor.top.map_or(all, |x| x - 12.0);
         c.t.ink = ink;

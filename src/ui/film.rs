@@ -1,4 +1,4 @@
-//! The editor of a merged video or sound: its clips, the timeline, and the times of the drawings.
+//! The editor of a merged video or sound: its clips, the timeline, and the times of the drawings. GIF Maker has the same timeline.
 //! `tape.rs` draws what only a sound has.
 
 use super::editor::{self, Dial, Do, InkTool, Page, Row, Section, dial_text};
@@ -15,7 +15,8 @@ use super::tape;
 use crate::engine::media::tape as sound;
 use crate::engine::effects::{Chosen, EFFECTS, Effect, LOOKS, Tune};
 use crate::engine::merge::{BLENDS, Item, JOINS, Join, Kind, LONGEST_BLEND, LONGEST_JOIN, LOUDEST, PLAIN, QUIET, SILENCE, SILENT, SPEEDS, Touch};
-use crate::settings::{Flag, Num};
+use crate::engine::studio::SPEEDS as GIF_SPEEDS;
+use crate::settings::{Flag, Num, Tool};
 use std::path::PathBuf;
 
 /// A part of a video in the timeline. The same file can have several.
@@ -144,6 +145,10 @@ pub struct Film {
 }
 
 impl Film {
+    pub fn new(always: bool) -> Film {
+        Film { always, ..Default::default() }
+    }
+
     /// The clip counts as chosen, and not its effect.
     pub fn drop_choice(&mut self) {
         self.effect = None;
@@ -226,6 +231,101 @@ impl State {
         self.film() || self.tape()
     }
 
+    pub fn gif(&self) -> bool {
+        self.tool == Tool::Gif && !self.files.is_empty()
+    }
+
+    /// True in the tools with a timeline.
+    pub fn lined(&self) -> bool {
+        self.timed() || self.gif()
+    }
+
+    /// True if the drawings have a time.
+    pub fn moving(&self) -> bool {
+        self.film() || self.gif()
+    }
+
+    /// The parts of the selected file. All of them have the speed of the GIF.
+    fn gif_cuts(&self) -> Vec<Cut> {
+        let Some(file) = self.files.get(self.selected) else { return vec![] };
+        let mut all: Vec<Cut> = self.editor.film.cuts.iter().filter(|c| c.file == *file && self.moves()).cloned().collect();
+        if all.is_empty() {
+            all.push(Cut::whole(file.clone()));
+        }
+        let speed = if self.moves() { GIF_SPEEDS[self.settings.num(Num::GifSpeed) as usize] } else { 1.0 };
+        for c in &mut all {
+            (c.touch, c.turn, c.join) = (Touch { speed: (speed * 100.0) as i32, ..Default::default() }, 0, None);
+        }
+        all
+    }
+
+    /// The same as seconds of the file. Nothing if the whole file stays.
+    pub fn gif_parts(&self) -> Vec<(f64, f64)> {
+        let all: Vec<(f64, f64)> = self.editor.film.cuts.iter().map(|c| (c.from, c.to)).collect();
+        if all == [(0.0, f64::INFINITY)] { vec![] } else { all }
+    }
+
+    pub fn put_gif_parts(&mut self, file: Option<&PathBuf>, parts: &[(f64, f64)]) {
+        let Some(file) = file else { return self.editor.film.cuts.clear() };
+        self.editor.film.cuts = parts.iter().map(|p| Cut { from: p.0, to: p.1, ..Cut::whole(file.clone()) }).collect();
+    }
+
+    /// The pictures of one way through a GIF, and how many there are in a second.
+    fn gif_pictures(&self) -> (f64, f64) {
+        let fps = self.settings.num(Num::GifFps) as f64 / (self.settings.num(Num::GifSkip) + 1) as f64;
+        ((self.tracks().map_or(0.0, |t| t.1) * fps).round().max(1.0), fps)
+    }
+
+    /// The second on the timeline for a place of the GIF from 0 to 1. The line goes left while a GIF plays backwards.
+    pub fn gif_second(&self, place: f64) -> f64 {
+        let end = self.tracks().map_or(0.0, |t| t.1);
+        let (count, fps) = self.gif_pictures();
+        match self.settings.num(Num::GifMotion) {
+            1 => (1.0 - place) * end,
+            2 if count > 1.0 => {
+                let n = place * (2.0 * count - 2.0);
+                (if n < count { n } else { 2.0 * count - 2.0 - n }).max(0.0) / fps
+            }
+            _ => place * end,
+        }
+        .min(end)
+    }
+
+    fn gif_place(&self, second: f64) -> f64 {
+        let end = self.tracks().map_or(0.0, |t| t.1).max(0.01);
+        let (count, fps) = self.gif_pictures();
+        // At the exact end of a picture the next one shows.
+        let second = second.clamp(0.0, (end - 1e-3).max(0.0)) + 1e-4;
+        match self.settings.num(Num::GifMotion) {
+            1 => 1.0 - second / end,
+            2 if count > 1.0 => (second * fps).min(count - 1.0) / (2.0 * count - 2.0),
+            _ => second / end,
+        }
+    }
+
+    /// Forward, backward, both ways, and forward again.
+    fn next_motion(&mut self) {
+        if self.running.is_some() || !self.moves() {
+            return;
+        }
+        self.finish_text();
+        let now = self.place();
+        self.settings.set_num(Num::GifMotion, (self.settings.num(Num::GifMotion) + 1) % 3);
+        // The same picture stays on screen.
+        self.seek(now);
+        self.ink_changed();
+    }
+
+    /// A picture leaves room at the right, so that the mouse can pull its end further.
+    fn film_room(&self, end: f64) -> f64 {
+        if self.gif() && !self.moves() { end * 1.5 } else { end }.max(0.1)
+    }
+
+    /// The height of a clip in the timeline, and the part of it below the pictures.
+    fn clip_high(&self) -> f32 {
+        if self.gif() { CLIP - SOUND + 5.0 } else { CLIP }
+    }
+
     /// The option for the transitions of all sounds.
     fn usual_join(&self) -> (i32, i32) {
         (self.settings.num(Num::MergeSoundJoin), self.settings.num(Num::MergeSoundCross))
@@ -233,6 +333,9 @@ impl State {
 
     /// The clips of the new file with their transitions. Sounds without one of their own follow the option for all.
     pub fn cuts(&self) -> Vec<Cut> {
+        if self.gif() {
+            return self.gif_cuts();
+        }
         let mut all = self.own_cuts();
         if self.tape() {
             let items: Vec<Item> = all.iter().map(|c| self.item_of(c)).collect();
@@ -301,6 +404,14 @@ impl State {
 
     /// The seconds of a file. The samples of a sound tell them better than its head.
     pub fn file_seconds(&self, file: &PathBuf) -> Option<f64> {
+        if self.gif() {
+            if !self.moves() {
+                return Some(self.settings.num(Num::StillLength) as f64 / 10.0);
+            }
+            if self.studio_length() > 0.0 {
+                return Some(self.studio_length());
+            }
+        }
         let wave = self.tapes.get(file).filter(|w| self.tape() && !w.is_empty()).map(|w| w.len() as f64 / sound::FINE as f64);
         wave.or_else(|| self.facts.get(file).map(|f| f.seconds)).filter(|s| *s > 0.0)
     }
@@ -421,24 +532,28 @@ impl State {
 
     /// Goes to a second of the new video.
     pub fn seek(&mut self, t: f64) {
+        if self.gif() {
+            let place = self.gif_place(t);
+            return self.studio.go_to(place);
+        }
         let end = self.tracks().map_or(0.0, |t| t.1);
         self.chosen_place = Some((t.clamp(0.0, (end - 0.1).max(0.0)) * 100.0).round() / 100.0);
     }
 
     /// One frame to the left or to the right.
     pub fn step_frame(&mut self, by: f64) {
-        let fps = if self.tape() { 20.0 } else { self.merged_frame().map_or(30.0, |f| f.1) };
+        let fps = if self.gif() { self.gif_pictures().1 } else if self.tape() { 20.0 } else { self.merged_frame().map_or(30.0, |f| f.1) };
         // Two decimals are enough to reach each frame of up to 60 in a second.
         self.seek(self.place() + by / fps);
     }
 
     /// Before a change of the clips: from here on, the list of them counts, and the change can be undone.
     fn cut_now(&mut self) -> bool {
-        if self.running.is_some() || !self.timed() {
+        if self.running.is_some() || !self.lined() {
             return false;
         }
         self.finish_text();
-        let (own, mut cuts) = (self.own_cuts(), self.cuts());
+        let (own, mut cuts) = (if self.gif() { vec![] } else { self.own_cuts() }, self.cuts());
         for (cut, own) in cuts.iter_mut().zip(own) {
             // A plain cut that the user wants stays one.
             cut.join = cut.join.or(own.join);
@@ -470,6 +585,10 @@ impl State {
 
     /// Gives the files the order of the clips. One without a clip leaves the list, and an undo brings it back.
     pub fn match_files(&mut self) {
+        // The timeline of a GIF has only one file.
+        if self.gif() {
+            return;
+        }
         let mut order: Vec<PathBuf> = vec![];
         for c in &self.editor.film.cuts {
             if !order.contains(&c.file) {
@@ -489,6 +608,9 @@ impl State {
 
     /// The clips follow the files after the user opened, removed or sorted some. Otherwise an undo brings old files back.
     pub fn fit_cuts(&mut self) {
+        if self.tool == Tool::Gif {
+            return;
+        }
         let film = &mut self.editor.film;
         film.cuts.retain(|c| self.files.contains(&c.file));
         if !film.cuts.is_empty() {
@@ -504,7 +626,7 @@ impl State {
 
     /// Where a cut at the current place would go: the clip and the second of its file.
     fn split_place(&self) -> Option<(usize, f64)> {
-        let (tracks, _) = self.tracks()?;
+        let (tracks, _) = self.tracks().filter(|_| self.divides())?;
         let t = self.place();
         let inside = |i: &usize| {
             let c = &tracks[*i];
@@ -512,6 +634,11 @@ impl State {
         };
         let i = self.editor.film.clip.filter(|i| *i < tracks.len() && inside(i)).or(Some(Self::clip_at(&tracks, t)).filter(inside))?;
         Some((i, self.second_of(i, &tracks[i], t)))
+    }
+
+    /// A picture in GIF Maker shows the same all the time, so it has no parts.
+    pub fn divides(&self) -> bool {
+        !self.gif() || self.moves()
     }
 
     /// The clip that a split would divide.
@@ -660,7 +787,7 @@ impl State {
     }
 
     pub fn copy_clip(&mut self) {
-        let Some(i) = self.clip_now().filter(|_| self.cut_now()) else { return };
+        let Some(i) = self.clip_now().filter(|_| self.divides() && self.cut_now()) else { return };
         let one = self.editor.film.cuts[i].clone();
         self.editor.film.cuts[i].join = None;
         self.editor.film.cuts.insert(i + 1, one);
@@ -937,6 +1064,7 @@ impl State {
             Do::TurnClip => self.change_clip(|c| c.turn = (c.turn + if c.touch.mirror != c.touch.flip { 3 } else { 1 }) % 4),
             Do::Mirror => self.change_clip(|c| c.touch.mirror = !c.touch.mirror),
             Do::Flip => self.change_clip(|c| c.touch.flip = !c.touch.flip),
+            Do::Back | Do::Both if self.gif() => self.next_motion(),
             Do::Back => {
                 if self.can_reverse() {
                     self.change_clip(|c| c.touch.back = !c.touch.back);
@@ -1273,7 +1401,7 @@ impl State {
         if self.tape() {
             return HEAD + RULER + 8.0 + tape::HIGH + 20.0 + more;
         }
-        HEAD + RULER + self.lanes().clamp(1, 3) as f32 * LANE + 6.0 + CLIP + 20.0 + more
+        HEAD + RULER + self.lanes().clamp(1, 3) as f32 * LANE + 6.0 + self.clip_high() + if self.gif() { 12.0 } else { 20.0 } + more
     }
 
     /// True if a clip has an effect of its picture, or of its sound. A sound has no picture.
@@ -1284,7 +1412,7 @@ impl State {
     fn film_plan(&self) -> Option<Plan> {
         let f = &self.editor.film;
         let (tracks, end) = self.tracks()?;
-        let fit = (f.area.w - PAD * 2.0).max(1.0) as f64 / end.max(0.1);
+        let fit = (f.area.w - PAD * 2.0).max(1.0) as f64 / self.film_room(end);
         let (k, left) = f.haul.map_or((fit * f.zoom, f.left), |h| h.view);
         let mut plan = Plan { k, left, end, bars: vec![], effects: vec![], clips: vec![] };
         // While the mouse pulls a start, the clip stays where its end is.
@@ -1299,7 +1427,7 @@ impl State {
             let (a, b) = (plan.x(f.area, span.0), plan.x(f.area, span.1));
             plan.bars.push(Bar { ink, span, r: rect(a, top + line as f32 * lane, (b - a).max(4.0), (lane - 2.0).max(2.0)) });
         }
-        let (y, high) = if self.tape() { (top + 6.0, tape::HIGH) } else { (top + count.clamp(1, 3) as f32 * LANE + 4.0, CLIP) };
+        let (y, high) = if self.tape() { (top + 6.0, tape::HIGH) } else { (top + count.clamp(1, 3) as f32 * LANE + 4.0, self.clip_high()) };
         let y = y + if self.has_effects(true) { EFFECT } else { 0.0 };
         for (i, t) in tracks.iter().enumerate() {
             let more = shift.filter(|s| i >= s.0).map_or(0.0, |s| s.1);
@@ -1324,7 +1452,7 @@ impl State {
         if self.tape() {
             return Some(r.y + r.h - 5.0 - level(cut.touch.volume) * (r.h - NAME - 10.0));
         }
-        let sounds = self.tapes.get(&cut.file).is_some_and(|w| !w.is_empty()) && !self.settings.on(Flag::MergeMute);
+        let sounds = !self.gif() && self.tapes.get(&cut.file).is_some_and(|w| !w.is_empty()) && !self.settings.on(Flag::MergeMute);
         sounds.then(|| r.y + r.h - 3.0 - level(cut.touch.volume) * (SOUND - 6.0))
     }
 
@@ -1361,7 +1489,8 @@ impl State {
             };
             Some((i, join, rect(x - wide / 2.0, y - 10.0, wide, 20.0)))
         };
-        plan.clips.windows(2).enumerate().filter_map(one).collect()
+        // A GIF has plain cuts.
+        plan.clips.windows(2).enumerate().filter(|_| !self.gif()).filter_map(one).collect()
     }
 
     /// What is under the mouse.
@@ -1559,6 +1688,13 @@ impl State {
                     cut.touch.volume = pulled(haul.old.0 as f32, up);
                 }
             }
+            // The end of a picture sets the length of the GIF.
+            Grab::Edge(_, end) if !self.divides() => {
+                if end {
+                    let range = Num::StillLength.range();
+                    self.settings.set_num(Num::StillLength, (((haul.old.1 + by) * 10.0).round() as i32).clamp(range.min, range.max));
+                }
+            }
             Grab::Edge(i, end) => {
                 let Some(cut) = self.editor.film.cuts.get(i).cloned() else { return };
                 let seconds = self.file_seconds(&cut.file).unwrap_or(0.0);
@@ -1680,6 +1816,7 @@ impl State {
                     self.seek(plan.time(self.editor.film.area, haul.down));
                 }
             }
+            Grab::Edge(..) if !self.divides() => self.ink_changed(),
             Grab::Edge(i, end) => {
                 if let Some(cut) = self.editor.film.cuts.get(i).cloned()
                     && !end
@@ -1715,10 +1852,10 @@ impl State {
         let Some(plan) = self.film_plan() else { return };
         let area = self.editor.film.area;
         let t = at.map_or_else(|| self.place(), |x| plan.time(area, x));
-        let (x, most) = (plan.x(area, t), self.most_zoom());
+        let (x, most, room) = (plan.x(area, t), self.most_zoom(), self.film_room(plan.end));
         let film = &mut self.editor.film;
         film.zoom = (film.zoom * by).clamp(1.0, most);
-        let k = (area.w - PAD * 2.0).max(1.0) as f64 / plan.end.max(0.1) * film.zoom;
+        let k = (area.w - PAD * 2.0).max(1.0) as f64 / room * film.zoom;
         film.left = t - (x - area.x - PAD) as f64 / k;
         self.scroll_film(0.0);
     }
@@ -1737,9 +1874,10 @@ impl State {
 
     pub fn scroll_film(&mut self, by: f32) {
         let Some(plan) = self.film_plan() else { return };
+        let room = self.film_room(plan.end);
         let film = &mut self.editor.film;
         let shown = (film.area.w - PAD * 2.0).max(1.0) as f64 / plan.k;
-        film.left = (film.left + by as f64 / plan.k).clamp(0.0, (plan.end - shown).max(0.0));
+        film.left = (film.left + by as f64 / plan.k).clamp(0.0, (room - shown).max(0.0));
     }
 }
 
@@ -2200,17 +2338,17 @@ pub fn timeline(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
     head(c, s, hits, rect(area.x, area.y, area.w, HEAD));
     c.fill(rect(area.x, area.y + HEAD - 1.0, area.w, 1.0), 0.0, c.t.ink(0.07));
     let tape = s.tape();
-    let side = if tape { 0.0 } else { SIDE };
+    let side = if tape || s.gif() { 0.0 } else { SIDE };
     let body = rect(area.x + side, area.y + HEAD, area.w - side, area.h - HEAD);
     s.editor.film.area = body;
     if s.editor.film.haul.is_none() {
         s.scroll_film(0.0);
     }
     let Some(plan) = s.film_plan() else {
-        let text = if s.tape() { "Reading the sounds..." } else { "Reading the videos..." };
+        let text = if s.gif() { "Reading the file..." } else if s.tape() { "Reading the sounds..." } else { "Reading the videos..." };
         return c.text(text, body, Regular, 12.5, Center, c.t.ink(FAINT));
     };
-    if s.playing.is_some() && s.editor.film.zoom > 1.0 {
+    if (s.playing.is_some() || s.gif() && s.studio.playing) && s.editor.film.zoom > 1.0 {
         // The timeline follows the video.
         let x = plan.x(body, s.place());
         if x > body.x + body.w - 30.0 || x < body.x {
@@ -2218,7 +2356,7 @@ pub fn timeline(c: &mut Canvas, s: &mut State, hits: &mut Hits, area: Rect) {
         }
     }
     // The sound of all clips.
-    if let Some((_, r)) = plan.clips.first().filter(|_| !tape) {
+    if let Some((_, r)) = plan.clips.first().filter(|_| side > 0.0) {
         let mute = s.settings.on(Flag::MergeMute);
         let b = rect(area.x + 10.0, r.y + r.h / 2.0 - 14.0, 28.0, 28.0);
         let hover = hits.add(b, Hit::Toggle(Flag::MergeMute));
@@ -2433,7 +2571,8 @@ fn clip(c: &mut Canvas, s: &mut State, cut: &Cut, track: &Track, r: Rect, view: 
     let (seconds, ratio) = (facts.0.max(0.1), if facts.1 > 0.0 { facts.1 } else { 1.7 });
     let paint = c.t.base.mix(c.t.accent, 0.34).alpha(1.0);
     c.fill(r, 6.0, paint);
-    let film = rect(r.x, r.y + NAME, r.w, r.h - NAME - SOUND);
+    let gif = s.gif();
+    let film = rect(r.x, r.y + NAME, r.w, r.h - NAME - if gif { 5.0 } else { SOUND });
     let count = stills(seconds);
     let wide = (film.h * ratio).max(8.0);
     let second = |x: f32| {
@@ -2444,6 +2583,16 @@ fn clip(c: &mut Canvas, s: &mut State, cut: &Cut, track: &Track, r: Rect, view: 
     while x < (r.x + r.w).min(view.x + view.w) {
         let n = ((second(x + wide / 2.0).clamp(0.0, seconds) / seconds * count as f64) as u32).min(count - 1);
         let key = (cut.file.clone(), n);
+        if !s.divides() {
+            // A picture shows itself all along.
+            if let Some(b) = s.thumbs.get(&cut.file).and_then(|t| t.1.as_ref()) {
+                let left = x.max(view.x);
+                let part = rect(left, film.y, (x + wide).min(r.x + r.w).min(view.x + view.w) - left, film.h);
+                c.picture_part(b, rect(x, film.y, wide, film.h), film, part, 0.0);
+            }
+            x += wide;
+            continue;
+        }
         match s.stills.get(&key) {
             Some(Some(b)) => {
                 let place = rect(x, film.y, wide, film.h);
@@ -2457,6 +2606,10 @@ fn clip(c: &mut Canvas, s: &mut State, cut: &Cut, track: &Track, r: Rect, view: 
         x += wide;
     }
     let t = cut.touch;
+    if gif {
+        let way = ["", "Backwards", "Both ways"][s.settings.num(Num::GifMotion) as usize];
+        return label(c, cut, &t, track.len, way, r, view);
+    }
     // The loudness, with its fades.
     match s.tapes.get(&cut.file) {
         Some(all) if !all.is_empty() => {
@@ -2477,11 +2630,11 @@ fn clip(c: &mut Canvas, s: &mut State, cut: &Cut, track: &Track, r: Rect, view: 
         Some(_) => {}
         None => s.wants.push(Want::Tape(cut.file.clone())),
     }
-    label(c, cut, &t, track.len, r, view);
+    label(c, cut, &t, track.len, if t.back { "Backwards" } else { "" }, r, view);
 }
 
 /// Writes the name of a clip, its length and its changes above it.
-pub fn label(c: &mut Canvas, cut: &Cut, t: &Touch, long: f64, r: Rect, view: Rect) {
+pub fn label(c: &mut Canvas, cut: &Cut, t: &Touch, long: f64, way: &str, r: Rect, view: Rect) {
     let mut words = vec![file_name(cut), panel::precise(long + 1e-6)];
     if t.speed != 100 {
         words.push(format!("{}x", t.speed as f64 / 100.0));
@@ -2489,8 +2642,8 @@ pub fn label(c: &mut Canvas, cut: &Cut, t: &Touch, long: f64, r: Rect, view: Rec
     if t.volume != 0 {
         words.push(if t.volume < QUIET { "Muted".into() } else { decibels(t.volume) });
     }
-    if t.back {
-        words.push("Backwards".into());
+    if !way.is_empty() {
+        words.push(way.into());
     }
     let left = r.x.max(view.x) + 9.0;
     let room = (r.x + r.w).min(view.x + view.w) - left - 9.0;
@@ -2555,6 +2708,15 @@ pub fn action_icon(c: &mut Canvas, what: Do, r: Rect, ink: Color) {
             line(&[(-2.4, -2.6), (-5.0, 0.0), (-2.4, 2.6)]);
             return line(&[(2.4, -2.6), (5.0, 0.0), (2.4, 2.6)]);
         }
+        Do::Both => {
+            // Bars that get higher to both sides, and an arrow with two ends.
+            for (x, h) in [(-6.0, 6.0), (-2.0, 3.4), (2.0, 3.4), (6.0, 6.0)] {
+                line(&[(x, -h), (x, h * 0.35)]);
+            }
+            line(&[(-6.5, 5.5), (6.5, 5.5)]);
+            line(&[(-3.8, 3.0), (-6.5, 5.5), (-3.8, 8.0)]);
+            return line(&[(3.8, 3.0), (6.5, 5.5), (3.8, 8.0)]);
+        }
         Do::Back => {
             // Bars that get higher, and an arrow to the left.
             for (i, h) in [6.0, 4.6, 3.2, 1.8].into_iter().enumerate() {
@@ -2572,7 +2734,7 @@ pub fn action_icon(c: &mut Canvas, what: Do, r: Rect, ink: Color) {
             return line(&[(2.6, -2.2), (0.6, 0.0), (2.6, 2.2)]);
         }
         Do::AllJoins => return joint_sign(c, x, y, 0.9, 1.4, ink),
-        Do::TurnClip => '\u{E7AD}',
+        Do::TurnClip | Do::TurnPage => '\u{E7AD}',
         Do::Cut => '\u{E8C6}',
         Do::Copy => '\u{E8C8}',
         Do::Paste => '\u{E77F}',
@@ -2619,7 +2781,10 @@ fn head(c: &mut Canvas, s: &mut State, hits: &mut Hits, r: Rect) {
     }
     line(c, &mut x);
     let back = clip && s.clip_now().and_then(|i| s.cuts().get(i).map(|c| c.touch.back)).unwrap_or_default();
-    let tools = if s.tape() {
+    let tools = if s.gif() {
+        let (parts, way) = (idle && s.divides(), s.settings.num(Num::GifMotion));
+        vec![(Do::Double, parts || idle && s.editor.target().is_some(), false), (Do::TurnPage, idle, false), (Do::Mirror, idle, false), (Do::Flip, idle, false), (if way == 2 { Do::Both } else { Do::Back }, parts, way > 0)]
+    } else if s.tape() {
         vec![(Do::Double, idle, false), (Do::Back, clip && s.can_reverse(), back), (Do::Pauses, idle && s.tapes_ready(), false)]
     } else {
         vec![(Do::Double, idle, false), (Do::TurnClip, clip, false), (Do::Mirror, clip, clip && mirror.0), (Do::Flip, clip, clip && mirror.1), (Do::Back, clip && s.can_reverse(), back)]
@@ -2692,6 +2857,98 @@ mod tests {
         let mut ink = Ink::default();
         let file = s.time_ink(&mut ink).unwrap();
         s.editor.inks.push((file, ink));
+    }
+
+    /// GIF Maker with a film of 10 seconds.
+    fn gif() -> State {
+        let mut s = State::new(Settings::default());
+        s.set_tool(Tool::Gif);
+        s.set_files(vec!["a.mp4".into()]);
+        s.facts.insert("a.mp4".into(), Facts { seconds: 10.0, ratio: 1.5, ..Default::default() });
+        s.studio.play(false);
+        s.editor.film.area = rect(0.0, 0.0, 1032.0, 200.0);
+        s
+    }
+
+    #[test]
+    fn a_gif_has_parts() {
+        let mut s = gif();
+        s.seek(4.0);
+        assert!((s.place() - 4.0).abs() < 0.01 && s.can_split());
+        s.act_film(Do::Split);
+        s.seek(6.0);
+        s.act_film(Do::CutRight);
+        assert_eq!(s.gif_parts(), [(0.0, 4.0), (4.0, 6.0)]);
+        s.move_clip(1, 0);
+        assert_eq!(s.gif_parts(), [(4.0, 6.0), (0.0, 4.0)]);
+        s.copy_clip();
+        assert_eq!((s.gif_parts().len(), s.studio_order().parts.len()), (3, 3));
+        s.drop_clip();
+        s.undo_ink(false);
+        s.undo_ink(false);
+        s.undo_ink(false);
+        assert_eq!(s.gif_parts(), [(0.0, 4.0), (4.0, 6.0)]);
+        // Video Editor has its own clips, and these come back.
+        s.set_tool(Tool::Video);
+        assert_eq!(s.cuts().len(), 1);
+        s.set_tool(Tool::Gif);
+        assert_eq!(s.gif_parts().len(), 2);
+        assert_eq!(s.photo_edits()[0].1.parts.len(), 2);
+    }
+
+    #[test]
+    fn a_gif_plays_both_ways() {
+        let mut s = gif();
+        s.seek(3.0);
+        for way in [1, 2, 0] {
+            s.act_film(Do::Back);
+            assert_eq!(s.settings.num(Num::GifMotion), way);
+            assert!((s.place() - 3.0).abs() < 0.02, "{way} {}", s.place());
+        }
+        s.act_film(Do::Back);
+        // The line starts at the right end.
+        assert!(s.gif_second(0.0) == 10.0 && s.gif_second(1.0) == 0.0);
+        s.undo_ink(false);
+        assert_eq!(s.settings.num(Num::GifMotion), 0);
+        s.settings.set_num(Num::GifMotion, 2);
+        assert!((s.gif_second(0.5) - 10.0).abs() < 0.1 && s.gif_second(1.0) == 0.0);
+    }
+
+    #[test]
+    fn drawings_in_a_gif_have_a_time() {
+        let mut s = gif();
+        s.seek(2.0);
+        let mut one = Ink { points: vec![(0.0, 0.0)], ..Default::default() };
+        let file = s.time_ink(&mut one).unwrap();
+        assert!(one.always);
+        s.editor.inks.push((file, one));
+        s.editor.picked = Some(0);
+        s.act_film(Do::Always(false));
+        let span = |s: &State| s.spans(&"a.mp4".into(), &s.editor.inks[0].1).iter().map(|x| (x.0.round(), x.1.round())).collect::<Vec<_>>();
+        assert_eq!(span(&s), [(2.0, 7.0)]);
+        s.settings.set_num(Num::GifSpeed, 4);
+        assert_eq!(s.tracks().unwrap().1, 5.0);
+        println!("{:?}", s.spans(&"a.mp4".into(), &s.editor.inks[0].1));
+        // At twice the speed, the same moment comes after one second.
+        assert_eq!(span(&s), [(1.0, 5.0)]);
+    }
+
+    #[test]
+    fn the_end_of_a_picture_sets_the_length() {
+        let mut s = gif();
+        s.set_files(vec!["a.png".into(), "b.png".into()]);
+        assert_eq!((s.tracks().unwrap().1, s.can_split(), s.can_delete()), (3.0, false, false));
+        let r = s.film_plan().unwrap().clips[0].1;
+        s.press_film(r.x + r.w - 2.0, r.y + 30.0);
+        s.drag_film(r.x + r.w - 2.0 + r.w / 3.0, r.y + 30.0);
+        s.release_film();
+        assert_eq!(s.settings.num(Num::StillLength), 40);
+        // It is the same for the other picture, and there it is no step to undo.
+        s.select(1);
+        assert_eq!((s.settings.num(Num::StillLength), s.photo_steps(false)), (40, false));
+        s.select(0);
+        s.undo_ink(false);
+        assert_eq!(s.settings.num(Num::StillLength), 30);
     }
 
     #[test]
