@@ -1,6 +1,6 @@
 //! Drawing with Direct2D on the CPU. No GPU device is created, which keeps memory use low.
 
-use crate::engine::ink::{Matrix, Seg, moved};
+use crate::engine::ink::{Matrix, Paint, Part, Seg, geometry, stroke_style};
 use std::collections::HashMap;
 use windows::Win32::Foundation::{COLORREF, HWND, RECT};
 use windows::Win32::Graphics::Direct2D::Common::*;
@@ -131,6 +131,7 @@ pub struct Gfx {
     icon_family: HSTRING,
     look: Look,
     round: ID2D1StrokeStyle,
+    sharp: ID2D1StrokeStyle,
     dashed: ID2D1StrokeStyle,
 }
 
@@ -160,11 +161,11 @@ impl Gfx {
                 dashStyle: dash,
                 dashOffset: 0.0,
             };
-            let round = d2d.CreateStrokeStyle(&style(D2D1_DASH_STYLE_SOLID), None)?;
+            let (round, sharp) = (stroke_style(&d2d, true)?, stroke_style(&d2d, false)?);
             let dashed = d2d.CreateStrokeStyle(&style(D2D1_DASH_STYLE_CUSTOM), Some(&[4.0, 5.0]))?;
             let look = Look { size: 1.0, weight: 1, ..Default::default() };
             let default_family = text_family.clone();
-            Ok(Gfx { d2d, write, fonts: HashMap::new(), default_family, text_family, icon_family, look, round, dashed })
+            Ok(Gfx { d2d, write, fonts: HashMap::new(), default_family, text_family, icon_family, look, round, sharp, dashed })
         }
     }
 
@@ -362,48 +363,42 @@ impl Canvas<'_> {
         }
     }
 
-    /// Draws an outline after `m` moved it: filled, or as a line with this width.
-    pub fn outline(&self, segs: &[Seg], m: Matrix, width: Option<f32>, c: Color) {
-        let at = |p| {
-            let (x, y) = moved(m, p);
-            Vector2 { X: x, Y: y }
-        };
+    /// Draws a part of a drawing after `m` moved it.
+    pub fn outline(&self, part: &Part, m: Matrix, c: Color) {
         let draw = || -> Result<()> {
+            let shape = geometry(&self.gfx.d2d, &part.segs, part.paint)?;
+            let [m11, m12, m21, m22, dx, dy] = m.map(|v| v as f32);
             unsafe {
-                let shape = self.gfx.d2d.CreatePathGeometry()?;
-                let sink = shape.Open()?;
-                sink.SetFillMode(D2D1_FILL_MODE_WINDING);
-                let mut open = false;
-                for seg in segs {
-                    match *seg {
-                        Seg::Move(p) => {
-                            if open {
-                                sink.EndFigure(D2D1_FIGURE_END_OPEN);
-                            }
-                            sink.BeginFigure(at(p), if width.is_none() { D2D1_FIGURE_BEGIN_FILLED } else { D2D1_FIGURE_BEGIN_HOLLOW });
-                            open = true;
-                        }
-                        Seg::Line(p) if open => sink.AddLine(at(p)),
-                        Seg::Curve(a, b, c) if open => sink.AddBezier(&D2D1_BEZIER_SEGMENT { point1: at(a), point2: at(b), point3: at(c) }),
-                        Seg::Close if open => {
-                            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
-                            open = false;
-                        }
-                        _ => {}
-                    }
+                // The brush keeps its color, so only the shape moves.
+                let mut old = Matrix3x2::identity();
+                self.target.GetTransform(&mut old);
+                self.target.SetTransform(&(Matrix3x2 { M11: m11, M12: m12, M21: m21, M22: m22, M31: dx, M32: dy } * old));
+                match part.paint {
+                    Paint::Line(w, round) => self.target.DrawGeometry(&shape, self.paint(c), w, if round { &self.gfx.round } else { &self.gfx.sharp }),
+                    _ => self.target.FillGeometry(&shape, self.paint(c), None),
                 }
-                if open {
-                    sink.EndFigure(D2D1_FIGURE_END_OPEN);
-                }
-                sink.Close()?;
-                match width {
-                    Some(w) => self.target.DrawGeometry(&shape, self.paint(c), w, &self.gfx.round),
-                    None => self.target.FillGeometry(&shape, self.paint(c), None),
-                }
-                Ok(())
+                self.target.SetTransform(&old);
             }
+            Ok(())
         };
         let _ = draw();
+    }
+
+    /// A closed or open drawing for a button. The points are around `x` and `y`.
+    pub fn sketch(&self, x: f32, y: f32, points: &[(f32, f32)], closed: bool, width: f32, c: Color) {
+        let mut segs = vec![Seg::Move(points[0])];
+        segs.extend(points[1..].iter().map(|p| Seg::Line(*p)));
+        if closed {
+            segs.push(Seg::Close);
+        }
+        let paint = Paint::Line(width, true);
+        self.outline(&Part { segs, paint, color: 0 }, [1.0, 0.0, 0.0, 1.0, x as f64, y as f64], c);
+    }
+
+    /// The edge of a circle.
+    pub fn ring(&self, x: f32, y: f32, radius: f32, width: f32, c: Color) {
+        let shape = D2D1_ELLIPSE { point: Vector2 { X: x, Y: y }, radiusX: radius, radiusY: radius };
+        unsafe { self.target.DrawEllipse(&shape, self.paint(c), width, None) };
     }
 
     pub fn circle(&self, x: f32, y: f32, radius: f32, c: Color) {
