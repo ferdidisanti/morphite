@@ -138,7 +138,17 @@ pub fn find_engines(app: &Path) -> Engines {
 
 /// The programs to use, with the user's choice between LibreOffice and Microsoft Office.
 pub fn engines_for(settings: &Settings) -> Engines {
+    #[cfg(test)]
+    if VIDEO_TEST.get() {
+        return Engines { ffmpeg: true, ..Default::default() };
+    }
     engines().prefer(settings.num(Num::Office) == 1)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The tests run without FFmpeg. With this, the window takes videos as if it was there.
+    pub static VIDEO_TEST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Removes the work folder on every exit path.

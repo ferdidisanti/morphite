@@ -230,7 +230,7 @@ fn wave(c: &mut Canvas, s: &State, hits: &mut Hits, view: Rect, all: &[f32], sec
 }
 
 /// Draws the selected picture, or says why there is none. With a result, a line divides before and after.
-fn shot(c: &mut Canvas, s: &mut State, hits: &mut Hits, view: Rect, large: bool) {
+pub fn shot(c: &mut Canvas, s: &mut State, hits: &mut Hits, view: Rect, large: bool) {
     let merge = s.merge();
     if let Some(d) = s.draft.as_ref().filter(|_| merge) {
         if let Some(problem) = &d.problem {
@@ -281,6 +281,11 @@ fn shot(c: &mut Canvas, s: &mut State, hits: &mut Hits, view: Rect, large: bool)
     if merge && s.in_pages() {
         // A white page needs an edge on a light panel.
         c.stroke(shown, radius, c.t.ink(0.14));
+    }
+    if merge && s.film() && s.draft.as_ref().is_some_and(|d| !d.sizes.is_empty()) {
+        c.clip(shown);
+        super::editor::inks(c, s, 0, place);
+        c.unclip();
     }
     let only_before = compare && pictures[0].is_some() && pictures[1].is_none();
     s.need_full = need_full;
@@ -1074,6 +1079,21 @@ fn preview_back(c: &mut Canvas, s: &State) {
 }
 
 /// The selected picture over the whole window, with its zoom.
+/// Shows or hides the timeline below a video.
+fn timeline_button(c: &Canvas, hits: &mut Hits, r: Rect, on: bool) {
+    let hover = hits.add(r, Hit::Do(Do::Pages));
+    if hover {
+        c.fill(r, small_radius(c), c.t.ink(0.10));
+    }
+    let color = c.t.ink(if hover { TEXT } else { DIM });
+    let frame = rect((r.x + r.w / 2.0 - 7.5).round(), (r.y + r.h / 2.0 - 6.5).round(), 15.0, 13.0);
+    c.stroke(frame, 3.0, color);
+    c.fill(rect(frame.x + 1.0, frame.y + 8.0, 13.0, 1.0), 0.0, color);
+    if on {
+        c.fill(rect(frame.x + 1.0, frame.y + 9.0, 13.0, 3.0), 0.0, color.alpha(0.35));
+    }
+}
+
 pub fn large_preview(c: &mut Canvas, s: &mut State, hits: &mut Hits) {
     hits.add(rect(0.0, TITLE_HEIGHT, c.w, c.h - TITLE_HEIGHT), Hit::Large(false));
     preview_back(c, s);
@@ -1083,7 +1103,8 @@ pub fn large_preview(c: &mut Canvas, s: &mut State, hits: &mut Hits) {
         s.leaf_wants[0] = vec![0];
     }
     let height = c.h - TITLE_HEIGHT - editor::BAR;
-    if s.merge() && s.in_pages() && s.draft.as_ref().is_some_and(|d| d.problem.is_none() && d.pages > 0) {
+    let film = s.film() && s.draft.as_ref().is_none_or(|d| d.problem.is_none());
+    if film || s.merge() && s.in_pages() && s.draft.as_ref().is_some_and(|d| d.problem.is_none() && d.pages > 0) {
         editor::editor(c, s, hits);
         let side = s.editor.side.w;
         // The bar at the top has the color of the panels, not of the background.
@@ -1096,6 +1117,11 @@ pub fn large_preview(c: &mut Canvas, s: &mut State, hits: &mut Hits) {
                 left = 52.0;
             }
             layout_button(c, hits, rect(8.0, 8.0, 36.0, 28.0), false, side > 0.0, Hit::Do(Do::Pages));
+        }
+        if film {
+            c.t.ink = ink;
+            left = 52.0;
+            timeline_button(c, hits, rect(8.0, 8.0, 36.0, 28.0), s.settings.on(Flag::EditorPages));
         }
         c.t.ink = old;
         // At the right are the tools or the buttons.

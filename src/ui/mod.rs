@@ -1,6 +1,7 @@
 //! The window: messages, mouse, keyboard and dialogs. Nothing runs while the app is idle.
 
 mod editor;
+mod film;
 mod gallery;
 mod gfx;
 mod loader;
@@ -29,7 +30,7 @@ use state::{
     Choice, Draft, Drag, Edit, Leaf, Expected, Hit, Knob, Last, MAX_LENS, Mark, MenuKind, Phase, Setup, State, Status, Task, parse_number, quality_at,
 };
 use crate::engine::ink::Kind;
-use editor::{Do, InkTool, Way, Move, Press};
+use editor::{Dial, Do, InkTool, Way, Move, Press};
 use std::cell::RefCell;
 use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
@@ -548,6 +549,8 @@ impl Ui {
             (Want::Full(path, place, after), Got::Full(picture)) if s.large => {
                 s.full[after as usize] = Some((path, place, picture));
             }
+            (Want::Still(path, n, _), Got::Still(picture)) => _ = s.stills.insert((path, n), picture),
+            (Want::Wave(path), Got::Wave(all)) if s.film() => _ = s.waves.insert(path, all),
             (Want::Wave(path), Got::Wave(all)) if s.files.get(s.selected) == Some(&path) => s.wave = Some((path, all)),
             _ => {}
         }
@@ -612,7 +615,7 @@ impl Ui {
             return;
         }
         // The picture of a sound is the same at every place.
-        let mut at = if s.sounds() { At::Place(0.0) } else { s.chosen_place.map_or(At::File(s.selected), At::Place) };
+        let mut at = if s.sounds() { At::Place(0.0) } else { s.chosen_place.map_or_else(|| At::File(s.first_clip(s.selected)), At::Place) };
         let nums = MERGE_NUMS.iter().map(|n| s.settings.num(*n));
         let options = nums.chain(MERGE_FLAGS.iter().map(|f| s.settings.on(*f) as i32)).chain([s.settings.num(Num::Office)]);
         let options: Vec<i32> = options.chain(MERGE_PAINTS.iter().map(|p| s.settings.paint(*p) as i32)).collect();
@@ -699,6 +702,14 @@ impl Ui {
                     }
                     Drawing::Picture(p) => (vec![], Some(Shot::new(p))),
                 };
+                let (mut sizes, mut puts) = (d.sizes, d.puts);
+                if let Some((w, h)) = shot.as_ref().filter(|_| d.pages == 0).map(|p| (p.large.w as f32, p.large.h as f32)) {
+                    // A video is one page, and its points start in the middle.
+                    let k = engine::ink::SHORT as f32 / w.min(h).max(1.0);
+                    let size = (w * k, h * k);
+                    sizes = vec![size];
+                    puts = vec![vec![engine::pages::Put { file: 0, page: 0, m: [1.0, 0.0, 0.0, 1.0, size.0 as f64 / 2.0, size.1 as f64 / 2.0], size }]];
+                }
                 if d.pages == 0 {
                     s.before = Some((PathBuf::new(), d.place, shot));
                 }
@@ -708,10 +719,10 @@ impl Ui {
                     seconds: d.seconds,
                     starts: d.starts,
                     order,
-                    sizes: d.sizes,
+                    sizes,
                     cells: d.cells,
                     content: d.content,
-                    puts: d.puts,
+                    puts,
                     loud,
                     problem: None,
                 });
@@ -851,7 +862,7 @@ impl Ui {
         let mut place = match s.chosen_place {
             Some(_) => s.place(),
             // The still picture of a merge is a little after the start of its file.
-            None if s.merge() => s.draft.as_ref().and_then(|d| d.starts.get(s.selected).copied()).unwrap_or(0.0),
+            None if s.merge() => s.draft.as_ref().and_then(|d| d.starts.get(s.first_clip(s.selected)).copied()).unwrap_or(0.0),
             None => 0.0,
         };
         if let Some((a, b)) = s.options.range.filter(|_| !s.merge()) {
@@ -893,9 +904,13 @@ impl Ui {
         let s = &mut self.state;
         let Some(playing) = s.playing.take() else { return true };
         // The user can have another file by now.
-        let same = if s.merge() { played.0 == s.merge_items() && played.2.0 == s.selected } else { s.files.get(s.selected) == played.0.first().map(|i| &i.path) };
+        let same = if s.film() {
+            // A change of the clips does not move the place.
+            true
+        } else if s.merge() { played.0 == s.merge_items() && played.2.0 == s.selected } else { s.files.get(s.selected) == played.0.first().map(|i| &i.path) };
         if same {
-            s.chosen_place = Some((playing.place * 10.0).round() / 10.0).map(|p| p.min((s.play_length() - 0.1).max(0.0)));
+            let fine = if s.film() { 100.0 } else { 10.0 };
+            s.chosen_place = Some((playing.place * fine).round() / fine).map(|p| p.min((s.play_length() - 0.1).max(0.0)));
             if let Some(picture) = playing.picture {
                 let path = if s.merge() { PathBuf::new() } else { played.0[0].path.clone() };
                 s.before = Some((path, -1.0, Some(Shot::new(picture))));
@@ -1631,8 +1646,10 @@ impl Ui {
             Knob::Place if s.in_pages() => (s.place() + 1.0).to_string(),
             Knob::Place => panel::precise(s.place()),
             Knob::Zoom => s.shown_zoom().round().to_string(),
+            Knob::Dial(d @ (Dial::From | Dial::To)) => panel::precise(s.dial(d) as f64 + 1e-4),
+            Knob::Dial(Dial::Speed) => (s.dial(Dial::Speed) / 100.0).to_string(),
             Knob::Dial(d) => ((s.dial(d) * 10.0).round() / 10.0).to_string(),
-            Knob::Split | Knob::Pan | Knob::Ink | Knob::Pages | Knob::Options | Knob::Edge(_) | Knob::Paper => return,
+            Knob::Split | Knob::Pan | Knob::Ink | Knob::Pages | Knob::Options | Knob::Edge(_) | Knob::Paper | Knob::Track => return,
         };
         s.edit = Some(Edit { knob, end, text, fresh: true });
         s.caret = true;
@@ -1721,8 +1738,10 @@ impl Ui {
             Knob::Place if pages => s.chosen_place = Some(whole.clamp(1.0, last) - 1.0),
             Knob::Place => s.chosen_place = Some(value.clamp(first, (last - 0.1).max(0.0))),
             Knob::Zoom => s.zoom_look(s.lens.zoom * value as f32 / s.shown_zoom().max(0.1), None),
+            // 2 is twice the speed, and so is 200.
+            Knob::Dial(Dial::Speed) if value < 25.0 => s.set_dial(Dial::Speed, value as f32 * 100.0),
             Knob::Dial(d) => s.set_dial(d, value as f32),
-            Knob::Split | Knob::Pan | Knob::Ink | Knob::Pages | Knob::Options | Knob::Edge(_) | Knob::Name | Knob::Part | Knob::Preset(_) | Knob::Paper => {}
+            Knob::Split | Knob::Pan | Knob::Ink | Knob::Pages | Knob::Options | Knob::Edge(_) | Knob::Name | Knob::Part | Knob::Preset(_) | Knob::Paper | Knob::Track => {}
         }
         if plays {
             self.play();
@@ -1790,7 +1809,8 @@ impl Ui {
                 let p = s.lens.place;
                 return s.lens.center = (center.0 - (x - from.0) / p.w, center.1 - (y - from.1) / p.h);
             }
-            Knob::Paper => return s.settings.set_num(Num::MergePaper, merge::paper_at(s, r, (x, y))),
+            Knob::Track => return s.drag_film(x),
+            Knob::Paper => return s.settings.set_num(Num::MergePaper, merge::paper_at(r, (x, y))),
             Knob::Pages => {
                 s.held = Some((knob, 0.0));
                 return s.settings.set_num(Num::PagesWidth, x.round() as i32);
@@ -1852,7 +1872,7 @@ impl Ui {
             Knob::Place => s.chosen_place = Some(if pages { place - 1.0 } else { place.min((last - 0.1).max(0.0)) }),
             Knob::Zoom => s.zoom_look(MAX_LENS.powf(part), None),
             Knob::Dial(d) => s.slide_dial(d, part),
-            Knob::Split | Knob::Pan | Knob::Ink | Knob::Pages | Knob::Options | Knob::Edge(_) | Knob::Name | Knob::Part | Knob::Preset(_) | Knob::Paper => {}
+            Knob::Split | Knob::Pan | Knob::Ink | Knob::Pages | Knob::Options | Knob::Edge(_) | Knob::Name | Knob::Part | Knob::Preset(_) | Knob::Paper | Knob::Track => {}
         }
     }
 
@@ -1882,8 +1902,14 @@ impl Ui {
             }
             Knob::Place if std::mem::take(&mut self.resume) => self.play(),
             Knob::Ink => self.state.drop_ink(),
-            // A click next to the pages goes back to the files.
-            Knob::Pan if std::mem::take(&mut self.state.editor.blank) => self.show_large(false),
+            Knob::Track => {
+                let plays = std::mem::take(&mut self.resume);
+                if self.state.release_film() && plays {
+                    self.play();
+                }
+            }
+            // A click next to the pages goes back to the files. The video stays, as its clips are below it.
+            Knob::Pan if std::mem::take(&mut self.state.editor.blank) && !self.state.film() => self.show_large(false),
             Knob::Dial(_) => self.state.end_dial(),
             Knob::Edge(_) | Knob::Pages | Knob::Options => self.save_settings(),
             Knob::Option(_) if self.state.options != self.old_options => self.options_changed(),
@@ -1894,6 +1920,10 @@ impl Ui {
     /// The cursor over the pages of the large preview.
     fn ink_cursor(&self) -> Option<PCWSTR> {
         let s = &self.state;
+        let track = matches!(self.drag, Some((Knob::Track, _))) || self.drag.is_none() && self.hover[0] == Hit::Slide(Knob::Track);
+        if track && s.large && s.film_pulls() {
+            return Some(IDC_SIZEWE);
+        }
         let pulls = matches!(self.drag, Some((Knob::Ink, _)));
         if !s.edits() || !pulls && self.hover[0] != Hit::Look {
             return None;
@@ -1928,6 +1958,10 @@ impl Ui {
     /// The mouse goes down on the large preview.
     fn press_ink(&mut self, lparam: LPARAM) -> Press {
         let (x, y) = self.point(lparam);
+        // A drawing gets the time of the picture under the mouse, so the picture must stay.
+        if self.state.film() && self.state.edits() {
+            self.stop_player();
+        }
         let press = self.state.press_ink(x, y, shift_down());
         if press == Press::Held {
             self.drag = Some((Knob::Ink, Rect::default()));
@@ -1946,6 +1980,9 @@ impl Ui {
     }
 
     fn edit_ink(&mut self, what: Do) {
+        if matches!(what, Do::Split | Do::CopyClip | Do::DropClip) {
+            self.stop_player();
+        }
         let flag = match what {
             Do::Pages => Flag::EditorPages,
             Do::Options => Flag::EditorOptions,
@@ -1991,6 +2028,12 @@ impl Ui {
         self.drag = self.areas[0].iter().rev().find(|a| a.1 == hit && a.0.contains(x, y)).map(|a| (knob, a.0));
         if knob == Knob::Place {
             self.resume = self.stop_player();
+        }
+        if knob == Knob::Track {
+            self.resume = self.stop_player();
+            self.state.press_film(x, y);
+            redraw(self.main);
+            return;
         }
         self.old_options = self.state.options;
         self.pan = (self.point(lparam), self.state.lens.center, self.state.scroll.at);
@@ -2446,12 +2489,41 @@ impl Ui {
         let s = &mut self.state;
         let ctrl = pressed.ctrl && !pressed.alt;
         let picked = s.editor.picked.is_some();
+        let film = s.film();
         let step = if pressed.shift { 10.0 } else { 1.0 };
         match key {
             VK_Z if ctrl => s.undo_ink(pressed.shift),
             VK_Y if ctrl => s.undo_ink(true),
             VK_ESCAPE if picked => s.editor.picked = None,
             VK_ESCAPE if s.editor.tool != InkTool::Select => s.pick_tool(InkTool::Select),
+            // The button that starts is not here, so a second Enter after a number must not start the merge.
+            VK_RETURN if !ctrl && !pressed.alt => {}
+            VK_S if ctrl || pressed.alt => return false,
+            VK_S if film => {
+                self.stop_player();
+                self.state.act_ink(Do::Split);
+            }
+            VK_D if film && ctrl => {
+                self.stop_player();
+                self.state.act_ink(Do::CopyClip);
+            }
+            VK_ESCAPE if film && s.editor.film.clip.is_some() => s.editor.film.clip = None,
+            VK_DELETE | VK_BACK if film && !picked => {
+                if s.editor.film.clip.is_some() {
+                    self.stop_player();
+                    self.state.drop_clip();
+                }
+            }
+            VK_LEFT | VK_RIGHT if film && !picked && !ctrl && !pressed.alt => {
+                let by = if key == VK_LEFT { -1.0 } else { 1.0 };
+                self.stop_player();
+                let s = &mut self.state;
+                if pressed.shift { s.seek(s.place() + by) } else { s.step_frame(by) }
+            }
+            VK_HOME | VK_END if film && !ctrl => {
+                self.stop_player();
+                self.state.seek(if key == VK_HOME { 0.0 } else { f64::MAX });
+            }
             // Without a drawing, these keys must not take a file off the list.
             VK_DELETE | VK_BACK => s.remove_ink(),
             VK_LEFT if picked => s.nudge_ink(-step, 0.0),
@@ -2618,8 +2690,12 @@ impl Ui {
         state.full[1] = None;
         let before = state.batch.iter().filter_map(|i| state.sizes.get(*i)).sum();
         let (mut items, name) = (state.merge_items(), state.name.clone());
-        for item in &mut items {
-            item.inks = state.editor.inks.iter().filter(|i| i.0 == item.path).map(|i| i.1.clone()).collect();
+        if state.film() {
+            items[0].inks = state.film_inks();
+        } else {
+            for item in &mut items {
+                item.inks = state.editor.inks.iter().filter(|i| i.0 == item.path).map(|i| i.1.clone()).collect();
+            }
         }
         self.drafts.stop();
         // After the merge the preview is drawn again, in case this stopped it.
@@ -3122,7 +3198,7 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                         let hit = ui.hit(0, lparam);
                         ui.state.editor.mouse = ui.point(lparam);
                         // The circle of the eraser follows the mouse. The papers show the one next to it.
-                        if hit == Hit::Look && ui.state.editor.tool == InkTool::Eraser || hit == Hit::Slide(Knob::Paper) {
+                        if hit == Hit::Look && ui.state.editor.tool == InkTool::Eraser || matches!(hit, Hit::Slide(Knob::Paper | Knob::Track)) || ui.hover[0] == Hit::Slide(Knob::Track) {
                             redraw(hwnd);
                         }
                         ui.mouse_move(0, hwnd, hit);
@@ -3220,6 +3296,12 @@ extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARA
                     } else if ui.state.large && ui.state.editor.side.contains(x, y) {
                         let e = &mut ui.state.editor;
                         e.side_at = (e.side_at - delta * 110.0).clamp(0.0, e.side_room);
+                    } else if ui.state.large && ui.state.film() && ui.state.editor.film.area.contains(x, y) {
+                        if wparam.0 & 8 != 0 {
+                            ui.state.zoom_film(1.25f64.powf(delta as f64), Some(x));
+                        } else if ui.drag.is_none() {
+                            ui.state.scroll_film(-delta * 90.0);
+                        }
                     } else if ui.state.large && ui.state.editor.options.contains(x, y) {
                         let e = &mut ui.state.editor;
                         e.options_at = (e.options_at - delta * 70.0).clamp(0.0, e.options_room);

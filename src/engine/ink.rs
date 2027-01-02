@@ -3,9 +3,10 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use windows::Win32::Foundation::{POINT, SIZE};
+use windows::Win32::Foundation::{POINT, RECT, SIZE};
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::*;
 use windows::core::{HSTRING, PCWSTR, Result, implement};
 use windows_numerics::Vector2;
@@ -164,6 +165,89 @@ pub struct Ink {
     pub unit: f32,
     /// What the eraser left of each part.
     pub cut: Option<Vec<Vec<Seg>>>,
+    /// Only on a video: the second of the file where the drawing appears, how many seconds it stays,
+    /// and how many it takes to appear and to disappear. The points are around the middle of the picture,
+    /// and its shorter side has `SHORT` of them.
+    pub from: f64,
+    pub long: f64,
+    pub fade: f64,
+    /// The drawing stays for the whole video.
+    pub always: bool,
+}
+
+/// The points on the shorter side of a video, as on a page of A4.
+pub const SHORT: f64 = 595.0;
+
+/// The way from the points of a drawing to the pixels of a video.
+pub fn on_video((w, h): (u32, u32)) -> Matrix {
+    let k = w.min(h) as f64 / SHORT;
+    [k, 0.0, 0.0, k, w as f64 / 2.0, h as f64 / 2.0]
+}
+
+/// How much of a drawing shows at a second, from 0 to 1. It is there from `a` to `b`.
+pub fn share(fade: f64, (a, b): (f64, f64), at: f64) -> f32 {
+    if at < a || at >= b {
+        return 0.0;
+    }
+    let fade = fade.min((b - a) / 2.0);
+    if fade <= 0.0 { 1.0 } else { ((at - a) / fade).min((b - at) / fade).clamp(0.0, 1.0) as f32 }
+}
+
+/// Paints drawings on a clear picture, each with its strength. The pixels are red, green, blue and alpha.
+pub fn raster(inks: &[(&Ink, f32)], m: Matrix, (w, h): (u32, u32)) -> Result<Vec<u8>> {
+    let mut pixels = vec![0u8; (w * h * 4) as usize];
+    GEOMETRY.with(|g| unsafe {
+        let form = D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED };
+        let props = D2D1_RENDER_TARGET_PROPERTIES { r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE, pixelFormat: form, dpiX: 96.0, dpiY: 96.0, ..Default::default() };
+        let target = g.d2d.CreateDCRenderTarget(&props)?;
+        let header = BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w as i32,
+            biHeight: -(h as i32),
+            biPlanes: 1,
+            biBitCount: 32,
+            ..Default::default()
+        };
+        let mut bits = std::ptr::null_mut();
+        let bitmap = CreateDIBSection(None, &BITMAPINFO { bmiHeader: header, ..Default::default() }, DIB_RGB_COLORS, &mut bits, None, 0)?;
+        let memory = CreateCompatibleDC(None);
+        let old = SelectObject(memory, bitmap.into());
+        let paint = || -> Result<()> {
+            target.BindDC(memory, &RECT { left: 0, top: 0, right: w as i32, bottom: h as i32 })?;
+            target.BeginDraw();
+            target.Clear(None);
+            let [m11, m12, m21, m22, dx, dy] = m.map(|v| v as f32);
+            target.SetTransform(&windows_numerics::Matrix3x2 { M11: m11, M12: m12, M21: m21, M22: m22, M31: dx, M32: dy });
+            for (ink, strength) in inks {
+                for part in ink.parts() {
+                    let [r, g_, b] = [16, 8, 0].map(|s| (part.color >> s & 255) as f32 / 255.0);
+                    let brush = target.CreateSolidColorBrush(&D2D1_COLOR_F { r, g: g_, b, a: ink.alpha * strength }, None)?;
+                    let shape = geometry(&g.d2d, &part.segs, part.paint)?;
+                    match part.paint {
+                        Paint::Line(w, round) => target.DrawGeometry(&shape, &brush, w, if round { &g.round } else { &g.sharp }),
+                        _ => target.FillGeometry(&shape, &brush, None),
+                    }
+                }
+            }
+            target.EndDraw(None, None)
+        };
+        let done = paint();
+        let _ = GdiFlush();
+        if done.is_ok() {
+            // Direct2D multiplied the colors with their alpha, and a PNG wants them as they are.
+            let from = std::slice::from_raw_parts(bits.cast::<u8>(), pixels.len());
+            for (to, p) in pixels.as_chunks_mut::<4>().0.iter_mut().zip(from.as_chunks::<4>().0) {
+                let a = p[3] as u32;
+                let color = |v: u8| if a == 0 { 0 } else { ((v as u32 * 255 + a / 2) / a).min(255) as u8 };
+                *to = [color(p[2]), color(p[1]), color(p[0]), p[3]];
+            }
+        }
+        SelectObject(memory, old);
+        let _ = DeleteDC(memory);
+        let _ = DeleteObject(bitmap.into());
+        done
+    })?;
+    Ok(pixels)
 }
 
 /// Turns a point back by quarter turns to the right.
