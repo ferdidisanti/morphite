@@ -221,10 +221,16 @@ pub enum Do {
     Options,
     /// Moves the bar to the top or to the bottom.
     Bar,
-    /// For a video: cuts, copies or removes a clip.
+    /// For the chosen drawing, or else for the clip. Paste takes the last one that was cut or copied.
+    Cut,
+    Copy,
+    Paste,
+    Double,
+    Delete,
+    /// For a video: divides the drawing or the clip at the current place. The other two also remove what is left or right of it.
     Split,
-    CopyClip,
-    DropClip,
+    CutLeft,
+    CutRight,
     TurnClip,
     Mirror,
     /// Takes the changes of a clip back, or gives them to all clips.
@@ -282,6 +288,13 @@ type Inks = Vec<(PathBuf, Ink)>;
 /// The drawings and the clips, as an undo brings them back.
 type Step = (Inks, Vec<Cut>);
 
+/// A clip, or a drawing with its file, and true if it was on a video.
+#[derive(Clone)]
+pub enum Copied {
+    Clip(Cut),
+    Ink(PathBuf, Ink, bool),
+}
+
 pub struct Editor {
     pub tool: InkTool,
     /// The pen and the shape on the buttons of the bar.
@@ -293,6 +306,10 @@ pub struct Editor {
     on_film: bool,
     pub inks: Inks,
     pub film: Film,
+    /// What Ctrl+C took. It stays when the files change.
+    pub copied: Option<Copied>,
+    /// Where the right-click menu opened: the second of the video or the page. Paste goes there.
+    pub spot: Option<f64>,
     past: Vec<Step>,
     next: Vec<Step>,
     /// The text that takes the letters from the keyboard, its caret, and the other end of the chosen letters.
@@ -343,6 +360,8 @@ impl Default for Editor {
             on_film: false,
             inks: vec![],
             film: Film::default(),
+            copied: None,
+            spot: None,
             past: vec![],
             next: vec![],
             typing: None,
@@ -763,7 +782,7 @@ impl State {
 
     /// Runs a button. The window does the rest: the menu of the fonts and what the settings keep.
     pub fn act_ink(&mut self, what: Do) {
-        if self.act_film(what) {
+        if self.act_edit(what) || self.act_film(what) {
             return;
         }
         if let Some(tool) = self.tool_of(what) {
@@ -823,6 +842,176 @@ impl State {
         let kept = self.editor.inks.iter().filter(|i| !self.clears(all, i)).cloned().collect();
         self.editor.inks = kept;
         self.ink_changed();
+    }
+
+    /// Runs an action for the chosen drawing or clip. Returns false if it is not one.
+    fn act_edit(&mut self, what: Do) -> bool {
+        match what {
+            Do::Copy => self.copy(),
+            Do::Cut if self.can_delete() => {
+                self.copy();
+                self.delete();
+            }
+            Do::Paste => self.paste(),
+            Do::Double => self.double(),
+            Do::Delete => self.delete(),
+            Do::Cut => {}
+            _ => return false,
+        }
+        true
+    }
+
+    fn copy(&mut self) {
+        self.finish_text();
+        let (e, film) = (&self.editor, self.film());
+        let new = match e.picked.and_then(|i| e.inks.get(i)) {
+            Some((file, ink)) => Some(Copied::Ink(file.clone(), ink.clone(), film)),
+            None if film => self.clip_now().and_then(|i| self.cuts().get(i).cloned()).map(Copied::Clip),
+            None => None,
+        };
+        if new.is_some() {
+            self.editor.copied = new;
+        }
+    }
+
+    pub fn can_paste(&self) -> bool {
+        self.running.is_none()
+            && match &self.editor.copied {
+                Some(Copied::Clip(_)) => self.film(),
+                // The points of a video and of a page have different places.
+                Some(Copied::Ink(_, _, film)) => *film == self.film(),
+                None => false,
+            }
+    }
+
+    fn paste(&mut self) {
+        let spot = self.editor.spot.take();
+        if !self.can_paste() {
+            return;
+        }
+        let at = spot.unwrap_or_else(|| self.place());
+        match self.editor.copied.clone() {
+            Some(Copied::Clip(cut)) => self.paste_clip(cut, at),
+            Some(Copied::Ink(_, mut ink, true)) => {
+                self.finish_text();
+                if let Some((file, from)) = self.anchor(at) {
+                    ink.from = from;
+                    self.add_ink(file, ink);
+                    self.seek(at + 0.01);
+                }
+            }
+            Some(Copied::Ink(file, mut ink, false)) => {
+                self.finish_text();
+                let Some(d) = &self.draft else { return };
+                let puts = d.puts.get(at.max(0.0) as usize).map_or(&[][..], |p| p);
+                // On another page it takes the same place, as far as the page is large enough.
+                let own = puts.iter().find(|p| p.page == ink.page && d.order.get(p.file) == Some(&file));
+                let Some(put) = own.or(puts.first()) else { return };
+                let Some(file) = d.order.get(put.file).cloned() else { return };
+                let b = ink.bounds();
+                let into = |a: f32, b: f32, most: f32| ((a + b) / 2.0).clamp(0.0, most) - (a + b) / 2.0;
+                let (x, y) = (into(b[0], b[2], put.size.0), into(b[1], b[3], put.size.1));
+                ink.page = put.page;
+                ink.shift(x, y);
+                self.add_ink(file, ink);
+            }
+            None => {}
+        }
+    }
+
+    /// Puts in a copy of a drawing and chooses it. It never covers another copy exactly.
+    fn add_ink(&mut self, file: PathBuf, mut ink: Ink) {
+        let turn = self.ink_turn(&file);
+        let same = |s: &State, ink: &Ink| {
+            let close = |a: f32, b: f32| (a - b).abs() < 1.0;
+            let equal = |o: &[f32; 4]| ink.bounds().iter().zip(o).all(|(a, b)| close(*a, *b));
+            let time = |o: &Ink| !s.film() || o.always || ink.always || (o.from - ink.from).abs() < ink.long.min(o.long);
+            s.editor.inks.iter().any(|(f, o)| *f == file && o.page == ink.page && o.kind == ink.kind && equal(&o.bounds()) && time(o))
+        };
+        let (x, y) = ink::unturn((12.0 * ink.unit, 12.0 * ink.unit), turn);
+        while same(self, &ink) {
+            ink.shift(x, y);
+        }
+        self.pick_tool(InkTool::Select);
+        self.editor.save();
+        self.editor.inks.push((file, ink));
+        let last = self.editor.inks.len() - 1;
+        self.editor.film.clip = None;
+        self.editor.picked = Some(last);
+        self.editor.show_style(last);
+        self.ink_changed();
+    }
+
+    fn double(&mut self) {
+        if self.running.is_some() {
+            return;
+        }
+        self.finish_text();
+        match self.editor.picked.and_then(|i| self.editor.inks.get(i)).cloned() {
+            Some((file, ink)) => self.add_ink(file, ink),
+            None if self.film() => self.copy_clip(),
+            None => {}
+        }
+    }
+
+    /// True if Delete has a drawing or a clip to remove.
+    pub fn can_delete(&self) -> bool {
+        self.running.is_none() && (self.editor.target().is_some() || self.film() && self.can_drop_clip())
+    }
+
+    fn delete(&mut self) {
+        self.finish_text();
+        if self.editor.picked.is_some() {
+            self.remove_ink();
+        } else if self.film() {
+            self.drop_clip();
+        }
+    }
+
+    /// A right click in the editor chooses what is under the mouse. Returns true if a menu opens.
+    pub fn press_right(&mut self, x: f32, y: f32) -> bool {
+        if !self.edits() || self.running.is_some() || self.editor.held.is_some() {
+            return false;
+        }
+        self.finish_text();
+        self.editor.mouse = (x, y);
+        if self.film() && self.editor.film.area.contains(x, y) {
+            return self.right_film(x, y);
+        }
+        let spot = self.put_at(x, y).and_then(|(page, put)| Some((page, put, self.on_page(page, put, (x, y))?)));
+        let Some((page, put, (at, k))) = spot else { return false };
+        let hit = self.picked_at(page, put, at).or(self.ink_at(page, put, at, 5.0 / k));
+        self.pick_tool(InkTool::Select);
+        self.editor.film.clip = None;
+        self.editor.picked = hit;
+        if let Some(i) = hit {
+            self.editor.show_style(i);
+        }
+        self.editor.spot = Some(if self.film() { self.place() } else { page as f64 });
+        true
+    }
+
+    /// The rows of the right-click menu: the action, its name, its key, and if it is possible now. Nothing is a line.
+    pub fn track_rows(&self) -> Vec<Option<(Do, &'static str, &'static str, bool)>> {
+        let e = &self.editor;
+        let paste = Some((Do::Paste, "Paste", "Ctrl+V", self.can_paste()));
+        let clip = e.picked.is_none() && e.film.clip.is_some();
+        if e.picked.is_none() && !clip {
+            return vec![paste];
+        }
+        let mut rows = vec![
+            Some((Do::Cut, "Cut", "Ctrl+X", self.can_delete())),
+            Some((Do::Copy, "Copy", "Ctrl+C", true)),
+            paste,
+            Some((Do::Double, "Duplicate", "Ctrl+D", true)),
+            None,
+        ];
+        if self.film() {
+            let can = self.can_split() && (!clip || self.split_clip() == e.film.clip);
+            rows.extend([Some((Do::Split, "Split", "S", can)), Some((Do::CutLeft, "Delete left", "Q", can)), Some((Do::CutRight, "Delete right", "W", can)), None]);
+        }
+        rows.push(Some((Do::Delete, "Delete", "Delete", self.can_delete())));
+        rows
     }
 
     pub fn remove_ink(&mut self) {
@@ -2100,6 +2289,36 @@ fn options_panel(c: &mut Canvas, s: &mut State, hits: &mut Hits, all: Rect) {
     scroll_bar(c, area.inset(0.0, 4.0), long, at);
 }
 
+const TRACK_ROW: f32 = 30.0;
+const TRACK_LINE: f32 = 9.0;
+
+/// The size of the right-click menu.
+pub fn track_menu_size(s: &State) -> (f32, f32) {
+    (216.0, 12.0 + s.track_rows().iter().map(|r| if r.is_some() { TRACK_ROW } else { TRACK_LINE }).sum::<f32>())
+}
+
+pub fn track_menu(c: &mut Canvas, s: &State, chosen: usize, hits: &mut Hits) {
+    menu_background(c, s);
+    let mut y = 6.0;
+    for (i, row) in s.track_rows().iter().enumerate() {
+        let Some((what, name, key, can)) = *row else {
+            c.fill(rect(12.0, y + 4.0, c.w - 24.0, 1.0), 0.0, c.t.ink(0.10));
+            y += TRACK_LINE;
+            continue;
+        };
+        let r = rect(6.0, y, c.w - 12.0, TRACK_ROW);
+        hits.add(r, Hit::Row(i));
+        if i == chosen && can {
+            c.fill(r, 6.0, c.t.ink(0.10));
+        }
+        let ink = c.t.ink(if can { TEXT } else { 0.28 });
+        super::film::action_icon(c, what, rect(r.x + 5.0, r.y, 24.0, r.h), ink);
+        c.text(name, rect(r.x + 36.0, r.y, r.w - 40.0, r.h), Regular, 13.0, Left, ink);
+        c.text(key, rect(r.x + 36.0, r.y, r.w - 46.0, r.h), Regular, 12.0, Right, c.t.ink(if can { FAINT } else { 0.2 }));
+        y += TRACK_ROW;
+    }
+}
+
 pub fn tip(s: &State, what: Do) -> Option<String> {
     let text = match what {
         Do::Tool(InkTool::Draw(Kind::Text) | InkTool::Eraser) | Do::Draw | Do::Shapes if s.tool_of(what) == Some(s.editor.tool) => "Back to Select  (V)",
@@ -2122,9 +2341,11 @@ pub fn tip(s: &State, what: Do) -> Option<String> {
         Do::Align(_) => "Right",
         Do::Undo => "Undo  (Ctrl+Z)",
         Do::Redo => "Redo  (Ctrl+Y)",
-        Do::Split => "Split the clip at the line  (S)",
-        Do::CopyClip => "Copy the clip  (Ctrl+D)",
-        Do::DropClip => "Remove the clip  (Delete)",
+        Do::Split => "Split  (S)",
+        Do::CutLeft => "Delete left  (Q)",
+        Do::CutRight => "Delete right  (W)",
+        Do::Double => "Duplicate  (Ctrl+D)",
+        Do::Delete => "Delete  (Delete)",
         Do::PlainClip => "Take back the speed, the picture and the sound",
         Do::AllClips => "Give all clips this speed, picture and sound",
         Do::Longer(true) => "Zoom in  (Ctrl and mouse wheel)",
