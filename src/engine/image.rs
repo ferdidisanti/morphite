@@ -6,6 +6,7 @@ use crate::settings::Settings;
 use image::codecs::{bmp, gif, hdr, ico, jpeg::JpegDecoder, openexr, png, qoi, tga, tiff, webp};
 use image::metadata::Orientation;
 use image::{AnimationDecoder, DynamicImage, ExtendedColorType, ImageDecoder, ImageEncoder, ImageFormat, ImageReader};
+use rayon::prelude::*;
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Write};
 use std::path::Path;
@@ -633,8 +634,9 @@ fn save_as(job: &Job, pic: &mut Pic, out: &Path, quality: u32) -> Res<()> {
         img
     };
     if to == "png"
-        && let Some(bytes) = small_png(job, &img, pic)
+        && img.color().bytes_per_pixel() / img.color().channel_count() < 4
     {
+        let bytes = super::pool(job.settings).install(|| small_png(job, img, pic));
         return std::fs::write(out, bytes).map_err(err("Cannot write the image"));
     }
     let mut w = BufWriter::with_capacity(1 << 18, File::create(out).map_err(err("Cannot write the image"))?);
@@ -741,93 +743,75 @@ fn write_jpeg(settings: &Settings, img: &DynamicImage, pic: &Pic, quality: u32, 
     std::fs::write(out, bytes).map_err(err("Cannot write the image"))
 }
 
-/// A PNG with the same pixels in fewer bytes: a palette if there are few colors, and the best filter.
-fn small_png(job: &Job, img: &DynamicImage, pic: &Pic) -> Option<Vec<u8>> {
-    use oxipng::{BitDepth, ColorType, Options, RawImage};
-    let (gray, color) = (
-        ColorType::Grayscale { transparent_shade: None },
-        ColorType::RGB { transparent_color: None },
-    );
-    let (kind, deep) = match img {
-        DynamicImage::ImageLuma8(_) => (gray, false),
-        DynamicImage::ImageLumaA8(_) => (ColorType::GrayscaleAlpha, false),
-        DynamicImage::ImageRgb8(_) => (color, false),
-        DynamicImage::ImageRgba8(_) => (ColorType::RGBA, false),
-        DynamicImage::ImageLuma16(_) => (gray, true),
-        DynamicImage::ImageLumaA16(_) => (ColorType::GrayscaleAlpha, true),
-        DynamicImage::ImageRgb16(_) => (color, true),
-        DynamicImage::ImageRgba16(_) => (ColorType::RGBA, true),
-        _ => return None,
-    };
-    // A very large picture would take many seconds.
-    let (level, deflate) = match img.width() as u64 * img.height() as u64 {
-        30_000_001.. => (0, 5),
-        0..8_000_000 if job.shrinks() => (3, 11),
-        _ => (1, 10),
-    };
-    let pool = super::pool(job.settings);
-    if level < 3 && let Some(done) = pool.install(|| photo_png(img, pic, deflate)) {
-        return Some(done);
-    }
-    let mut bytes = img.as_bytes().to_vec();
-    if deep {
-        // PNG stores the high byte first.
-        bytes.chunks_exact_mut(2).for_each(|b| b.swap(0, 1));
-    }
-    let depth = if deep { BitDepth::Sixteen } else { BitDepth::Eight };
-    let mut raw = RawImage::new(img.width(), img.height(), kind, depth, bytes).ok()?;
-    if let Some(icc) = &pic.icc {
-        raw.add_icc_profile(icc);
-    }
-    if let Some(exif) = &pic.exif {
-        raw.add_png_chunk(*b"eXIf", exif.clone());
-    }
-    // This finds the best form with quick tries. The strong compression comes after it, on all cores.
-    let mut options = Options::from_preset(level);
-    options.deflater = oxipng::Deflater::Libdeflater { compression: 5 };
-    pool.install(|| {
-        let quick = raw.create_optimized_png(&options).ok()?;
-        if deflate == 5 { Some(quick) } else { pack::repack_png(&quick, deflate).or(Some(quick)) }
-    })
-}
-
-/// A PNG of a photo with full color. Pictures that fit in a smaller form, such as a palette or gray, get nothing.
-fn photo_png(img: &DynamicImage, pic: &Pic, deflate: i32) -> Option<Vec<u8>> {
+/// A PNG with the same pixels in fewer bytes: without a channel that says nothing, or with a palette if there are few colors.
+fn small_png(job: &Job, img: DynamicImage, pic: &Pic) -> Vec<u8> {
     let (w, h) = (img.width() as usize, img.height() as usize);
-    let step = match img {
-        DynamicImage::ImageRgb8(_) => 3,
-        DynamicImage::ImageRgba8(b) if b.pixels().any(|p| p[3] != 255) => 4,
-        _ => return None,
+    let mut channels = img.color().channel_count() as usize;
+    let mut deep = img.color().bytes_per_pixel() as usize / channels;
+    let mut pixels = img.into_bytes();
+    if deep == 2 && pixels.par_chunks_exact(2).all(|v| v[0] == v[1]) {
+        pixels = pixels.par_chunks_exact(2).map(|v| v[0]).collect();
+        deep = 1;
+    } else if deep == 2 {
+        // PNG stores the high byte first.
+        pixels.par_chunks_exact_mut(2).for_each(|v| v.swap(0, 1));
+    }
+    let keep = |pixels: Vec<u8>, from: usize, to: usize| -> Vec<u8> {
+        pixels.par_chunks_exact(from * deep).flat_map_iter(|p| p[..to * deep].iter().copied()).collect()
     };
-    let pixels = img.as_bytes();
-    if w * h < 500_000 || pixels.chunks_exact(step).all(|p| p[0] == p[1] && p[1] == p[2]) {
-        return None;
+    if channels % 2 == 0 && pixels.par_chunks_exact(channels * deep).all(|p| p[(channels - 1) * deep..].iter().all(|v| *v == 255)) {
+        pixels = keep(pixels, channels, channels - 1);
+        channels -= 1;
     }
-    let mut colors = std::collections::HashSet::new();
-    if !pixels.chunks_exact(step).any(|p| colors.insert(p) && colors.len() > 256) {
-        return None;
+    // A color profile belongs to color pixels.
+    if channels == 3 && pic.icc.is_none() && pixels.par_chunks_exact(3 * deep).all(|p| p[..deep] == p[deep..2 * deep] && p[..deep] == p[2 * deep..]) {
+        pixels = keep(pixels, 3, 1);
+        channels = 1;
     }
-    let rows = pack::filter_rows(pixels, w * step, step);
-    let mut plain = Vec::with_capacity(rows.len());
-    pixels.chunks_exact(w * step).for_each(|row| {
-        plain.push(0);
-        plain.extend_from_slice(row);
-    });
-    // Drawings can be smaller without a filter.
-    let best = if pack::deflate(&plain, 2).len() < pack::deflate(&rows, 2).len() { plain } else { rows };
-    let mut out = pack::PNG.to_vec();
-    let mut head = [(w as u32).to_be_bytes(), (h as u32).to_be_bytes()].concat();
-    head.extend([8, if step == 3 { 2 } else { 6 }, 0, 0, 0]);
-    pack::png_chunk(&mut out, b"IHDR", &head);
-    if let Some(icc) = &pic.icc {
-        pack::png_chunk(&mut out, b"iCCP", &[&b"icc\0\0"[..], &pack::zlib(icc, 11)].concat());
+    // Strong compression is for files that the user wants small.
+    let level = if job.shrinks() { 12 } else { 11 };
+    let whole = |kind: u8, bits: usize, colors: &[[u8; 4]], pixels: &[u8]| {
+        let mut out = pack::PNG.to_vec();
+        let head = [&(w as u32).to_be_bytes()[..], &(h as u32).to_be_bytes(), &[bits as u8, kind, 0, 0, 0]].concat();
+        pack::png_chunk(&mut out, b"IHDR", &head);
+        if let Some(icc) = &pic.icc {
+            pack::png_chunk(&mut out, b"iCCP", &[&b"icc\0\0"[..], &pack::zlib(icc, 12)].concat());
+        }
+        if kind == 3 {
+            pack::png_chunk(&mut out, b"PLTE", &colors.iter().flat_map(|c| [c[0], c[1], c[2]]).collect::<Vec<_>>());
+            let clear: Vec<u8> = colors.iter().map(|c| c[3]).take_while(|a| *a != 255).collect();
+            if !clear.is_empty() {
+                pack::png_chunk(&mut out, b"tRNS", &clear);
+            }
+        }
+        if let Some(exif) = &pic.exif {
+            pack::png_chunk(&mut out, b"eXIf", exif);
+        }
+        let samples = match kind { 2 => 3, 4 => 2, 6 => 4, _ => 1 };
+        let rows = pack::filter_rows(pixels, (w * samples * bits).div_ceil(8), (samples * bits).div_ceil(8));
+        pack::png_chunk(&mut out, b"IDAT", &pack::zlib(&rows, level));
+        pack::png_chunk(&mut out, b"IEND", &[]);
+        out
+    };
+    let plain = || whole([0, 4, 2, 6][channels - 1], deep * 8, &[], &pixels);
+    let small = |a: Vec<u8>, b: Vec<u8>| if b.len() < a.len() { b } else { a };
+    // A palette holds colors, so gray pixels with their own profile keep their form.
+    let few = (deep == 1 && !(channels < 3 && pic.icc.is_some())).then(|| palette::list(&pixels, channels)).flatten();
+    let Some((colors, places)) = few else { return plain() };
+    let mut best = whole(3, 8, &colors, &places);
+    // Small pictures can be smaller without a palette, and fewer bits are not always better.
+    if channels == 1 || w * h < 1 << 16 {
+        best = small(plain(), best);
     }
-    if let Some(exif) = &pic.exif {
-        pack::png_chunk(&mut out, b"eXIf", exif);
+    if colors.len() <= 16 {
+        let bits = match colors.len() { 0..=2 => 1, 3..=4 => 2, _ => 4 };
+        let joined: Vec<u8> = places
+            .par_chunks(w)
+            .flat_map_iter(|row| row.chunks(8 / bits).map(|p| p.iter().enumerate().fold(0, |byte, (i, v)| byte | v << (8 - bits * (i + 1)))))
+            .collect();
+        best = small(best, whole(3, bits, &colors, &joined));
     }
-    pack::png_chunk(&mut out, b"IDAT", &pack::zlib(&best, deflate));
-    pack::png_chunk(&mut out, b"IEND", &[]);
-    Some(out)
+    best
 }
 
 fn png_encoder<W: Write>(w: W, pic: &Pic, level: png::CompressionType) -> png::PngEncoder<W> {
