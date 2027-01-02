@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.26.0
+
+### New in the Merge editor
+
+- Click the title of the large preview to give the new file another name.
+- Draw is one button with four pens: pen, brush, calligraphy pen and highlighter. The brush (B) is thin at both ends. The calligraphy pen (C) is thin upward and wide downward. The bar remembers the last pen.
+- The options show a sample of the drawing. It follows the sliders, and it shows a color when you point at it.
+
+### Changed
+
+- The bar has a new order: page, zoom, select, text, draw, shapes, eraser, undo, redo, fit, and the button that moves the bar. The buttons of the zoom are next to its number.
+- The options of the editor have sections that open and close, like the details.
+- "Reset all options" is a button at the bottom of the details. It is there only if an option has changed, now also in Convert and Compress. It does not change the bar, the pages of a file or the metadata.
+- In a narrow window the tools go to the bottom earlier, so that the title stays readable.
+
+### Update from 0.25.0
+
+Your settings, your colors and your recent list stay. Close Morphite, then run the installer or replace the old `morphite.exe`.
+
+Not tested yet: real HEIC and camera RAW photos (only sample files with the same structure), PSD files from Photoshop, RAR and password-protected files.
+
 ## 0.25.0
 
 ### New in Convert and Compress
